@@ -59,7 +59,7 @@ and curr just as in the nodal driver.
 function linked_projected_stage!(occupation,p,total,anchor;retarded=nothing,
         order=12,subdivisions=1,grading=true,workers=Threads.nthreads(:default),
         selected_rows=false,projector=project_linked,chunk_workers=1,quadrature=nothing,
-        source_energy=p.en,source_support=p.support,observe=_->nothing)
+        source_energy=p.en,source_support=p.support,observe=_->nothing,counter=nothing)
     size(occupation)==(p.r^2,2,p.ne,p.nk) &&
         size(total)==(p.r^2,2,length(source_energy),p.nk) ||
         throw(DimensionMismatch("source and projected packed occupations differ from their axes"))
@@ -95,8 +95,11 @@ function linked_projected_stage!(occupation,p,total,anchor;retarded=nothing,
                 (;chunk_workers,sampler_factory=selected_rows ? ()->observed_sampler(p.geo) : nothing)
             rule_options = isnothing(quadrature) ? (;) : (;quadrature)
             storage_options = source_energy == p.en ? (;) : (;storage=p.en)
+            !isnothing(counter) && !(projector in (project_linked,project_linked_economical,project_linked_uniform)) &&
+                throw(ArgumentError("Dyson counting requires a built-in linked projector"))
+            counter_options = isnothing(counter) ? (;) : (;counter)
             projected=projector(source,p.geo,p.h[:,:,k],p.hops[:,k],radial_weight;
-                subdivisions,order,grading,sampler,parallel...,rule_options...,storage_options...)
+                subdivisions,order,grading,sampler,counter_options...,parallel...,rule_options...,storage_options...)
             isnothing(estimates) || (estimates[k]=projected.rule.estimator)
             result=projected.result
             psd_checks[k]=pack_projected!(occupation,retarded,result.moments,k)

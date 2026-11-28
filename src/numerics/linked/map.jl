@@ -161,7 +161,7 @@ function lo_edge_kinetic(p, packed)
     return (; plus_lesser_greater_cm2=losses[1], minus_lesser_greater_cm2=losses[2])
 end
 
-function nodal_image(p,total,plan,anchor;previous=nothing,normalized=nothing,observe=_->nothing)
+function nodal_image(p,total,plan,anchor;previous=nothing,normalized=nothing,observe=_->nothing,counter=nothing)
     (;r,ne,nk,nb,nz,geo) = p
     m = size(p.h,1)
     comp = p.density_scale
@@ -178,7 +178,7 @@ function nodal_image(p,total,plan,anchor;previous=nothing,normalized=nothing,obs
     gr_defect = zeros(nk)
     max_spectral_identity,max_number,max_dyson,max_cavity = 0.,0.,0.,0.
     min_psd = zeros(3)
-    ws = TailWorkspace(geo)
+    ws = TailWorkspace(geo,counter)
     rk_diff,rk_base = 0.,0.
     minus_i_lesser = zeros(ComplexF64,r,r)
     @views for k in 1:nk
@@ -294,7 +294,7 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
         order=projector === project_linked_economical ? 18 : 12,
         subdivisions=projector === project_linked_economical ? 2 : 1,
         grading=true,workers=Threads.nthreads(:default),chunk_workers=1,quadrature=nothing,
-        lo_occupation_transfer=nothing,direct_lo_displacement=nothing,observe=_->nothing)
+        lo_occupation_transfer=nothing,direct_lo_displacement=nothing,observe=_->nothing,counter=nothing)
     size(seed) == (p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("seed must be rank² × LG × E × k × channel"))
     tile > 0 && subdivisions > 0 && order >= 2 && workers > 0 && chunk_workers > 0 ||
@@ -309,7 +309,7 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
     plan = CausalRows(p.en,shifted_queries(p.geo,p.en);support=p.support)
     anchor = dropdims(sum(p.const_by_channel;dims=4);dims=4)
     seed_total = dropdims(sum(seed;dims=5);dims=5)
-    input = nodal_image(p,seed_total,plan,anchor;
+    input = nodal_image(p,seed_total,plan,anchor; counter,
         observe=record->observe((;stage=:input_nodal,record...)))
     projected_total, source_energy, source_support = if isnothing(input_projection)
         seed_total,p.en,p.support
@@ -318,7 +318,7 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
     end
     projected_input = projected_image(p,projected_total,anchor,:input_projected;
         projector,selected_rows,order,subdivisions,grading,workers,chunk_workers,quadrature,observe,
-        source_energy,source_support)
+        source_energy,source_support,counter)
     input_for_measure = isnothing(projected_input) ? input : projected_input
     normalized = similar(input.occupation)
     normalization = prepare_occupation!(normalized,input_for_measure,p)
@@ -335,14 +335,14 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
         isnothing(lo_occupation_transfer) ||
             throw(ArgumentError("direct evaluation cannot be combined with a custom LO transfer"))
         direct_linked_lo!(view(source,:,:,:,:,1),p,projected_total,anchor,source_energy,source_support,
-            direct_lo_displacement, normalization["a"],normalization["c"];selected_rows,tile)
+            direct_lo_displacement, normalization["a"],normalization["c"];selected_rows,tile,counter)
     end
     balances = local_collision_balance(p,collision_occupation,source)
     fresh_total = dropdims(sum(source;dims=5);dims=5)
-    fresh = nodal_image(p,fresh_total,plan,anchor;previous=input,normalized=nodal_normalized,
+    fresh = nodal_image(p,fresh_total,plan,anchor;previous=input,normalized=nodal_normalized,counter,
         observe=record->observe((;stage=:fresh_nodal,record...)))
     projected_fresh = projected_image(p,fresh_total,anchor,:fresh_projected;
-        projector,selected_rows,order,subdivisions,grading,workers,chunk_workers,quadrature,observe)
+        projector,selected_rows,order,subdivisions,grading,workers,chunk_workers,quadrature,observe,counter)
     residuals = source_residual(seed,source,p,plan)
     boundary = cavity_residuals(input.cavities,fresh.cavities,p)
     summary = Dict{String,Any}(
@@ -374,11 +374,11 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
 end
 
 function projected_image(p,total,anchor,stage;projector,selected_rows,order,subdivisions,
-        grading,workers,chunk_workers,quadrature,observe,source_energy=p.en,source_support=p.support)
+        grading,workers,chunk_workers,quadrature,observe,source_energy=p.en,source_support=p.support,counter=nothing)
     isnothing(projector) && return nothing
     occupation = similar(total,p.r^2,2,p.ne,p.nk)
     retarded = Array{ComplexF64}(undef,p.r,p.r,p.ne,p.nk)
     return linked_projected_stage!(occupation,p,total,anchor;retarded,projector,selected_rows,
-        order,subdivisions,grading,workers,chunk_workers,quadrature,source_energy,source_support,
+        order,subdivisions,grading,workers,chunk_workers,quadrature,source_energy,source_support,counter,
         observe=record->observe((;stage,record...)))
 end

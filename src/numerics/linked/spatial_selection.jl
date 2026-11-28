@@ -51,7 +51,7 @@ end
 function linked_spatial_probe(p::LinkedProblem,seed::AbstractArray{Float64,5},faces_nm;
         projector=project_linked,order=projector === project_linked_economical ? 18 : 12,
         subdivisions=projector === project_linked_economical ? 2 : 1,grading=true,
-        selected_rows=false,workers=Threads.nthreads(:default),chunk_workers=1,quadrature=nothing)
+        selected_rows=false,workers=Threads.nthreads(:default),chunk_workers=1,quadrature=nothing,counter=nothing)
     size(seed) == (p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("seed does not match the linked spatial probe axes"))
     projector in (project_linked,project_linked_economical) ||
@@ -64,7 +64,7 @@ function linked_spatial_probe(p::LinkedProblem,seed::AbstractArray{Float64,5},fa
     total = dropdims(sum(seed;dims=5);dims=5)
     anchor = dropdims(sum(p.const_by_channel;dims=4);dims=4)
     projected = linked_projected_stage!(similar(total),p,total,anchor;
-        projector,order,subdivisions,grading,selected_rows,workers,chunk_workers,quadrature)
+        projector,order,subdivisions,grading,selected_rows,workers,chunk_workers,quadrature,counter)
     return _linked_spatial_probe(p,projected.occupation,projected.curr,faces)
 end
 

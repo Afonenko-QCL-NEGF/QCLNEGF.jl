@@ -1,6 +1,6 @@
 using LinearAlgebra
 using Test
-using QCLNEGF.LinkedTransport: LinkedProblem, LocalCollisionKernels, linked_fresh_map
+using QCLNEGF.LinkedTransport: LinkedProblem, LocalCollisionKernels, linked_fresh_map, LinkedDysonCounter, linked_dyson_count
 
 @testset "Full and selected linked solves agree on one weighted map" begin
     energy = [-4.0, -3.4, -2.0, -1.0, 0.0, 0.7, 2.0, 3.2, 4.0]
@@ -33,8 +33,12 @@ using QCLNEGF.LinkedTransport: LinkedProblem, LocalCollisionKernels, linked_fres
     seed[1, 1, :, :, 1] .= [0.085 0.12]
     seed[1, 2, :, :, 1] .= [0.25 0.16]
 
-    full = linked_fresh_map(p, seed; order=12, subdivisions=2, workers=1)
-    selected = linked_fresh_map(p, seed; order=12, subdivisions=2, workers=1, selected_rows=true)
+    full_count, selected_count = LinkedDysonCounter(), LinkedDysonCounter()
+    full = linked_fresh_map(p, seed; order=12, subdivisions=2, workers=1, counter=full_count)
+    selected = linked_fresh_map(p, seed; order=12, subdivisions=2, workers=1, selected_rows=true, counter=selected_count)
+    expected = 2*ne*nk + sum(full.summary["projected_input"]["sample_count_by_ring"]) +
+        sum(full.summary["projected_fresh"]["sample_count_by_ring"])
+    @test linked_dyson_count(full_count) == expected == linked_dyson_count(selected_count)
     @test norm(full.summary["projected_fresh"]["raw_profile_A_cm2"]) > 1e-5
     @test all(norm(selectdim(full.source, 5, channel)) > 1e-5 for channel in 1:5)
     for (a, b) in (

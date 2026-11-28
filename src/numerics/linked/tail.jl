@@ -43,8 +43,21 @@ end
 
 shifted_queries(geo::TailGeometry, en) = [x + p*geo.voltage for x in en, p in geo.offsets]
 
+"""Count actual Dyson node solves across the workspaces of one linked case."""
+struct LinkedDysonCounter
+    count::Threads.Atomic{Int}
+end
+LinkedDysonCounter() = LinkedDysonCounter(Threads.Atomic{Int}(0))
+linked_dyson_count(counter::LinkedDysonCounter) = counter.count[]
+_count_dyson!(::Nothing) = nothing
+function _count_dyson!(counter::LinkedDysonCounter)
+    Threads.atomic_add!(counter.count, 1)
+    return nothing
+end
+
 """One reusable worker. R/L/G are the last axes of the matrix fields."""
 struct TailWorkspace
+    counter::Union{Nothing,LinkedDysonCounter}
     mode_source::Array{ComplexF64,3}
     d::Matrix{ComplexF64}
     factor::Matrix{ComplexF64}
@@ -59,11 +72,11 @@ struct TailWorkspace
     triplets::Array{ComplexF64,4}
 end
 
-function TailWorkspace(geo::TailGeometry)
+function TailWorkspace(geo::TailGeometry, counter::Union{Nothing,LinkedDysonCounter}=nothing)
     n_mode = size(geo.modes,2)
     rank = size(first(geo.bases),1)
     nm = length(geo.monitor)
-    return TailWorkspace(zeros(ComplexF64,n_mode,n_mode,3), zeros(ComplexF64,n_mode,n_mode),
+    return TailWorkspace(counter, zeros(ComplexF64,n_mode,n_mode,3), zeros(ComplexF64,n_mode,n_mode),
         zeros(ComplexF64,n_mode,n_mode), zeros(ComplexF64,n_mode,n_mode,3),
         zeros(ComplexF64,rank,rank,3), zeros(ComplexF64,rank,n_mode),
         zeros(ComplexF64,n_mode,n_mode), zeros(ComplexF64,rank,n_mode),
@@ -138,6 +151,7 @@ function sample_node!(ws::TailWorkspace, geo::TailGeometry, energy, h, hopping, 
     assemble_sources!(ws,geo,local_triplets)
     @views begin
         ws.d .= energy .* geo.metric .- h .- ws.mode_source[:,:,1]
+        _count_dyson!(ws.counter)
         r = invert_chain!(ws.mode_green[:,:,1], ws.factor, ws.d, geo)
         for c in 2:3
             mul!(ws.kinetic_scratch,r,ws.mode_source[:,:,c])

@@ -2,7 +2,7 @@
 # Keeping the explicit energy arguments here avoids sharing either of the
 # work-path transformations (hat projection and finite-volume transfer).
 function direct_linked_lo!(destination, p, seed_total, anchor, source_energy, source_support,
-        displacement, a, c; selected_rows=false, tile=8)
+        displacement, a, c; selected_rows=false, tile=8, counter=nothing)
     isfinite(displacement) && displacement >= 0 ||
         throw(ArgumentError("direct LO displacement must be finite and nonnegative"))
     q = p.v.coordinate_frame
@@ -14,7 +14,7 @@ function direct_linked_lo!(destination, p, seed_total, anchor, source_energy, so
         CausalRing(layout,unpack_ring(view(seed_total,:,:,:,k),p.r))
     end
     sampler = selected_rows ? observed_sampler(p.geo) : sample_operator!
-    workspace = TailWorkspace(p.geo)
+    workspace = TailWorkspace(p.geo,counter)
     site_fields = zeros(ComplexF64,p.nz,p.nz,p.nk,tile)
     site_sum = zeros(ComplexF64,p.nz,p.nz)
     for (component, transfers) in (
