@@ -51,6 +51,21 @@ import QCLNEGF.LinkedTransport as LT
     @test active.kernel.impurity_covariance[:,:,1,1] ≈
         fill(active.kernel.impurity_covariance[1,1,1,1],size(geometry.local_frame,1),size(geometry.local_frame,1))
     @test active.kernel.lo_plus == lo.plus && active.kernel.lo_minus == lo.minus
+    choices = merge(overrides,(;N_qz=129))
+    longer = NumericalParameters(; (name=>get(choices,name,getproperty(defaults,name))
+        for name in fieldnames(NumericalParameters))...)
+    g_long = build_grids(p,longer,s)
+    nudged = LT.linked_reference_kernels(p,s,g_long,profiles,geometry.local_frame,
+        ScatteringOptions(LO=true,acoustic=false,impurity=false,IFR=false,alloy=false);
+        longitudinal_tolerance=0.8)
+    @test first(nudged.longitudinal.axis) == first(g.qᶻ)
+    @test last(nudged.longitudinal.axis) == last(g.qᶻ)
+    @test nudged.longitudinal.axis == -reverse(nudged.longitudinal.axis)
+    @test all(>(0),nudged.longitudinal.weights)
+    @test sum(nudged.longitudinal.weights) ≈ sum(g.wᑫᶻ)
+    @test_throws ErrorException LT.linked_reference_kernels(p,s,g,profiles,geometry.local_frame,
+        ScatteringOptions(LO=true,acoustic=false,impurity=false,IFR=false,alloy=false);
+        longitudinal_tolerance=1e-12)
     radius = size(geometry.local_frame,2)
     cov = zeros(n.N_z,n.N_z,n.N_k,n.N_k)
     kernel = LT.LocalCollisionKernels(geometry.local_frame,g.wᵏ,fill(0.02,n.N_z),zeros(n.N_z),
