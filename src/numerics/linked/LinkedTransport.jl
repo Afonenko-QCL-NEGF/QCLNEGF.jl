@@ -9,7 +9,7 @@ using ..QCLDomain: SelfEnergyFamily, _C̄, CODATA
 import ..QCLReferenceOperators as RefOps
 import ..QCLNumerics as N
 
-export LinkedProblem, LocalCollisionKernels, linked_fresh_map,
+export LinkedDysonCounter, linked_dyson_count, LinkedProblem, LocalCollisionKernels, linked_fresh_map,
     project_linked, project_linked_uniform, project_linked_economical, linked_energy_transfers,
     LinkedEnergyRefinement, LinkedEnergyQuadrature, advance_linked, transfer_linked_radial_source,
     LinkedRadialRefinement, select_linked_radial, restrict_linked_radial,

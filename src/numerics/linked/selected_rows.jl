@@ -28,6 +28,7 @@ function observed_sampler(geo::TailGeometry; audit=nothing)
             assemble_sources!(ws,geo,ws.triplets)
             ws.d .= energies[e].*geo.metric .-h.-ws.mode_source[:,:,1]
             copyto!(ws.factor,ws.d')
+            _count_dyson!(ws.counter)
             factor = lu!(ws.factor)
             copyto!(solved,right_hand_side)
             ldiv!(factor,solved)

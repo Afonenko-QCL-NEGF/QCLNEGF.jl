@@ -62,7 +62,7 @@ function linked_radial_probe!(out,p,k,source,energies,plan,ws)
     return out
 end
 
-function linked_radial_scores!(scores,old,candidate,seed,old_nodes,candidate_nodes,common,options)
+function linked_radial_scores!(scores,old,candidate,seed,old_nodes,candidate_nodes,common,options;counter=nothing)
     original_energy = old.en
     midpoints = [a+(b-a)/2 for (a,b) in zip(original_energy[1:end-1],original_energy[2:end])]
     energies = sort!(unique!([original_energy;midpoints]))
@@ -71,7 +71,7 @@ function linked_radial_scores!(scores,old,candidate,seed,old_nodes,candidate_nod
     left,right,measured = ntuple(_->zeros(Float64,old.r^2,2,batch),3)
     totals = zeros(Float64,3,2,length(candidate_nodes))
     probe_source = zeros(Float64,old.r^2,2,old.ne)
-    work = TailWorkspace(old.geo)
+    work = TailWorkspace(old.geo,counter)
     from_ring(k) = dropdims(sum(view(seed,:,:,:,k,:);dims=4);dims=4)
     fractions = (Float64.(old_nodes)./last(old_nodes)).^2
     probe_fractions = (Float64.(candidate_nodes)./last(candidate_nodes)).^2
@@ -137,7 +137,7 @@ accepted seed is transferred by conservative annular overlap and fresh
 scattering uses the selected candidate operators.
 """
 function select_linked_radial(old::LinkedProblem,candidate::LinkedProblem,
-        seed::AbstractArray{Float64,5},old_nodes,candidate_nodes,options::LinkedRadialRefinement)
+        seed::AbstractArray{Float64,5},old_nodes,candidate_nodes,options::LinkedRadialRefinement;counter=nothing)
     size(seed)==(old.r^2,2,old.ne,old.nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("seed does not match the old linked axes"))
     linked_ring_edges(old_nodes,old.wk)
@@ -152,7 +152,7 @@ function select_linked_radial(old::LinkedProblem,candidate::LinkedProblem,
     probe_indices = setdiff(eachindex(candidate_nodes),common)
     scores = zeros(2,length(candidate_nodes))
     energy_samples = isempty(probe_indices) ? 0 :
-        linked_radial_scores!(scores,old,candidate,seed,old_nodes,candidate_nodes,common,options)
+        linked_radial_scores!(scores,old,candidate,seed,old_nodes,candidate_nodes,common,options;counter)
     violating = filter(j->maximum(view(scores,:,j))>1,probe_indices)
     sort!(violating;by=j->(-maximum(view(scores,:,j)),j))
     count = min(length(violating),options.max_nodes-old.nk)

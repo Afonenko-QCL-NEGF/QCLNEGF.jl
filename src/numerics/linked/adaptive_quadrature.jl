@@ -32,11 +32,11 @@ function linked_panel_integrals(results,weights)
 end
 
 function adaptive_linked_rule(ring,tail,h,hops,scan,order,options::LinkedEnergyQuadrature;
-        grading,sampler)
+        grading,sampler,counter=nothing)
     ε = ring.geometry.energy
     band = last(ε)-first(ε)
     low, high = gauss_rule(order), gauss_rule(2order)
-    ws = TailWorkspace(tail)
+    ws = TailWorkspace(tail,counter)
     points, weights, cells = Float64[], Float64[], Int[]
     maxima, absolute_errors = zeros(5), zeros(5)
     split = 0

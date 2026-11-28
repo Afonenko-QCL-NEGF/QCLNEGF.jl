@@ -185,7 +185,7 @@ end
 
 function integrate_linked(ring,tail,h,hops,rule,wk; chunksize=256, project=false,
         sampler=sample_operator!, storage=ring.geometry.energy, chunk_workers=1,
-        sampler_factory=nothing)
+        sampler_factory=nothing, counter=nothing)
     ε=ring.geometry.energy
     nc=length(ε)-1
     rank=size(first(tail.bases),1)
@@ -200,14 +200,14 @@ function integrate_linked(ring,tail,h,hops,rule,wk; chunksize=256, project=false
         moments=project ? zeros(ComplexF64,rank,rank,3,length(storage)) : nothing)
     chunks = (i:min(i+chunksize-1,length(rule.points)) for i in 1:chunksize:length(rule.points))
     if chunk_workers == 1
-        ws = TailWorkspace(tail)
+        ws = TailWorkspace(tail,counter)
         for indices in chunks
             samples = sample_linked_chunk(sampler, ws, ring, tail, h, hops, rule.points[indices])
             accumulate_linked_chunk!(out, samples, rule, indices, storage, hats, wk)
         end
     else
         slots = min(chunk_workers, cld(length(rule.points), chunksize), Threads.nthreads(:default))
-        workspaces = [TailWorkspace(tail) for _ in 1:slots]
+        workspaces = [TailWorkspace(tail,counter) for _ in 1:slots]
         samplers = isnothing(sampler_factory) ? fill(sampler, slots) : [sampler_factory() for _ in 1:slots]
         for group in Iterators.partition(chunks, slots)
             tasks = Task[]
@@ -234,12 +234,12 @@ end
 """Resolve the linked Green tensors and project them onto positive affine hats on `storage`."""
 function project_linked(ring,tail,h,hops,wk;subdivisions=1,order=12,grading=true,
         sampler=sample_operator!, storage=ring.geometry.energy, chunk_workers=1,
-        sampler_factory=nothing, quadrature=nothing)
+        sampler_factory=nothing, quadrature=nothing, counter=nothing)
     poles=scan_poles(ring,tail,h;subdivisions)
     rule=isnothing(quadrature) ? resonance_rule(ring,poles,order;grading) :
-        adaptive_linked_rule(ring,tail,h,hops,poles,order,quadrature;grading,sampler)
+        adaptive_linked_rule(ring,tail,h,hops,poles,order,quadrature;grading,sampler,counter)
     result=integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true,storage,
-        chunk_workers,sampler_factory)
+        chunk_workers,sampler_factory,counter)
     return (;result,poles,rule)
 end
 
@@ -252,12 +252,12 @@ pole estimate. Integration and storage may use different axes.
 """
 function project_linked_uniform(ring,tail,h,hops,wk;subdivisions=1,order=12,grading=false,
         sampler=sample_operator!,storage=ring.geometry.energy,chunk_workers=1,
-        sampler_factory=nothing)
+        sampler_factory=nothing, counter=nothing)
     subdivisions >= 1 || throw(ArgumentError("linked uniform subdivisions must be positive"))
     panels = (;points=translated_knots(ring,subdivisions),poles=NamedTuple[])
     rule = resonance_rule(ring,panels,order;grading=false)
     result = integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true,storage,
-        chunk_workers,sampler_factory)
+        chunk_workers,sampler_factory,counter)
     return (;result,poles=panels,rule)
 end
 
@@ -286,11 +286,11 @@ function economical_rule(ring, scan, orders, cutoffs; grading=true)
 end
 """Project with the validated distance-tiered GL9/13/18 rule on two knot subdivisions."""
 function project_linked_economical(ring,tail,h,hops,wk;subdivisions=2,order=18,grading=true,
-        sampler=sample_operator!, storage=ring.geometry.energy, chunk_workers=1, sampler_factory=nothing)
+        sampler=sample_operator!, storage=ring.geometry.energy, chunk_workers=1, sampler_factory=nothing, counter=nothing)
     order == 18 || throw(ArgumentError("distance-tiered linked projection uses order 18 near poles"))
     poles=scan_poles(ring,tail,h;subdivisions)
     rule=economical_rule(ring,poles,(9,13,18),(5,2);grading)
     result=integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true,storage,
-        chunk_workers,sampler_factory)
+        chunk_workers,sampler_factory,counter)
     return (;result,poles,rule)
 end

@@ -68,11 +68,11 @@ function linked_shape_probes(p, ring, h, subdivisions)
     return probes
 end
 
-function linked_kinetic_defects!(scores, maxima, p, ring, h, hops, probes, options;subdivisions)
-    ws = TailWorkspace(p.geo)
+function linked_kinetic_defects!(scores, maxima, p, ring, h, hops, probes, options;subdivisions,counter=nothing)
+    ws = TailWorkspace(p.geo,counter)
     # Use one fixed comparison rule even if the map requests independently
     # refined integration. The prediction comes from the retained hat moments.
-    reference = project_linked(ring,p.geo,h,hops,1.0;subdivisions)
+    reference = project_linked(ring,p.geo,h,hops,1.0;subdivisions,counter)
     stored = reference.result.moments
     for start in 1:256:length(probes)
         points = probes[start:min(start+255,length(probes))]
@@ -95,7 +95,7 @@ function linked_kinetic_defects!(scores, maxima, p, ring, h, hops, probes, optio
     return nothing
 end
 
-function propose_linked_energy(p,seed,options;subdivisions)
+function propose_linked_energy(p,seed,options;subdivisions,counter=nothing)
     scores = Dict{Float64,Float64}()
     maxima = zeros(2)
     anchor = dropdims(sum(p.const_by_channel;dims=4);dims=4)
@@ -105,7 +105,7 @@ function propose_linked_energy(p,seed,options;subdivisions)
         ring = CausalRing(layout,unpack_ring(view(total,:,:,:,k),p.r))
         h, hops = view(p.h,:,:,k),view(p.hops,:,k)
         probes = linked_shape_probes(p,ring,h,subdivisions)
-        linked_kinetic_defects!(scores,maxima,p,ring,h,hops,probes,options;subdivisions)
+        linked_kinetic_defects!(scores,maxima,p,ring,h,hops,probes,options;subdivisions,counter)
     end
     chosen = Float64[]
     room = options.max_nodes-p.ne
@@ -142,7 +142,7 @@ old source in both storage spaces. The reported shape indicator applies to teste
 probes of the input field. It does not certify the fresh field or quadrature.
 """
 function advance_linked(p::LinkedProblem, seed; mixing, energy_refinement=nothing,
-        uniform_storage=nothing,
+        uniform_storage=nothing, counter=nothing,
         projector=project_linked, projection_for_collision=true,
         subdivisions=projector === project_linked_economical ? 2 : 1, options...)
     isfinite(mixing) && 0 < mixing <= 1 || throw(ArgumentError("linked mixing must be in (0, 1]"))
@@ -166,7 +166,7 @@ function advance_linked(p::LinkedProblem, seed; mixing, energy_refinement=nothin
         if isnothing(uniform_storage)
             energy_refinement.max_nodes >= p.ne ||
                 throw(ArgumentError("linked energy refinement max_nodes is below the input axis size"))
-            axis,adaptation = propose_linked_energy(p,seed,energy_refinement;subdivisions)
+            axis,adaptation = propose_linked_energy(p,seed,energy_refinement;subdivisions,counter)
         else
             parts = uniform_storage.subdivisions
             parts isa Int && parts >= 2 ||
@@ -186,7 +186,7 @@ function advance_linked(p::LinkedProblem, seed; mixing, energy_refinement=nothin
             minus_clipped_mass=dot(lo.weights,lo.loss_minus))
     end
     result = _linked_fresh_map(p,seed,input_projection;
-        projector,projection_for_collision,subdivisions,options...)
+        projector,projection_for_collision,subdivisions,counter,options...)
     next = (1-mixing).*seed .+ mixing.*result.source
     return (;problem=p,next,result,adaptation)
 end
