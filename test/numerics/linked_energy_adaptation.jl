@@ -37,6 +37,33 @@ end
     seed = zeros(4,2,length(energy),1,5)
     seed[1:2,1,:,:,1] .= 0.005
     seed[1:2,2,:,:,1] .= 0.009
+    # Independently computed pointwise LO reduces at zero displacement to
+    # the nodal map. This uses nonzero Bose occupation and both components.
+    zero_shift = LT.regrid_linked_energy(p,p.en,0.)
+    reference = LT.linked_fresh_map(zero_shift,seed;projector=nothing,
+        workers=1,direct_lo_displacement=0.)
+    nodal = LT.linked_fresh_map(zero_shift,seed;projector=nothing,workers=1)
+    @test reference.source[:,:,:,:,1] ≈ nodal.source[:,:,:,:,1] rtol=1e-12
+    @test reference.source[:,:,:,:,2:end] == nodal.source[:,:,:,:,2:end]
+    edge = LT.linked_fresh_map(p,seed;projector=nothing,workers=1,
+        direct_lo_displacement=last(p.en)-first(p.en)+1)
+    @test all(iszero, edge.source[:,:,:,:,1])
+
+    uniform = LT.advance_linked(p,seed;mixing=0.4,projector=LT.project_linked_uniform,
+        subdivisions=2,uniform_storage=(subdivisions=2,lo_displacement=0.35),workers=1)
+    @test uniform.problem.en == collect(-2.:0.5:2.)
+    @test uniform.result.summary["collision_input_quadrature_source_nodes"] == p.ne
+    @test sum(uniform.problem.we) ≈ last(p.en)-first(p.en) rtol=1e-14
+
+    # A stale order can pass all shape, total-mass and positivity checks.
+    # Identity LO leaves its weighted adjoint unchanged, isolating projection.
+    wrong = copy(zero_shift.we)
+    wrong[1],wrong[2] = wrong[2],wrong[1]
+    stale = LT.LinkedProblem(p.en,wrong,p.wk,p.geo.modes,p.nb,p.geo.offsets,
+        p.geo.voltage,p.geo.reach,p.h,p.hops,p.const_by_channel,zero_shift.v;
+        p.spin_degeneracy,p.current_scale,p.density_scale,p.target_dimless)
+    @test_throws ArgumentError LT.linked_fresh_map(stale,seed;
+        projector=LT.project_linked_uniform,workers=1)
     refine = LT.LinkedEnergyRefinement(0.35;relative_tolerance=0.2,absolute_tolerance=1e-5,max_nodes=36)
     @test_throws ArgumentError LT.advance_linked(p,seed;mixing=0.4,energy_refinement=refine,
         projection_for_collision=false)
