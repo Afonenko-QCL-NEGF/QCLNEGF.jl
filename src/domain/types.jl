@@ -191,6 +191,8 @@ struct NumericalParameters
     qz_max::WaveNumberQuantity
     N_qz::Int
     η_seed::EnergyQuantity
+    radial_fractions::Union{Nothing,Vector{Float64}}
+    spatial_layer_cells::Union{Nothing,Vector{Int}}
     function NumericalParameters(
         N_z,
         N_b,
@@ -205,6 +207,8 @@ struct NumericalParameters
         qz_max,
         N_qz,
         η_seed,
+        radial_fractions=nothing,
+        spatial_layer_cells=nothing,
     )
         N_z>=3 && N_b>=1 && P_basis>=1 || throw(
             ArgumentError("spatial and basis dimensions must be positive and resolved"),
@@ -217,6 +221,17 @@ struct NumericalParameters
             throw(ArgumentError("energy window and trusted margin are inconsistent"))
         k_max>0u"m^-1" && qz_max>0u"m^-1" && η_seed>0u"eV" ||
             throw(ArgumentError("wavevector cutoffs and seed broadening must be positive"))
+        radial = isnothing(radial_fractions) ? nothing : collect(Float64,radial_fractions)
+        if !isnothing(radial)
+            length(radial)==N_k && first(radial)==0 && last(radial)==1 &&
+                all(isfinite,radial) && all(>(0),diff(radial)) ||
+                throw(ArgumentError("radial fractions must be strictly increasing from zero to one with N_k entries"))
+        end
+        cells = isnothing(spatial_layer_cells) ? nothing : collect(Int,spatial_layer_cells)
+        if !isnothing(cells)
+            !isempty(cells) && all(>(0),cells) && sum(big,cells)==N_z ||
+                throw(ArgumentError("positive spatial layer cell counts must sum to N_z"))
+        end
         new(
             N_z,
             N_b,
@@ -231,6 +246,8 @@ struct NumericalParameters
             qz_max,
             N_qz,
             η_seed,
+            radial,
+            cells,
         )
     end
 
@@ -250,6 +267,8 @@ function NumericalParameters(;
     qz_max,
     N_qz::Integer,
     η_seed,
+    radial_fractions=nothing,
+    spatial_layer_cells=nothing,
 )
     N_z ≥ 3 || throw(ArgumentError("N_z must be at least 3"))
     N_b ≥ 1 || throw(ArgumentError("N_b must be positive"))
@@ -277,6 +296,8 @@ function NumericalParameters(;
         _wavenumber(qz_max),
         Int(N_qz),
         _energy(η_seed),
+        radial_fractions,
+        spatial_layer_cells,
     )
 end
 

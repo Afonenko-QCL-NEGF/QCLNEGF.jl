@@ -10,13 +10,14 @@ struct LiteralScatteringKernelBackend <: AbstractScatteringKernelBackend end
 """Точное построение E1 с параллельной обработкой блоков конечной угловой сетки."""
 struct ExactParallelScatteringKernelBackend <: AbstractScatteringKernelBackend end
 
-"""Квадратура по непрерывному углу для примесного канала с оценкой погрешности."""
+"""Квадратура по непрерывному углу с оценкой погрешности."""
 struct AdaptiveDirectScatteringKernelBackend <: AbstractScatteringKernelBackend
     angular_tolerance::Float64
-    function AdaptiveDirectScatteringKernelBackend(tolerance::Real = 1e-5)
+    all_angles::Bool
+    function AdaptiveDirectScatteringKernelBackend(tolerance::Real = 1e-5;all_angles=false)
         isfinite(tolerance) && 0 < tolerance < 1 ||
             throw(ArgumentError("angular tolerance must lie in (0,1)"))
-        new(Float64(tolerance))
+        new(Float64(tolerance),all_angles)
     end
 end
 
@@ -132,8 +133,9 @@ function scattering_numerical_plan(
         "must match algorithms.solver_backend=$(options.solver_backend)",
     )
     backend =
-        options.kernel_build === :adaptive_direct ?
-        AdaptiveDirectScatteringKernelBackend(kernel_options.impurity_angular_tolerance) :
+        options.kernel_build in (:adaptive_direct,:adaptive_all_angles) ?
+        AdaptiveDirectScatteringKernelBackend(kernel_options.impurity_angular_tolerance;
+            all_angles=options.kernel_build === :adaptive_all_angles) :
         options.kernel_build === :direct ?
         (
             solver_backend === :production ? ExactParallelScatteringKernelBackend() :
@@ -415,6 +417,7 @@ function build_scattering_kernel_set(
         context.basis;
         impurity_angular = :adaptive,
         angular_tolerance = backend.angular_tolerance,
+        adaptive_other_angles = backend.all_angles,
     )
     return ScatteringKernelBuild(kernels, diagnostics)
 end
@@ -500,6 +503,8 @@ function build_configured_scattering_problem(;
         profiles;
         localization = algorithms.localization,
     )
+    grids, longitudinal = _configured_longitudinal_grid(
+        physical,numerical,scales,grids,basis,scattering,kernel_options)
     models = scattering_models(physical, scattering)
     plan = scattering_numerical_plan(algorithms, kernel_options; solver_backend)
     context = ScatteringAssemblyContext(physical, numerical, scales, grids, profiles, basis)
@@ -555,7 +560,7 @@ function build_configured_scattering_problem(;
     end
     return (
         problem = problem,
-        kernel_diagnostics = assembled.diagnostics,
+        kernel_diagnostics = _with_longitudinal_diagnostic(assembled.diagnostics,longitudinal),
         scattering_evidence_class = assembled.evidence_class,
     )
 end

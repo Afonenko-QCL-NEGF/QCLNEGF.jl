@@ -20,7 +20,6 @@ function _build_unlocalized_basis(
     profiles::MaterialProfiles,
     Hwin::AbstractMatrix,
     Egrid₀::Real,
-    Δx::Real,
 )
     rows = (n.P_basis*n.N_z+1):((n.P_basis+1)*n.N_z)
     Hcell = Matrix(Hwin[rows, rows])
@@ -55,7 +54,7 @@ function _build_unlocalized_basis(
     Hright = Matrix(Hwin[rows, right_rows])
     T₊ = Matrix(Φ' * Hright * Φ)
     T₋ = Matrix(T₊')
-    χ = Φ ./ sqrt(Δx)
+    χ = Φ ./ sqrt.(grids.wˣ)
     centres = real.(diag(Z))
     second = real.(diag(Φ' * Diagonal(grids.x .^ 2) * Φ))
     spreads = sqrt.(max.(second .- centres .^ 2, 0.0))
@@ -92,7 +91,7 @@ end
 
 Все возвращаемые матрицы плотные. Матрица `Φ` размера `(N_z,N_b)`
 ортонормирована в дискретной метрике ячейки. Непрерывные безразмерные
-огибающие равны `χ=Φ/sqrt(Δx)`. При вырожденной матрице перекрытия функция
+огибающие равны `χ[g,a]=Φ[g,a]/sqrt(wˣ[g])`. При вырожденной матрице перекрытия функция
 останавливается.
 
 Реализует [EQ-BASIS-001](@ref eq-pzp-lowdin).
@@ -113,10 +112,9 @@ function build_localized_basis(
     Nwin = Np * n.N_z
     Nsub <= Nwin ||
         throw(ArgumentError("basis subspace cannot exceed the coordinate window"))
-    Δx = grids.wˣ[1]
     Ewin = _repeat_profile(profiles.Eᶜ, Np)
     mwin = _repeat_profile(profiles.mᶻᵣ, Np)
-    Hwin = build_bdd_hamiltonian(Ewin, mwin, Δx, _C̄(s))
+    Hwin = build_bdd_hamiltonian(Ewin,mwin,repeat(grids.wˣ,Np),_C̄(s))
 
     # Exact scalar rescaling from the coordinate diagonal scale.  It is close
     # to max_g(t_{g-1/2}+t_{g+1/2}) and does not double-count off-diagonals.
@@ -133,7 +131,7 @@ function build_localized_basis(
         return BasisData(
             :real_space,
             Φ,
-            Φ ./ sqrt(Δx),
+            Φ ./ sqrt.(grids.wˣ),
             copy(grids.x),
             zeros(n.N_z),
             ones(n.N_z),
@@ -153,7 +151,7 @@ function build_localized_basis(
         )
     end
     localization === :none &&
-        return _build_unlocalized_basis(p, n, s, grids, profiles, Hwin, Egrid₀, Δx)
+        return _build_unlocalized_basis(p,n,s,grids,profiles,Hwin,Egrid₀)
     eigenwindow = eigen(Hermitian(Hwin / Egrid₀))
     eigenvalues_window = eigenwindow.values[1:Nsub] .* Egrid₀
     C = ComplexF64.(eigenwindow.vectors[:, 1:Nsub])
@@ -168,7 +166,12 @@ function build_localized_basis(
         )
     end
 
-    xwin = [(G - 0.5) * Δx for G = 1:Nwin]
+    Lp = _scaled_physics(p,s).Lp
+    xwin = if all(==(first(grids.wˣ)),grids.wˣ)
+        [(G-0.5)*first(grids.wˣ) for G in 1:Nwin]
+    else
+        [period*Lp+x for period in 0:Np-1 for x in grids.x]
+    end
     Zsub = C' * (reshape(xwin, :, 1) .* C)
     zdiag = eigen(Hermitian((Zsub + Zsub') / 2))
     order = sortperm(zdiag.values)
@@ -178,7 +181,6 @@ function build_localized_basis(
 
     centre_table = reshape(centres_all, n.N_b, Np)
     r_translation = 0.0
-    Lp = _scaled_physics(p, s).Lp
     for q = 1:(Np-1), a = 1:n.N_b
         r_translation =
             max(r_translation, abs(centre_table[a, q+1] - centre_table[a, q] - Lp) / Lp)
@@ -230,7 +232,7 @@ function build_localized_basis(
     T₊ = Matrix(Φ' * Hright * Φ)
     T₋ = Matrix(T₊')
 
-    χ = Φ ./ sqrt(Δx)
+    χ = Φ ./ sqrt.(grids.wˣ)
     centres = real.(diag(Z))
     second = real.(diag(Φ' * Diagonal(grids.x .^ 2) * Φ))
     spreads = sqrt.(max.(second .- centres .^ 2, 0.0))
@@ -365,14 +367,14 @@ function build_multiperiod_reference_basis(
     count, Nz, Nb = 2n.P_basis + 1, n.N_z, n.N_b
     count >= 3 && 1 <= Nb <= Nz ||
         throw(ArgumentError("invalid reference window dimensions"))
-    dx = only(unique(grids.wˣ))
+    widths = repeat(grids.wˣ,count)
     sp = _scaled_physics(p, s)
     coordinates = [(r - n.P_basis) * sp.Lp + grids.x[g] for r = 0:(count-1) for g = 1:Nz]
     boundary = localization === :bloch_wannier ? :periodic : :dirichlet
     Hfd = build_bdd_hamiltonian(
         repeat(profiles.Eᶜ, count),
         repeat(profiles.mᶻᵣ, count),
-        dx,
+        widths,
         _C̄(s);
         boundary,
     )
@@ -447,9 +449,9 @@ function build_multiperiod_reference_basis(
         periods = count,
         boundary = boundary,
         transform = Φ,
-        envelopes = Φ ./ sqrt(dx),
+        envelopes = Φ ./ sqrt.(widths),
         coordinates = coordinates,
-        weights = fill(dx, length(coordinates)),
+        weights = widths,
         hamiltonian = H,
         position = Z,
         inverse_parallel_mass = Φ' * Diagonal(repeat(1 ./ profiles.m_parallelᵣ, count)) * Φ,

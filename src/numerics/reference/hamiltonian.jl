@@ -46,6 +46,47 @@ function build_bdd_hamiltonian(
     return H
 end
 
+# The two half-cell resistances add in series. The Hamiltonian acts
+# on cell-normalized coefficients sqrt(width)*envelope.
+_bdd_conductance(ml,mr,wl,wr,C) = 2C/(ml*wl+mr*wr)
+
+function build_bdd_hamiltonian(
+    edge::AbstractVector{<:Real},
+    mass::AbstractVector{<:Real},
+    widths::AbstractVector{<:Real},
+    C::Real;
+    U::AbstractVector{<:Real}=zeros(length(edge)),
+    boundary::Symbol=:dirichlet,
+)
+    N = length(edge)
+    length(mass)==N==length(widths)==length(U) && N>=3 ||
+        throw(DimensionMismatch("nonuniform BDD needs at least three matching cells"))
+    boundary in (:dirichlet,:periodic) || throw(ArgumentError("unknown boundary"))
+    all(x->isfinite(x) && x>0,widths) && all(x->isfinite(x) && x>0,mass) ||
+        throw(ArgumentError("BDD masses and cell widths must be finite and positive"))
+    all(==(first(widths)),widths) &&
+        return build_bdd_hamiltonian(edge,mass,first(widths),C;U,boundary)
+    H = Matrix(Diagonal(Float64.(edge .+ U)))
+    function add_face!(left,right)
+        wl,wr = widths[left],widths[right]
+        conductance = _bdd_conductance(mass[left],mass[right],wl,wr,C)
+        H[left,left] += conductance/wl
+        H[right,right] += conductance/wr
+        H[left,right] = H[right,left] = -conductance/sqrt(wl*wr)
+    end
+    for left in 1:N-1
+        add_face!(left,left+1)
+    end
+    if boundary === :periodic
+        add_face!(N,1)
+    else
+        # Same zero-value ghost-centre convention as the uniform operator.
+        H[1,1] += C/(mass[1]*widths[1]^2)
+        H[N,N] += C/(mass[N]*widths[N]^2)
+    end
+    return H
+end
+
 function build_bdd_hamiltonian(
     profiles::MaterialProfiles,
     grids::ModelGrids,
@@ -53,11 +94,10 @@ function build_bdd_hamiltonian(
     U = zeros(length(grids.x)),
     boundary = :dirichlet,
 )
-    Δx = grids.wˣ[1]
     return build_bdd_hamiltonian(
         profiles.Eᶜ,
         profiles.mᶻᵣ,
-        Δx,
+        grids.wˣ,
         _C̄(scales);
         U = U,
         boundary = boundary,
@@ -69,6 +109,8 @@ function _boundary_hopping(
     grids::ModelGrids,
     scales::ScaleSystem,
 )
-    return _C̄(scales) * _face_inverse_mass(profiles.mᶻᵣ[end], profiles.mᶻᵣ[1]) /
-           grids.wˣ[1]^2
+    wl,wr = last(grids.wˣ),first(grids.wˣ)
+    wl == wr && return _C̄(scales) * _face_inverse_mass(last(profiles.mᶻᵣ),first(profiles.mᶻᵣ))/wl^2
+    return _bdd_conductance(last(profiles.mᶻᵣ),first(profiles.mᶻᵣ),wl,wr,_C̄(scales)) /
+        sqrt(wl*wr)
 end

@@ -49,8 +49,8 @@ function _check_algorithm_options(options::AlgorithmOptions)
         throw(ArgumentError("hilbert must be :direct, :fft, or :product_integration"))
     options.contraction in (:literal, :dense_blas, :low_rank) ||
         throw(ArgumentError("contraction must be :literal, :dense_blas, or :low_rank"))
-    options.kernel_build in (:direct, :tabulated, :adaptive_direct) || throw(
-        ArgumentError("kernel_build must be :direct, :tabulated, or :adaptive_direct"),
+    options.kernel_build in (:direct, :tabulated, :adaptive_direct, :adaptive_all_angles) || throw(
+        ArgumentError("kernel_build must be :direct, :tabulated, :adaptive_direct, or :adaptive_all_angles"),
     )
     options.mixing in (:linear, :anderson) ||
         throw(ArgumentError("mixing must be :linear or :anderson"))
