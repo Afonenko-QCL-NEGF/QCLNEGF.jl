@@ -147,7 +147,7 @@ function advance_linked(p::LinkedProblem, seed; mixing, energy_refinement=nothin
     adaptation = nothing
     input_projection = nothing
     if !isnothing(energy_refinement)
-        projection_for_collision && projector in (project_linked,project_linked_economical) ||
+        projection_for_collision && projector in (project_linked,project_linked_economical,project_linked_uniform) ||
             throw(ArgumentError("linked energy refinement requires a built-in projected collision rule"))
         !haskey(options,:lo_occupation_transfer) ||
             throw(ArgumentError("linked energy refinement cannot regrid custom LO occupation matrices"))

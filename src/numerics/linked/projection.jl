@@ -65,7 +65,7 @@ function linked_projected_stage!(occupation,p,total,anchor;retarded=nothing,
         throw(DimensionMismatch("source and projected packed occupations differ from their axes"))
     length(source_support)==length(source_energy)+2 ||
         throw(DimensionMismatch("causal source support differs from its energy axis"))
-    source_energy == p.en || projector in (project_linked,project_linked_economical) ||
+    source_energy == p.en || projector in (project_linked,project_linked_economical,project_linked_uniform) ||
         throw(ArgumentError("distinguishing input storage requires a built-in linked projector"))
     size(anchor)==(p.r,p.r,p.nk) || throw(DimensionMismatch("causal reference dimensions differ"))
     ne,nk,r=p.ne,p.nk,p.r

@@ -7,7 +7,7 @@ using ..QCLDomain: SelfEnergyFamily
 import ..QCLNumerics as N
 
 export LinkedProblem, LocalCollisionKernels, linked_fresh_map,
-    project_linked, project_linked_economical, linked_energy_transfers,
+    project_linked, project_linked_uniform, project_linked_economical, linked_energy_transfers,
     LinkedEnergyRefinement, LinkedEnergyQuadrature, advance_linked, transfer_linked_radial_source,
     LinkedRadialRefinement, select_linked_radial, restrict_linked_radial,
     linked_spatial_probe, select_linked_spatial_target, transfer_linked_spatial_source, COLLISION_CHANNELS

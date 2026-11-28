@@ -243,6 +243,24 @@ function project_linked(ring,tail,h,hops,wk;subdivisions=1,order=12,grading=true
     return (;result,poles,rule)
 end
 
+"""
+    project_linked_uniform(ring, tail, h, hops, wk; subdivisions=1, order=12, ...)
+
+Use a fixed Gauss rule on each span between translated source knots. Equal
+subdivisions refine each span without moving the band endpoints or using a
+pole estimate. Integration and storage may use different axes.
+"""
+function project_linked_uniform(ring,tail,h,hops,wk;subdivisions=1,order=12,grading=false,
+        sampler=sample_operator!,storage=ring.geometry.energy,chunk_workers=1,
+        sampler_factory=nothing)
+    subdivisions >= 1 || throw(ArgumentError("linked uniform subdivisions must be positive"))
+    panels = (;points=translated_knots(ring,subdivisions),poles=NamedTuple[])
+    rule = resonance_rule(ring,panels,order;grading=false)
+    result = integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true,storage,
+        chunk_workers,sampler_factory)
+    return (;result,poles=panels,rule)
+end
+
 function economical_rule(ring, scan, orders, cutoffs; grading=true)
     energy = ring.geometry.energy
     poles = scan.poles

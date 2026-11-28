@@ -301,7 +301,7 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
         throw(ArgumentError("invalid tile, subdivisions, quadrature order, or worker count"))
     projector === project_linked_economical && order != 18 &&
         throw(ArgumentError("distance-tiered linked projection uses order 18 near poles"))
-    chunk_workers == 1 || projector in (project_linked,project_linked_economical) ||
+    chunk_workers == 1 || projector in (project_linked,project_linked_economical,project_linked_uniform) ||
         throw(ArgumentError("chunk parallelism requires a built-in linked projector"))
     isnothing(quadrature) || projector === project_linked ||
         throw(ArgumentError("measured linked quadrature requires the resonance projector"))
