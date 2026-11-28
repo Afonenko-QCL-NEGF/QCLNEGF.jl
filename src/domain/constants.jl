@@ -1,6 +1,8 @@
 # Fundamental constants are stored with Unitful dimensions.  The numerical
 # values follow the SI/CODATA set fixed by the mathematical specification.
 
+public EnergyQuantity, LengthQuantity, TemperatureQuantity
+
 const LengthQuantity = typeof(1.0u"m")
 const EnergyQuantity = typeof(1.0u"eV")
 const MassQuantity = typeof(1.0u"kg")
