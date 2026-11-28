@@ -294,7 +294,7 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
         order=projector === project_linked_economical ? 18 : 12,
         subdivisions=projector === project_linked_economical ? 2 : 1,
         grading=true,workers=Threads.nthreads(:default),chunk_workers=1,quadrature=nothing,
-        lo_occupation_transfer=nothing,observe=_->nothing)
+        lo_occupation_transfer=nothing,direct_lo_displacement=nothing,observe=_->nothing)
     size(seed) == (p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("seed must be rank² × LG × E × k × channel"))
     tile > 0 && subdivisions > 0 && order >= 2 && workers > 0 && chunk_workers > 0 ||
@@ -331,6 +331,12 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
     source = Array{Float64}(undef,size(seed))
     scatter_packed!(source,collision_occupation,p.v;tile,lo_occupation_transfer,
         observe=record->observe((;stage=:collision,record...)))
+    if !isnothing(direct_lo_displacement)
+        isnothing(lo_occupation_transfer) ||
+            throw(ArgumentError("direct evaluation cannot be combined with a custom LO transfer"))
+        direct_linked_lo!(view(source,:,:,:,:,1),p,projected_total,anchor,source_energy,source_support,
+            direct_lo_displacement, normalization["a"],normalization["c"];selected_rows,tile)
+    end
     balances = local_collision_balance(p,collision_occupation,source)
     fresh_total = dropdims(sum(source;dims=5);dims=5)
     fresh = nodal_image(p,fresh_total,plan,anchor;previous=input,normalized=nodal_normalized,
@@ -343,8 +349,9 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
         "voltage_meV_per_period"=>p.geo.voltage*100,"dimensions"=>[p.ne,p.nk,p.r,p.nb],
         "physical_E_measure_meV"=>100sum(p.we),"physical_radial_measure"=>sum(p.wk),
         "LO_weighted_adjoint_relative"=>p.shift_error,
-        "LO_occupation_transfer"=>isnothing(lo_occupation_transfer) ?
-            "standard Bose-weighted adjoint pair" : "explicit custom LO occupation matrices",
+        "LO_occupation_transfer"=>!isnothing(direct_lo_displacement) ? "direct shifted Dyson arguments" :
+            (isnothing(lo_occupation_transfer) ?
+                "standard Bose-weighted adjoint pair" : "explicit custom LO occupation matrices"),
         "input"=>input.raw,"input_pair_projection"=>normalization,
         "fresh"=>fresh.raw,"weighted_rK"=>fresh.rK,"weighted_rSigma_channels_RLG"=>residuals,
         "weighted_rSigma_boundaries_RLG"=>boundary,"fresh_channel_balance"=>balances,
