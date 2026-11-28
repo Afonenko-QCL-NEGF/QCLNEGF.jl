@@ -27,7 +27,7 @@ end
 """
     linked_reference_kernels(physical, scales, grids, profiles, frame, scattering;
                              angular_tolerance=nothing, angular_depth=14,
-                             roughness=:gaussian)
+                             longitudinal_tolerance=nothing, roughness=:gaussian)
 
 Build the five linked collision kernels before projection of the coordinate
 fields. Momentum averaging uses the supplied uniform angular nodes or a
@@ -37,12 +37,21 @@ population and independent interface roughness.
 """
 function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
         angular_tolerance::Union{Nothing,Real}=nothing, angular_depth::Int=14,
-        roughness::Symbol=:gaussian)
+        longitudinal_tolerance::Union{Nothing,Real}=nothing,roughness::Symbol=:gaussian)
     roughness in (:gaussian,:exponential) ||
         throw(ArgumentError("linked interface roughness must be gaussian or exponential"))
     nz,nk = length(grids.x),length(grids.κ)
     size(frame,1) == nz || throw(DimensionMismatch("linked frame and profiles differ"))
     widths = grids.wˣ
+    longitudinal_diagnostic = nothing
+    if !isnothing(longitudinal_tolerance)
+        scattering.LO && isfinite(longitudinal_tolerance) && 0 < longitudinal_tolerance < 1 ||
+            throw(ArgumentError("adaptive linked qz requires LO scattering and a tolerance in (0,1)"))
+        quadrature = (;N_qz=length(grids.qᶻ))
+        envelopes = (;χ=frame ./ sqrt.(widths))
+        grids,longitudinal_diagnostic = N._refine_lo_longitudinal(
+            p,quadrature,s,grids,envelopes,longitudinal_tolerance)
+    end
     L0,E0 = s.L₀_m,s.E₀_J
     local_scale = E0^2*L0^3 .* widths
     kBT = ustrip(u"J",CODATA.kᴮₑᵥ*p.Tᴸ)
@@ -109,5 +118,6 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
     kernel = LocalCollisionKernels(frame,grids.wᵏ,acoustic,alloy,probes,ifr,lo,impurity,
         transfer.plus,transfer.minus,bose)
     return (;kernel,interface_sites=probes,
+        longitudinal=(;axis=grids.qᶻ,weights=grids.wᑫᶻ,diagnostic=longitudinal_diagnostic),
         angular_relative_errors=isnothing(angular_tolerance) ? nothing : errors)
 end
