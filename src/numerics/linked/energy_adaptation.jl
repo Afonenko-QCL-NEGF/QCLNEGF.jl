@@ -131,7 +131,10 @@ end
 """
     advance_linked(p, seed; mixing, energy_refinement=nothing, options...)
 
-Apply one linked map and linearly mix its fresh channel fields. When storage
+Apply one linked map and linearly mix its fresh channel fields. Pass
+`uniform_storage=(; subdivisions, lo_displacement)` to split each interval
+equally once, or `energy_refinement` to select insertions from the kinetic
+shape probes. When storage
 is refined, the map, collision operators and mixed state use the new axis.
 Prolongation preserves the previous affine causal source, including its
 original outside-band taper. The incoming quadrature samples the same
@@ -139,6 +142,7 @@ old source in both storage spaces. The reported shape indicator applies to teste
 probes of the input field. It does not certify the fresh field or quadrature.
 """
 function advance_linked(p::LinkedProblem, seed; mixing, energy_refinement=nothing,
+        uniform_storage=nothing,
         projector=project_linked, projection_for_collision=true,
         subdivisions=projector === project_linked_economical ? 2 : 1, options...)
     isfinite(mixing) && 0 < mixing <= 1 || throw(ArgumentError("linked mixing must be in (0, 1]"))
@@ -146,22 +150,37 @@ function advance_linked(p::LinkedProblem, seed; mixing, energy_refinement=nothin
         throw(DimensionMismatch("seed must be rank² × LG × E × k × channel"))
     adaptation = nothing
     input_projection = nothing
-    if !isnothing(energy_refinement)
+    isnothing(energy_refinement) || isnothing(uniform_storage) ||
+        throw(ArgumentError("select one linked energy storage strategy"))
+    if !isnothing(energy_refinement) || !isnothing(uniform_storage)
         projection_for_collision && projector in (project_linked,project_linked_economical,project_linked_uniform) ||
             throw(ArgumentError("linked energy refinement requires a built-in projected collision rule"))
         !haskey(options,:lo_occupation_transfer) ||
             throw(ArgumentError("linked energy refinement cannot regrid custom LO occupation matrices"))
-        energy_refinement.max_nodes >= p.ne ||
-            throw(ArgumentError("linked energy refinement max_nodes is below the input axis size"))
-        lo = linked_energy_transfers(p.en,energy_refinement.lo_displacement)
+        displacement = isnothing(uniform_storage) ?
+            energy_refinement.lo_displacement : uniform_storage.lo_displacement
+        lo = linked_energy_transfers(p.en,displacement)
         isapprox(lo.plus,p.v.lo_plus;rtol=1e-12,atol=1e-14) &&
             isapprox(lo.minus,p.v.lo_minus;rtol=1e-12,atol=1e-14) ||
             throw(ArgumentError("linked energy refinement requires the standard LO finite-volume operators"))
-        axis,adaptation = propose_linked_energy(p,seed,energy_refinement;subdivisions)
+        if isnothing(uniform_storage)
+            energy_refinement.max_nodes >= p.ne ||
+                throw(ArgumentError("linked energy refinement max_nodes is below the input axis size"))
+            axis,adaptation = propose_linked_energy(p,seed,energy_refinement;subdivisions)
+        else
+            parts = uniform_storage.subdivisions
+            parts isa Int && parts >= 2 ||
+                throw(ArgumentError("linked uniform storage requires at least two subdivisions"))
+            axis = Float64[first(p.en)]
+            for (lo, hi) in zip(p.en[1:end-1], p.en[2:end])
+                append!(axis, Iterators.drop(range(lo, hi; length=parts+1), 1))
+            end
+            adaptation = (; strategy=:uniform, inserted_nodes=length(axis)-p.ne)
+        end
         if axis != p.en
             input_projection = (;energy=p.en,support=p.support,seed)
             seed = prolong_linked_source(seed,p.en,axis)
-            p = regrid_linked_energy(p,axis,energy_refinement.lo_displacement)
+            p = regrid_linked_energy(p,axis,displacement)
         end
         adaptation = (;adaptation..., plus_clipped_mass=dot(lo.weights,lo.loss_plus),
             minus_clipped_mass=dot(lo.weights,lo.loss_minus))
