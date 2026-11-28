@@ -12,6 +12,7 @@ rank × rank × k × channel in `COLLISION_CHANNELS` order.
 struct LinkedProblem{K<:LocalCollisionKernels}
     en::Vector{Float64}
     we::Vector{Float64}
+    support::Vector{Float64}
     wk::Vector{Float64}
     weights::Matrix{Float64}
     geo::TailGeometry
@@ -33,8 +34,8 @@ end
 
 function LinkedProblem(energy, energy_weights, radial_weights, modes, block_width,
         offsets, voltage, reach, hamiltonian, hopping, anchor, kernels::LocalCollisionKernels;
-        spin_degeneracy, current_scale, density_scale, target_dimless)
-    tapered_support(energy)
+        spin_degeneracy, current_scale, density_scale, target_dimless, taper_edges=nothing)
+    support = tapered_support(energy,taper_edges)
     ne,nk = length(energy),length(radial_weights)
     length(energy_weights)==ne && !isempty(radial_weights) &&
         all(w->isfinite(w) && w>0,energy_weights) && all(w->isfinite(w) && w>0,radial_weights) ||
@@ -71,7 +72,7 @@ function LinkedProblem(energy, energy_weights, radial_weights, modes, block_widt
     shift_error = norm(forward-(energy_weights.*minus)')/max(norm(forward),floatmin(Float64))
     shift_error < 1e-12 || throw(ArgumentError("LO shifts lose weighted adjointness: $shift_error"))
     weights = (energy_weights*radial_weights').*(spin_degeneracy/(2π))
-    return LinkedProblem(collect(Float64,energy),collect(Float64,energy_weights),
+    return LinkedProblem(collect(Float64,energy),collect(Float64,energy_weights), support,
         collect(Float64,radial_weights),weights,geo,convert(Array{ComplexF64,3},hamiltonian),
         convert(Matrix{Float64},hopping),convert(Array{ComplexF64,4},anchor),kernels,
         ne,nk,r,Int(block_width),nz,Float64(spin_degeneracy),Float64(current_scale),
@@ -147,6 +148,17 @@ function local_collision_balance(p,normalized,fresh)
         output[String(name)] = abs(diff)/max(base,1e-300)
     end
     return output
+end
+
+# Weighted input trace excluded by each zero-extended LO translation. The
+# row deficit of the reverse operator is the input deficit of the forward one.
+function lo_edge_kinetic(p, packed)
+    losses = map((p.v.lo_minus,p.v.lo_plus)) do reverse
+        deficit = max.(0.,1 .- vec(sum(reverse;dims=2)))
+        [p.density_scale*sum(p.weights[e,k]*deficit[e]*sum(view(packed,1:p.r,c,e,k))
+            for k in 1:p.nk, e in 1:p.ne) for c in 1:2]
+    end
+    return (; plus_lesser_greater_cm2=losses[1], minus_lesser_greater_cm2=losses[2])
 end
 
 function nodal_image(p,total,plan,anchor;previous=nothing,normalized=nothing,observe=_->nothing)
@@ -274,26 +286,39 @@ The optional `observe` callback receives stage and ring or energy-tile progress.
 The resonance projector defaults to order 12 on one subdivision. The
 distance-tiered projector defaults to GL9/13/18 on two subdivisions.
 """
-function linked_fresh_map(p::LinkedProblem, seed::AbstractArray{Float64,5};
-        tile=8, projector=project_linked, projection_for_collision=true, selected_rows=false,
+linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5};options...) =
+    _linked_fresh_map(p,seed,nothing;options...)
+
+function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input_projection;
+        tile=8,projector=project_linked,projection_for_collision=true,selected_rows=false,
         order=projector === project_linked_economical ? 18 : 12,
         subdivisions=projector === project_linked_economical ? 2 : 1,
-        grading=true, workers=Threads.nthreads(:default),
-        lo_occupation_transfer=nothing, observe=_->nothing)
+        grading=true,workers=Threads.nthreads(:default),chunk_workers=1,quadrature=nothing,
+        lo_occupation_transfer=nothing,direct_lo_displacement=nothing,observe=_->nothing)
     size(seed) == (p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("seed must be rank² × LG × E × k × channel"))
-    tile > 0 && subdivisions > 0 && order >= 2 && workers > 0 ||
+    tile > 0 && subdivisions > 0 && order >= 2 && workers > 0 && chunk_workers > 0 ||
         throw(ArgumentError("invalid tile, subdivisions, quadrature order, or worker count"))
     projector === project_linked_economical && order != 18 &&
         throw(ArgumentError("distance-tiered linked projection uses order 18 near poles"))
+    chunk_workers == 1 || projector in (project_linked,project_linked_economical,project_linked_uniform) ||
+        throw(ArgumentError("chunk parallelism requires a built-in linked projector"))
+    isnothing(quadrature) || projector === project_linked ||
+        throw(ArgumentError("measured linked quadrature requires the resonance projector"))
     start = time()
-    plan = CausalRows(p.en,shifted_queries(p.geo,p.en))
+    plan = CausalRows(p.en,shifted_queries(p.geo,p.en);support=p.support)
     anchor = dropdims(sum(p.const_by_channel;dims=4);dims=4)
     seed_total = dropdims(sum(seed;dims=5);dims=5)
     input = nodal_image(p,seed_total,plan,anchor;
         observe=record->observe((;stage=:input_nodal,record...)))
-    projected_input = projected_image(p,seed_total,anchor,:input_projected;
-        projector,selected_rows,order,subdivisions,grading,workers,observe)
+    projected_total, source_energy, source_support = if isnothing(input_projection)
+        seed_total,p.en,p.support
+    else
+        dropdims(sum(input_projection.seed;dims=5);dims=5),input_projection.energy,input_projection.support
+    end
+    projected_input = projected_image(p,projected_total,anchor,:input_projected;
+        projector,selected_rows,order,subdivisions,grading,workers,chunk_workers,quadrature,observe,
+        source_energy,source_support)
     input_for_measure = isnothing(projected_input) ? input : projected_input
     normalized = similar(input.occupation)
     normalization = prepare_occupation!(normalized,input_for_measure,p)
@@ -306,26 +331,35 @@ function linked_fresh_map(p::LinkedProblem, seed::AbstractArray{Float64,5};
     source = Array{Float64}(undef,size(seed))
     scatter_packed!(source,collision_occupation,p.v;tile,lo_occupation_transfer,
         observe=record->observe((;stage=:collision,record...)))
+    if !isnothing(direct_lo_displacement)
+        isnothing(lo_occupation_transfer) ||
+            throw(ArgumentError("direct evaluation cannot be combined with a custom LO transfer"))
+        direct_linked_lo!(view(source,:,:,:,:,1),p,projected_total,anchor,source_energy,source_support,
+            direct_lo_displacement, normalization["a"],normalization["c"];selected_rows,tile)
+    end
     balances = local_collision_balance(p,collision_occupation,source)
     fresh_total = dropdims(sum(source;dims=5);dims=5)
     fresh = nodal_image(p,fresh_total,plan,anchor;previous=input,normalized=nodal_normalized,
         observe=record->observe((;stage=:fresh_nodal,record...)))
     projected_fresh = projected_image(p,fresh_total,anchor,:fresh_projected;
-        projector,selected_rows,order,subdivisions,grading,workers,observe)
+        projector,selected_rows,order,subdivisions,grading,workers,chunk_workers,quadrature,observe)
     residuals = source_residual(seed,source,p,plan)
     boundary = cavity_residuals(input.cavities,fresh.cavities,p)
     summary = Dict{String,Any}(
         "voltage_meV_per_period"=>p.geo.voltage*100,"dimensions"=>[p.ne,p.nk,p.r,p.nb],
         "physical_E_measure_meV"=>100sum(p.we),"physical_radial_measure"=>sum(p.wk),
         "LO_weighted_adjoint_relative"=>p.shift_error,
-        "LO_occupation_transfer"=>isnothing(lo_occupation_transfer) ?
-            "standard Bose-weighted adjoint pair" : "explicit custom LO occupation matrices",
+        "LO_occupation_transfer"=>!isnothing(direct_lo_displacement) ? "direct shifted Dyson arguments" :
+            (isnothing(lo_occupation_transfer) ?
+                "standard Bose-weighted adjoint pair" : "explicit custom LO occupation matrices"),
         "input"=>input.raw,"input_pair_projection"=>normalization,
         "fresh"=>fresh.raw,"weighted_rK"=>fresh.rK,"weighted_rSigma_channels_RLG"=>residuals,
         "weighted_rSigma_boundaries_RLG"=>boundary,"fresh_channel_balance"=>balances,
         "elapsed_seconds_including_setup"=>time()-start)
     if !isnothing(projector)
         summary["projected_input"] = projected_input.raw
+        summary["collision_input_quadrature_source_nodes"] = length(source_energy)
+        summary["LO_band_loss_raw"] = lo_edge_kinetic(p,projected_input.occupation)
         summary["projected_fresh"] = projected_fresh.raw
         summary["rK_measure_convention"] =
             "nodal fresh candidate on input retarded, with adaptive projection coefficients"
@@ -340,10 +374,11 @@ function linked_fresh_map(p::LinkedProblem, seed::AbstractArray{Float64,5};
 end
 
 function projected_image(p,total,anchor,stage;projector,selected_rows,order,subdivisions,
-        grading,workers,observe)
+        grading,workers,chunk_workers,quadrature,observe,source_energy=p.en,source_support=p.support)
     isnothing(projector) && return nothing
-    occupation = similar(total)
+    occupation = similar(total,p.r^2,2,p.ne,p.nk)
     retarded = Array{ComplexF64}(undef,p.r,p.r,p.ne,p.nk)
     return linked_projected_stage!(occupation,p,total,anchor;retarded,projector,selected_rows,
-        order,subdivisions,grading,workers,observe=record->observe((;stage,record...)))
+        order,subdivisions,grading,workers,chunk_workers,quadrature,source_energy,source_support,
+        observe=record->observe((;stage,record...)))
 end

@@ -18,13 +18,21 @@ end
 
 Covariances use (z,z′,incoming k,outgoing k), before multiplication by wk.
 Interface rows are interpolation probes in the physical coordinate period.
+When restoring archived probes already expressed in the columns of `q`,
+pass `projected_interface_probes=true` to keep their recorded representation.
 """
 function LocalCollisionKernels(q, wk, acoustic, alloy, interface_sites, interface_pair,
-        lo_covariance, impurity_covariance, lo_plus, lo_minus, bose)
+        lo_covariance, impurity_covariance, lo_plus, lo_minus, bose;
+        projected_interface_probes::Bool=false)
     nz,r = size(q)
     nk = length(wk)
-    length(acoustic) == length(alloy) == nz && size(interface_sites,2)==nz ||
-        throw(DimensionMismatch("spatial strengths and probes require the physical coordinate grid"))
+    expected_probe_columns = projected_interface_probes ? r : nz
+    length(acoustic) == length(alloy) == nz && size(interface_sites,2)==expected_probe_columns ||
+        throw(DimensionMismatch("spatial strengths or interface probe coordinates differ"))
+    if projected_interface_probes
+        all(isfinite,interface_sites) ||
+            throw(ArgumentError("nonfinite archived interface probes"))
+    end
     size(interface_pair) == (nk,nk) || throw(DimensionMismatch("interface covariance requires both radial axes"))
     size(lo_covariance) == size(impurity_covariance) == (nz,nz,nk,nk) ||
         throw(DimensionMismatch("spatial covariances require two site and two radial axes"))
@@ -33,8 +41,9 @@ function LocalCollisionKernels(q, wk, acoustic, alloy, interface_sites, interfac
     all(>(0),wk) && bose>=0 || throw(ArgumentError("negative physical weights"))
     rank_error = norm(q' * q - I)/sqrt(r)
     rank_error < 1e-10 || throw(ArgumentError("local coordinate frame must be orthonormal"))
+    probes = projected_interface_probes ? interface_sites : interface_sites*q
     return LocalCollisionKernels(Matrix{ComplexF64}(q), collect(Float64,wk),
-        collect(Float64,acoustic),collect(Float64,alloy),Matrix{ComplexF64}(interface_sites*q),
+        collect(Float64,acoustic),collect(Float64,alloy),Matrix{ComplexF64}(probes),
         Matrix{Float64}(interface_pair),lo_covariance,impurity_covariance,
         sparse(Float64.(lo_plus)),sparse(Float64.(lo_minus)),Float64(bose))
 end

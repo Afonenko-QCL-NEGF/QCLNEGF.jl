@@ -50,7 +50,7 @@ function model_capabilities(problem::NEGFProblem, algorithms::AlgorithmOptions)
             "LO angular and longitudinal quadratures require their own convergence study.",
         )
     end
-    if problem.scattering.impurity && algorithms.kernel_build !== :adaptive_direct
+    if problem.scattering.impurity && !(algorithms.kernel_build in (:adaptive_direct,:adaptive_all_angles))
         note(
             "IMPURITY_ANGLE_FINITE",
             "Finite-angle agreement or zero interpolation error does not certify the continuum forward-scattering integral.",

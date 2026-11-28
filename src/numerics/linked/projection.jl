@@ -58,13 +58,18 @@ and curr just as in the nodal driver.
 """
 function linked_projected_stage!(occupation,p,total,anchor;retarded=nothing,
         order=12,subdivisions=1,grading=true,workers=Threads.nthreads(:default),
-        selected_rows=false,projector=project_linked,observe=_->nothing)
-    size(occupation)==size(total)==(p.r^2,2,p.ne,p.nk) ||
-        throw(DimensionMismatch("source and projected packed occupations differ"))
+        selected_rows=false,projector=project_linked,chunk_workers=1,quadrature=nothing,
+        source_energy=p.en,source_support=p.support,observe=_->nothing)
+    size(occupation)==(p.r^2,2,p.ne,p.nk) &&
+        size(total)==(p.r^2,2,length(source_energy),p.nk) ||
+        throw(DimensionMismatch("source and projected packed occupations differ from their axes"))
+    length(source_support)==length(source_energy)+2 ||
+        throw(DimensionMismatch("causal source support differs from its energy axis"))
+    source_energy == p.en || projector in (project_linked,project_linked_economical,project_linked_uniform) ||
+        throw(ArgumentError("distinguishing input storage requires a built-in linked projector"))
     size(anchor)==(p.r,p.r,p.nk) || throw(DimensionMismatch("causal reference dimensions differ"))
     ne,nk,r=p.ne,p.nk,p.r
-    width=diff(p.en)
-    hats=[width[1]; width[1:end-1]+width[2:end]; width[end]]./2
+    hats=energy_hat_weights(p.en)
     isapprox(hats,p.we;rtol=5e-11,atol=2e-15) ||
         throw(ArgumentError("linked phase projection uses physical energy hat weights"))
     numbers,holes,spectral_defects,psd_checks=ntuple(_->zeros(nk),4)
@@ -72,19 +77,27 @@ function linked_projected_stage!(occupation,p,total,anchor;retarded=nothing,
     currents=zeros(p.nz+1,2,nk)
     seam_lesser=fill(NaN,2,nk)
     timings=zeros(nk)
-    workers > 0 || throw(ArgumentError("worker count must be positive"))
+    estimates = isnothing(quadrature) ? nothing : Vector{NamedTuple}(undef,nk)
+    workers > 0 && chunk_workers > 0 || throw(ArgumentError("worker counts must be positive"))
+    chunk_workers == 1 || workers == 1 ||
+        throw(ArgumentError("use ring or chunk parallelism for linked sampling"))
     workers=min(workers,Threads.nthreads(:default),nk)
     N._production_worker_ranges!(nk,workers) do _, first_k,last_k
         for k in first_k:last_k
             started=time()
             static=anchor[:,:,k]
-            layout=CausalGeometry(p.en,tapered_support(p.en),static,
+            layout=CausalGeometry(source_energy,source_support,static,
                 p.geo.voltage,maximum(abs,p.geo.offsets))
             source=CausalRing(layout,unpack_ring(view(total,:,:,:,k),r))
             sampler=selected_rows ? observed_sampler(p.geo) : sample_operator!
             radial_weight=p.wk[k]*p.spin_degeneracy/(2π)
+            parallel = chunk_workers == 1 ? (;) :
+                (;chunk_workers,sampler_factory=selected_rows ? ()->observed_sampler(p.geo) : nothing)
+            rule_options = isnothing(quadrature) ? (;) : (;quadrature)
+            storage_options = source_energy == p.en ? (;) : (;storage=p.en)
             projected=projector(source,p.geo,p.h[:,:,k],p.hops[:,k],radial_weight;
-                subdivisions,order,grading,sampler)
+                subdivisions,order,grading,sampler,parallel...,rule_options...,storage_options...)
+            isnothing(estimates) || (estimates[k]=projected.rule.estimator)
             result=projected.result
             psd_checks[k]=pack_projected!(occupation,retarded,result.moments,k)
             numbers[k]=sum(result.occupied)
@@ -110,7 +123,7 @@ function linked_projected_stage!(occupation,p,total,anchor;retarded=nothing,
     isapprox(reconstructed,number;rtol=1e-10,atol=1e-16) ||
         error("packed projection lost charge")
     curr=dropdims(sum(currents;dims=3);dims=3)
-    raw=Dict("raw_sheet_cm2"=>number*p.density_scale,
+    raw=Dict{String,Any}("raw_sheet_cm2"=>number*p.density_scale,
         "raw_holes_cm2"=>sum(holes)*p.density_scale,
         "raw_lambda"=>number/p.target_dimless,
         "raw_outward_left_right_A_cm2"=>[-curr[1,1],curr[end,1]],
@@ -119,6 +132,7 @@ function linked_projected_stage!(occupation,p,total,anchor;retarded=nothing,
         "spectral_weight_relative_by_ring"=>spectral_defects,"kinetic_PSD_min_relative"=>psd_checks,
         "pole_count_by_ring"=>pole_counts,"sample_count_by_ring"=>sampling_counts,
         "projection_seconds_by_ring"=>timings)
+    isnothing(estimates) || (raw["energy_quadrature_estimates_by_ring"] = estimates)
     return (;occupation,retarded,number,holes=sum(holes),curr,raw,
         seam_lesser=all(isfinite,seam_lesser) ? seam_lesser : nothing)
 end

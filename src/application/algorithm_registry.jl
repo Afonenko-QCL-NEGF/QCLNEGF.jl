@@ -285,7 +285,7 @@ function algorithm_impact(options::AlgorithmOptions)
                    options.low_rank_maximum_rank > 0
                )
            ) ||
-           options.kernel_build in (:tabulated, :adaptive_direct)
+           options.kernel_build in (:tabulated, :adaptive_direct, :adaptive_all_angles)
         return :controlled_numerical
     end
     return :physics_preserving

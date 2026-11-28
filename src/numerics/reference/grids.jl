@@ -13,9 +13,22 @@ function build_grids(
     s::ScaleSystem = ScaleSystem(),
 )
     sp = _scaled_physics(p, s)
-    Δx = sp.Lp / n.N_z
-    x = [(g - 0.5) * Δx for g = 1:n.N_z]
-    wˣ = fill(Δx, n.N_z)
+    if isnothing(n.spatial_layer_cells)
+        Δx = sp.Lp / n.N_z
+        x = [(g - 0.5) * Δx for g = 1:n.N_z]
+        wˣ = fill(Δx, n.N_z)
+    else
+        length(n.spatial_layer_cells) == length(p.layers) ||
+            throw(DimensionMismatch("spatial layer counts must match the physical layers"))
+        interfaces = [0.; cumsum(scaled_value(layer.d,s,:length) for layer in p.layers)]
+        faces = [0.]
+        for (layer,cells) in enumerate(n.spatial_layer_cells)
+            append!(faces,range(interfaces[layer],interfaces[layer+1];length=cells+1)[2:end])
+        end
+        wˣ = diff(faces)
+        all(>(0),wˣ) || throw(ArgumentError("spatial mesh has nonpositive cell widths"))
+        x = faces[1:end-1] .+ wˣ./2
+    end
 
     εmin = (_electronvolts(n.E_min) - _electronvolts(p.E_ref)) / s.E₀_eV
     εmax = (_electronvolts(n.E_max) - _electronvolts(p.E_ref)) / s.E₀_eV
@@ -27,7 +40,8 @@ function build_grids(
     trusted_energy = BitVector((ε .>= εmin + margin) .& (ε .<= εmax - margin))
 
     κmax = scaled_value(n.k_max, s, :wavenumber)
-    κ = collect(range(0.0, κmax; length = n.N_k))
+    κ = isnothing(n.radial_fractions) ? collect(range(0.0,κmax;length=n.N_k)) :
+        κmax .* n.radial_fractions
     boundaries = zeros(Float64, n.N_k + 1)
     boundaries[1] = 0.0
     for m = 2:n.N_k

@@ -26,6 +26,7 @@ Base.@kwdef struct ProductionKernelOptions
     angular_validation_pairs::Int = 3
     impurity_angular_tolerance::Float64 = 1e-5
     strict::Bool = true
+    longitudinal_relative_tolerance::Union{Nothing,Float64} = nothing
 end
 
 """
@@ -59,6 +60,18 @@ struct ProductionKernelDiagnostics
     mechanisms::Dict{Symbol,KernelInterpolationDiagnostic}
     worst_measured_relative_residual::Float64
     all_accepted::Bool
+    longitudinal::Union{Nothing,NamedTuple}
+end
+
+ProductionKernelDiagnostics(mechanisms,worst,accepted) =
+    ProductionKernelDiagnostics(mechanisms,worst,accepted,nothing)
+
+function _with_longitudinal_diagnostic(diagnostics, longitudinal)
+    isnothing(longitudinal) && return diagnostics
+    isnothing(diagnostics) && return ProductionKernelDiagnostics(
+        Dict{Symbol,KernelInterpolationDiagnostic}(),0.,true,longitudinal)
+    return ProductionKernelDiagnostics(diagnostics.mechanisms,
+        diagnostics.worst_measured_relative_residual,diagnostics.all_accepted,longitudinal)
 end
 
 function Base.show(io::IO, diagnostic::KernelInterpolationDiagnostic)
@@ -341,6 +354,37 @@ function _assemble_exact_parallel_kernel(evaluate, grids::ModelGrids, Nb::Int)
     return K
 end
 
+function _adaptive_pair_angles!(store,evaluate,grids,mechanism,tolerance;initial_panels=8)
+    Nk = length(grids.κ)
+    errors, evaluations = zeros(Nk*Nk), zeros(Int,Nk*Nk)
+    accepted = fill(false,Nk*Nk)
+    Base.Threads.@threads :static for linear in 1:(Nk*Nk)
+        m, mp = (linear-1)%Nk+1, (linear-1)÷Nk+1
+        result = adaptive_angular_average(evaluate,grids.κ[m],grids.κ[mp];
+            relative_tolerance=tolerance,initial_panels)
+        store(m,mp,result.value)
+        errors[linear], evaluations[linear], accepted[linear] =
+            result.estimated_relative_error, result.evaluations, result.accepted
+    end
+    if !all(accepted)
+        worst = argmax(errors)
+        worst_m, worst_mp = (worst-1)%Nk+1, (worst-1)÷Nk+1
+        error("adaptive $mechanism angular integration unresolved; worst ring pair ($worst_m,$worst_mp), estimated relative error $(errors[worst])")
+    end
+    error_max = maximum(errors)
+    return KernelInterpolationDiagnostic(mechanism,:adaptive_transformed_simpson,0,
+        sum(evaluations),0.0,0.0,error_max,Int[],[error_max],true,true,error_max)
+end
+
+function _assemble_adaptive_angular_kernel(evaluate,grids,Nb,mechanism,tolerance;initial_panels=8)
+    Nk = length(grids.κ)
+    tensor = zeros(ComplexF64,Nk,Nk,Nb,Nb,Nb,Nb)
+    diagnostic = _adaptive_pair_angles!(evaluate,grids,mechanism,tolerance;initial_panels) do m,mp,value
+        view(tensor,m,mp,:,:,:,:) .= value
+    end
+    return tensor, diagnostic
+end
+
 function _tabulated_angular_kernel(
     mechanism::Symbol,
     evaluate,
@@ -434,7 +478,8 @@ function _interface_roughness_kernel_data(
     p::PhysicalParameters,
     s::ScaleSystem,
     grids::ModelGrids,
-    basis::BasisData,
+    basis::BasisData;
+    angular_tolerance=nothing,
 )
     Nb = size(basis.χ, 2)
     Δ = _metres(p.Δᴵᶠᴿ)
@@ -458,6 +503,14 @@ function _interface_roughness_kernel_data(
     radial = zeros(Float64, Nk, Nk)
     ratio2 = (Λ / L0)^2
     amplitude = π * Δ^2 * Λ^2
+    if !isnothing(angular_tolerance)
+        evaluate(q) = [exp(-ratio2*q^2/4)]
+        initial_panels = cld(length(grids.φ),2)
+        diagnostic = _adaptive_pair_angles!(evaluate,grids,:IFR,angular_tolerance;initial_panels) do m,mp,value
+            radial[m,mp] = amplitude*only(value)
+        end
+        return (;block,radial,interface_vectors,band_coefficients,amplitude,diagnostic)
+    end
     Base.Threads.@threads :static for linear = 1:(Nk*Nk)
         local m = (linear - 1) % Nk + 1
         local mp = (linear - 1) ÷ Nk + 1
@@ -473,9 +526,8 @@ function _interface_roughness_kernel_data(
     return (; block, radial, interface_vectors, band_coefficients, amplitude)
 end
 
-function _interface_roughness_kernel_separable(p, s, grids, basis)
-    data = _interface_roughness_kernel_data(p, s, grids, basis)
-    Nk, Nb = length(grids.κ), size(basis.χ, 2)
+function _assemble_ifr_kernel(data)
+    Nk, Nb = size(data.radial,1), size(data.interface_vectors,1)
     K = zeros(ComplexF64, Nk, Nk, Nb, Nb, Nb, Nb)
     Base.Threads.@threads :static for linear = 1:(Nk*Nk)
         m, mp = (linear-1)%Nk+1, (linear-1)÷Nk+1
@@ -483,6 +535,9 @@ function _interface_roughness_kernel_separable(p, s, grids, basis)
     end
     return K
 end
+
+_interface_roughness_kernel_separable(p,s,grids,basis) =
+    _assemble_ifr_kernel(_interface_roughness_kernel_data(p,s,grids,basis))
 
 function _exact_kernel_diagnostic(mechanism::Symbol, construction::Symbol)
     return KernelInterpolationDiagnostic(
@@ -624,10 +679,12 @@ function build_kernels_exact_parallel(
     basis::BasisData;
     impurity_angular::Symbol = :legacy_uniform,
     angular_tolerance::Real = 1e-5,
+    adaptive_other_angles::Bool = false,
 )
     impurity_angular in (:legacy_uniform, :adaptive) ||
         throw(ArgumentError("unsupported impurity angular quadrature"))
     Nb = size(basis.χ, 2)
+    initial_panels = adaptive_other_angles ? cld(length(grids.φ),2) : 8
     raw = Dict{Symbol,Array{ComplexF64,6}}()
     diagnostics = Dict{Symbol,KernelInterpolationDiagnostic}()
     Fᴸᴼ = zeros(ComplexF64, length(grids.qᶻ), Nb, Nb)
@@ -639,47 +696,18 @@ function build_kernels_exact_parallel(
             diagnostics[:impurity] =
                 _exact_kernel_diagnostic(:impurity, :exact_parallel_finite_angle)
         else
-            Nk = length(grids.κ)
-            tensor = zeros(ComplexF64, Nk, Nk, Nb, Nb, Nb, Nb)
-            errors, evaluations = zeros(Float64, Nk*Nk), zeros(Int, Nk*Nk)
-            accepted = fill(false, Nk*Nk)
-            Base.Threads.@threads :static for linear = 1:(Nk*Nk)
-                m, mp = (linear-1)%Nk+1, (linear-1)÷Nk+1
-                result = adaptive_angular_average(
-                    evaluator,
-                    grids.κ[m],
-                    grids.κ[mp];
-                    relative_tolerance = angular_tolerance,
-                )
-                tensor[m, mp, :, :, :, :] .= result.value
-                errors[linear], evaluations[linear], accepted[linear] =
-                    result.estimated_relative_error, result.evaluations, result.accepted
-            end
-            all(accepted) || throw(
-                ErrorException(
-                    "adaptive impurity angular integration failed; estimated relative error=$(maximum(errors))",
-                ),
-            )
-            raw[:impurity] = tensor
-            diagnostics[:impurity] = KernelInterpolationDiagnostic(
-                :impurity,
-                :adaptive_transformed_simpson,
-                0,
-                sum(evaluations),
-                0.0,
-                0.0,
-                maximum(errors),
-                Int[],
-                [maximum(errors)],
-                true,
-                true,
-                maximum(errors),
-            )
+            raw[:impurity], diagnostics[:impurity] =
+                _assemble_adaptive_angular_kernel(evaluator,grids,Nb,:impurity,angular_tolerance;initial_panels)
         end
     end
     if scattering.IFR
-        raw[:IFR] = _interface_roughness_kernel_separable(p, s, grids, basis)
-        diagnostics[:IFR] = _exact_kernel_diagnostic(:IFR, :exact_parallel_separable_angle)
+        if adaptive_other_angles
+            data = _interface_roughness_kernel_data(p,s,grids,basis;angular_tolerance)
+            raw[:IFR], diagnostics[:IFR] = _assemble_ifr_kernel(data), data.diagnostic
+        else
+            raw[:IFR] = _interface_roughness_kernel_separable(p, s, grids, basis)
+            diagnostics[:IFR] = _exact_kernel_diagnostic(:IFR, :exact_parallel_separable_angle)
+        end
     end
     if scattering.acoustic
         raw[:acoustic] = acoustic_kernel(p, s, grids, basis)
@@ -695,8 +723,15 @@ function build_kernels_exact_parallel(
     end
     if scattering.LO
         evaluator, Fᴸᴼ = _production_lo_evaluator(p, s, grids, basis)
-        raw[:LO] = _assemble_exact_parallel_kernel(evaluator, grids, Nb)
-        diagnostics[:LO] = _exact_kernel_diagnostic(:LO, :exact_parallel_finite_angle)
+        if adaptive_other_angles
+            p.qᴸᴼ_s > zero(p.qᴸᴼ_s) ||
+                throw(ArgumentError("adaptive LO angles require positive LO screening at coincident rings"))
+            raw[:LO], diagnostics[:LO] =
+                _assemble_adaptive_angular_kernel(evaluator,grids,Nb,:LO,angular_tolerance;initial_panels)
+        else
+            raw[:LO] = _assemble_exact_parallel_kernel(evaluator, grids, Nb)
+            diagnostics[:LO] = _exact_kernel_diagnostic(:LO, :exact_parallel_finite_angle)
+        end
     end
 
     kernels = _normalize_production_kernels(raw, Fᴸᴼ)
@@ -781,6 +816,8 @@ function build_problem_production(;
         energy_nodes = grids.ε)
     profiles = build_profiles(physical, numerical, scales, grids)
     basis = build_basis(physical, numerical, scales, grids, profiles; localization)
+    grids, longitudinal = _configured_longitudinal_grid(
+        physical,numerical,scales,grids,basis,scattering,kernel_options)
     kernels, diagnostics = build_kernels_production(
         physical,
         numerical,
@@ -832,5 +869,6 @@ function build_problem_production(;
             ),
         )
     end
-    return (problem = problem, kernel_diagnostics = diagnostics, memory_estimate = estimate)
+    return (problem = problem, kernel_diagnostics = _with_longitudinal_diagnostic(diagnostics,longitudinal),
+        memory_estimate = estimate)
 end
