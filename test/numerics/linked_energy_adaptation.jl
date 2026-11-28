@@ -45,6 +45,17 @@ end
     nodal = LT.linked_fresh_map(zero_shift,seed;projector=nothing,workers=1)
     @test reference.source[:,:,:,:,1] ≈ nodal.source[:,:,:,:,1] rtol=1e-12
     @test reference.source[:,:,:,:,2:end] == nodal.source[:,:,:,:,2:end]
+    shifted = LT.linked_fresh_map(p,seed;projector=nothing,workers=1,
+        direct_lo_displacement=1.)
+    b = p.v.bose
+    # At each edge only the inward shifted energy exists. The zero-shift
+    # reference at that source node contains both Bose weights.
+    for (target, source, factors) in ((1,2,(1+b,b)),(p.ne,p.ne-1,(b,1+b)))
+        for component in 1:2
+            @test shifted.source[:,component,target,1,1] ≈
+                (factors[component]/(1+2b)) .* nodal.source[:,component,source,1,1] rtol=1e-12
+        end
+    end
     edge = LT.linked_fresh_map(p,seed;projector=nothing,workers=1,
         direct_lo_displacement=last(p.en)-first(p.en)+1)
     @test all(iszero, edge.source[:,:,:,:,1])
