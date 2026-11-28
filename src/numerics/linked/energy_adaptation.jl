@@ -134,7 +134,8 @@ end
 Apply one linked map and linearly mix its fresh channel fields. When storage
 is refined, the map, collision operators and mixed state use the new axis.
 Prolongation preserves the previous affine causal source, including its
-original outside-band taper. The reported shape indicator applies to tested
+original outside-band taper. The incoming quadrature samples the same
+old source in both storage spaces. The reported shape indicator applies to tested
 probes of the input field. It does not certify the fresh field or quadrature.
 """
 function advance_linked(p::LinkedProblem, seed; mixing, energy_refinement=nothing,
@@ -144,6 +145,7 @@ function advance_linked(p::LinkedProblem, seed; mixing, energy_refinement=nothin
     size(seed) == (p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("seed must be rank² × LG × E × k × channel"))
     adaptation = nothing
+    input_projection = nothing
     if !isnothing(energy_refinement)
         projection_for_collision && projector in (project_linked,project_linked_economical) ||
             throw(ArgumentError("linked energy refinement requires a built-in projected collision rule"))
@@ -157,13 +159,15 @@ function advance_linked(p::LinkedProblem, seed; mixing, energy_refinement=nothin
             throw(ArgumentError("linked energy refinement requires the standard LO finite-volume operators"))
         axis,adaptation = propose_linked_energy(p,seed,energy_refinement;subdivisions)
         if axis != p.en
+            input_projection = (;energy=p.en,support=p.support,seed)
             seed = prolong_linked_source(seed,p.en,axis)
             p = regrid_linked_energy(p,axis,energy_refinement.lo_displacement)
         end
         adaptation = (;adaptation..., plus_clipped_mass=dot(lo.weights,lo.loss_plus),
             minus_clipped_mass=dot(lo.weights,lo.loss_minus))
     end
-    result = linked_fresh_map(p,seed;projector,projection_for_collision,subdivisions,options...)
+    result = _linked_fresh_map(p,seed,input_projection;
+        projector,projection_for_collision,subdivisions,options...)
     next = (1-mixing).*seed .+ mixing.*result.source
     return (;problem=p,next,result,adaptation)
 end

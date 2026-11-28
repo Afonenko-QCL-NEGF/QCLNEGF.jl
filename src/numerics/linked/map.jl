@@ -286,12 +286,15 @@ The optional `observe` callback receives stage and ring or energy-tile progress.
 The resonance projector defaults to order 12 on one subdivision. The
 distance-tiered projector defaults to GL9/13/18 on two subdivisions.
 """
-function linked_fresh_map(p::LinkedProblem, seed::AbstractArray{Float64,5};
-        tile=8, projector=project_linked, projection_for_collision=true, selected_rows=false,
+linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5};options...) =
+    _linked_fresh_map(p,seed,nothing;options...)
+
+function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input_projection;
+        tile=8,projector=project_linked,projection_for_collision=true,selected_rows=false,
         order=projector === project_linked_economical ? 18 : 12,
         subdivisions=projector === project_linked_economical ? 2 : 1,
-        grading=true, workers=Threads.nthreads(:default), chunk_workers=1, quadrature=nothing,
-        lo_occupation_transfer=nothing, observe=_->nothing)
+        grading=true,workers=Threads.nthreads(:default),chunk_workers=1,quadrature=nothing,
+        lo_occupation_transfer=nothing,observe=_->nothing)
     size(seed) == (p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("seed must be rank² × LG × E × k × channel"))
     tile > 0 && subdivisions > 0 && order >= 2 && workers > 0 && chunk_workers > 0 ||
@@ -308,8 +311,14 @@ function linked_fresh_map(p::LinkedProblem, seed::AbstractArray{Float64,5};
     seed_total = dropdims(sum(seed;dims=5);dims=5)
     input = nodal_image(p,seed_total,plan,anchor;
         observe=record->observe((;stage=:input_nodal,record...)))
-    projected_input = projected_image(p,seed_total,anchor,:input_projected;
-        projector,selected_rows,order,subdivisions,grading,workers,chunk_workers,quadrature,observe)
+    projected_total, source_energy, source_support = if isnothing(input_projection)
+        seed_total,p.en,p.support
+    else
+        dropdims(sum(input_projection.seed;dims=5);dims=5),input_projection.energy,input_projection.support
+    end
+    projected_input = projected_image(p,projected_total,anchor,:input_projected;
+        projector,selected_rows,order,subdivisions,grading,workers,chunk_workers,quadrature,observe,
+        source_energy,source_support)
     input_for_measure = isnothing(projected_input) ? input : projected_input
     normalized = similar(input.occupation)
     normalization = prepare_occupation!(normalized,input_for_measure,p)
@@ -342,6 +351,7 @@ function linked_fresh_map(p::LinkedProblem, seed::AbstractArray{Float64,5};
         "elapsed_seconds_including_setup"=>time()-start)
     if !isnothing(projector)
         summary["projected_input"] = projected_input.raw
+        summary["collision_input_quadrature_source_nodes"] = length(source_energy)
         summary["LO_band_loss_raw"] = lo_edge_kinetic(p,projected_input.occupation)
         summary["projected_fresh"] = projected_fresh.raw
         summary["rK_measure_convention"] =
@@ -357,10 +367,11 @@ function linked_fresh_map(p::LinkedProblem, seed::AbstractArray{Float64,5};
 end
 
 function projected_image(p,total,anchor,stage;projector,selected_rows,order,subdivisions,
-        grading,workers,chunk_workers,quadrature,observe)
+        grading,workers,chunk_workers,quadrature,observe,source_energy=p.en,source_support=p.support)
     isnothing(projector) && return nothing
-    occupation = similar(total)
+    occupation = similar(total,p.r^2,2,p.ne,p.nk)
     retarded = Array{ComplexF64}(undef,p.r,p.r,p.ne,p.nk)
     return linked_projected_stage!(occupation,p,total,anchor;retarded,projector,selected_rows,
-        order,subdivisions,grading,workers,chunk_workers,quadrature,observe=record->observe((;stage,record...)))
+        order,subdivisions,grading,workers,chunk_workers,quadrature,source_energy,source_support,
+        observe=record->observe((;stage,record...)))
 end

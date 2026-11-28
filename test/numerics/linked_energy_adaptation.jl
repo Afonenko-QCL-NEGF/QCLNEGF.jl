@@ -51,6 +51,12 @@ end
     @test size(serial.next,3) == pp.ne
     @test size(serial.result.source,3) == pp.ne
     @test serial.result.summary["projected_input"]["raw_sheet_cm2"] > 0
+    fixed = LT.advance_linked(p,seed;mixing=0.4,workers=1,subdivisions=3)
+    @test serial.result.summary["collision_input_quadrature_source_nodes"] == p.ne
+    for diagnostic in ("sample_count_by_ring","pole_count_by_ring","raw_sheet_cm2","raw_holes_cm2")
+        @test serial.result.summary["projected_input"][diagnostic] ==
+            fixed.result.summary["projected_input"][diagnostic]
+    end
     @test serial.result.summary["projected_input"]["raw_holes_cm2"] > 0
     losses = serial.result.summary["LO_band_loss_raw"]
     @test all(>=(0),losses.plus_lesser_greater_cm2)

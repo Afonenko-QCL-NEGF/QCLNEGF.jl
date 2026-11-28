@@ -58,9 +58,15 @@ and curr just as in the nodal driver.
 """
 function linked_projected_stage!(occupation,p,total,anchor;retarded=nothing,
         order=12,subdivisions=1,grading=true,workers=Threads.nthreads(:default),
-        selected_rows=false,projector=project_linked,chunk_workers=1,quadrature=nothing,observe=_->nothing)
-    size(occupation)==size(total)==(p.r^2,2,p.ne,p.nk) ||
-        throw(DimensionMismatch("source and projected packed occupations differ"))
+        selected_rows=false,projector=project_linked,chunk_workers=1,quadrature=nothing,
+        source_energy=p.en,source_support=p.support,observe=_->nothing)
+    size(occupation)==(p.r^2,2,p.ne,p.nk) &&
+        size(total)==(p.r^2,2,length(source_energy),p.nk) ||
+        throw(DimensionMismatch("source and projected packed occupations differ from their axes"))
+    length(source_support)==length(source_energy)+2 ||
+        throw(DimensionMismatch("causal source support differs from its energy axis"))
+    source_energy == p.en || projector in (project_linked,project_linked_economical) ||
+        throw(ArgumentError("distinguishing input storage requires a built-in linked projector"))
     size(anchor)==(p.r,p.r,p.nk) || throw(DimensionMismatch("causal reference dimensions differ"))
     ne,nk,r=p.ne,p.nk,p.r
     hats=energy_hat_weights(p.en)
@@ -80,7 +86,7 @@ function linked_projected_stage!(occupation,p,total,anchor;retarded=nothing,
         for k in first_k:last_k
             started=time()
             static=anchor[:,:,k]
-            layout=CausalGeometry(p.en,p.support,static,
+            layout=CausalGeometry(source_energy,source_support,static,
                 p.geo.voltage,maximum(abs,p.geo.offsets))
             source=CausalRing(layout,unpack_ring(view(total,:,:,:,k),r))
             sampler=selected_rows ? observed_sampler(p.geo) : sample_operator!
@@ -88,8 +94,9 @@ function linked_projected_stage!(occupation,p,total,anchor;retarded=nothing,
             parallel = chunk_workers == 1 ? (;) :
                 (;chunk_workers,sampler_factory=selected_rows ? ()->observed_sampler(p.geo) : nothing)
             rule_options = isnothing(quadrature) ? (;) : (;quadrature)
+            storage_options = source_energy == p.en ? (;) : (;storage=p.en)
             projected=projector(source,p.geo,p.h[:,:,k],p.hops[:,k],radial_weight;
-                subdivisions,order,grading,sampler,parallel...,rule_options...)
+                subdivisions,order,grading,sampler,parallel...,rule_options...,storage_options...)
             isnothing(estimates) || (estimates[k]=projected.rule.estimator)
             result=projected.result
             psd_checks[k]=pack_projected!(occupation,retarded,result.moments,k)
