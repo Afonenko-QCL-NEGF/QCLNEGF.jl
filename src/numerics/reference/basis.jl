@@ -371,15 +371,13 @@ function build_multiperiod_reference_basis(
     sp = _scaled_physics(p, s)
     coordinates = [(r - n.P_basis) * sp.Lp + grids.x[g] for r = 0:(count-1) for g = 1:Nz]
     boundary = localization === :bloch_wannier ? :periodic : :dirichlet
-    Hfd = build_bdd_hamiltonian(
-        repeat(profiles.Eᶜ, count),
-        repeat(profiles.mᶻᵣ, count),
-        widths,
-        _C̄(s);
-        boundary,
-    )
-    if localization === :wannier_stark
-        Hfd .-= Diagonal(sp.F .* (coordinates .- sp.z₀))
+    edge,mass = repeat(profiles.Eᶜ,count),repeat(profiles.mᶻᵣ,count)
+    Hfd = if boundary === :periodic
+        build_bdd_hamiltonian(edge,mass,widths,_C̄(s);boundary)
+    else
+        open_operator = _open_bdd_operator(edge,mass,widths,_C̄(s))
+        localization === :wannier_stark && (open_operator.dv .-= sp.F .* (coordinates .- sp.z₀))
+        open_operator
     end
     Nstates = count * Nb
     gauge_minimum_overlap = nothing
@@ -420,9 +418,9 @@ function build_multiperiod_reference_basis(
         end
         reference_energies = sort(vcat(band_energies...))
     else
-        eig = eigen(Hermitian(Hfd))
-        Φ = ComplexF64.(eig.vectors[:, 1:Nstates])
-        reference_energies = eig.values[1:Nstates]
+        eig = eigen(Hfd,1:Nstates)
+        Φ = ComplexF64.(eig.vectors)
+        reference_energies = eig.values
         if localization === :pzp_tails
             projected_position = Φ' * Diagonal(coordinates) * Φ
             localized = eigen(Hermitian(projected_position))

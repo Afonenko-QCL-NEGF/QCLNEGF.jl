@@ -87,6 +87,37 @@ function build_bdd_hamiltonian(
     return H
 end
 
+# Open-chain form of the same cell-normalized operator. Retaining the
+# tridiagonal storage permits selected eigenpairs of long physical windows.
+function _open_bdd_operator(edge, mass, widths, C)
+    cells = length(edge)
+    length(mass) == length(widths) == cells && cells >= 3 ||
+        throw(DimensionMismatch("open BDD requires at least three matching cells"))
+    diagonal_values = Float64.(edge)
+    off_diagonal = zeros(cells-1)
+    if all(==(first(widths)),widths)
+        dx = first(widths)
+        hopping = [C*_face_inverse_mass(mass[g],mass[g+1])/dx^2 for g in 1:cells-1]
+        for g in 1:cells
+            left = g == 1 ? C/(mass[1]*dx^2) : hopping[g-1]
+            right = g == cells ? C/(mass[end]*dx^2) : hopping[g]
+            diagonal_values[g] += left+right
+        end
+        off_diagonal .= .-hopping
+    else
+        for i in 1:cells-1
+            left,right = widths[i],widths[i+1]
+            conductance = _bdd_conductance(mass[i],mass[i+1],left,right,C)
+            diagonal_values[i] += conductance/left
+            diagonal_values[i+1] += conductance/right
+            off_diagonal[i] = -conductance/sqrt(left*right)
+        end
+        diagonal_values[1] += C/(mass[1]*widths[1]^2)
+        diagonal_values[end] += C/(mass[end]*widths[end]^2)
+    end
+    return SymTridiagonal(diagonal_values,off_diagonal)
+end
+
 function build_bdd_hamiltonian(
     profiles::MaterialProfiles,
     grids::ModelGrids,
