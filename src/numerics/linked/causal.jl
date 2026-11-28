@@ -18,10 +18,9 @@ function nodal_hat_pv(q,a,b,c)
     return (left/dl*stable_local_log(left,z,dl)+right/dr*stable_local_log(right,z,-dr))/(2π)
 end
 
-function CausalRows(energies, shifted)
+function CausalRows(energies, shifted; support=tapered_support(energies))
     nq,nshifts = size(shifted)
     ne = length(energies)
-    support=[2first(energies)-energies[2];energies;2last(energies)-energies[end-1]]
     all(diff(support) .> 0) || throw(ArgumentError("non-increasing energies"))
     snapped = Array{Float64}(shifted)
     gap = 64eps(Float64)*max(maximum(abs,energies),1)
@@ -81,10 +80,13 @@ function sample_real_ring(plan,lk,gk,reference)
     return result
 end
 
-function tapered_support(ε)
+function tapered_support(ε, edges=nothing)
     length(ε) >= 2 && all(isfinite, ε) && all(>(0), diff(ε)) ||
         throw(ArgumentError("energy support must be finite and strictly increasing"))
-    return [2ε[1]-ε[2]; ε; 2ε[end]-ε[end-1]]
+    lo, hi = isnothing(edges) ? (2ε[1]-ε[2], 2ε[end]-ε[end-1]) : edges
+    isfinite(lo) && isfinite(hi) && lo < first(ε) && hi > last(ε) ||
+        throw(ArgumentError("causal taper must extend beyond both band edges"))
+    return [lo; ε; hi]
 end
 
 # PV integral of one triangular hat against 1/(2π(E-x)). The two endpoint

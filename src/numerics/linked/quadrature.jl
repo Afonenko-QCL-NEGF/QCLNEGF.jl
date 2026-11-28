@@ -121,20 +121,29 @@ function integrate_panel(lo,hi,pole,rule; grading=true)
     return e,weight
 end
 
-function resonance_rule(ring, scan, order; grading=true)
-    ε=ring.geometry.energy
+function resonance_panels(scan)
     centers=[p.energy for p in scan.poles]
     bisectors=[(lo+hi)/2 for (lo,hi) in zip(centers[1:end-1],centers[2:end])]
-    refined=sort!(unique!([scan.points; centers; bisectors]))
+    return sort!(unique!([scan.points; centers; bisectors]))
+end
+
+function nearest_panel_pole(poles, lo, hi)
+    mid=(lo+hi)/2
+    nearby=filter(p->lo<=p.energy<=hi,poles)
+    # A pole inside a shifted-knot interval is a panel boundary. Apply the
+    # sinh map on each neighboring half.
+    return isempty(nearby) ? nothing : nearby[argmin([abs(p.energy-mid) for p in nearby])]
+end
+
+function resonance_rule(ring, scan, order; grading=true)
+    ε=ring.geometry.energy
+    refined=resonance_panels(scan)
     points,weights=Float64[],Float64[]
     cell=Int[]
     rule=gauss_rule(order)
     for (lo,hi) in zip(refined[1:end-1],refined[2:end])
         mid=(lo+hi)/2
-        nearby=filter(p->lo<=p.energy<=hi,scan.poles)
-        # A narrow pole strictly inside a shifted-knot interval is itself a
-        # panel boundary. Apply the sinh map on each neighboring half.
-        pole=isempty(nearby) ? nothing : nearby[argmin([abs(p.energy-mid) for p in nearby])]
+        pole=nearest_panel_pole(scan.poles,lo,hi)
         e,w=integrate_panel(lo,hi,pole,rule;grading)
         append!(points,e)
         append!(weights,w)
@@ -146,59 +155,91 @@ function resonance_rule(ring, scan, order; grading=true)
     return (;points,weights,cell)
 end
 
+function sample_linked_chunk(sampler, ws, ring, tail, h, hops, points)
+    queries, rows = shifted_rows(ring.geometry, points)
+    source = source_triplets(ring, queries)
+    return sampler(ws, tail, points, h, hops, source, rows)
+end
+
+function accumulate_linked_chunk!(out, results, rule, indices, storage, hats, wk)
+    for (q, i) in enumerate(indices)
+        w, c = rule.weights[i], rule.cell[i]
+        gr = view(results.gr,q,:,:)
+        out.spectrum .+= (im*w/(2π)).*(gr-gr')
+        out.occupied[c] += w*wk*imag(tr(view(results.gl,q,:,:)))
+        out.holes[c] -= w*wk*imag(tr(view(results.gg,q,:,:)))
+        @views out.seams[:,:,c] .+= w*wk.*results.seams[:,:,q]
+        @views out.seam_lesser .+= w.*results.seam_lesser[:,q]
+        if !isnothing(out.moments)
+            left, right, t = point_sources(storage, rule.points[i])
+            for (tag, field) in enumerate((results.gr,results.gl,results.gg))
+                @views out.moments[:,:,tag,left] .+= (w*(1-t)/hats[left]).*field[q,:,:]
+                if right != left
+                    @views out.moments[:,:,tag,right] .+= (w*t/hats[right]).*field[q,:,:]
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 function integrate_linked(ring,tail,h,hops,rule,wk; chunksize=256, project=false,
-        sampler=sample_operator!)
+        sampler=sample_operator!, storage=ring.geometry.energy, chunk_workers=1,
+        sampler_factory=nothing)
     ε=ring.geometry.energy
     nc=length(ε)-1
     rank=size(first(tail.bases),1)
-    ws=TailWorkspace(tail)
-    spectrum=zeros(ComplexF64,rank,rank)
-    occupied,holes=zeros(nc),zeros(nc)
-    seams=zeros(3,2,nc)
-    seam_lesser=zeros(2)
-    moments=project ? zeros(ComplexF64,rank,rank,3,nc+1) : nothing
-    widths=diff(ε)
-    energy_hats=[widths[1]; widths[1:end-1].+widths[2:end]; widths[end]]./2
-    for first_i in 1:chunksize:length(rule.points)
-        indices=first_i:min(first_i+chunksize-1,length(rule.points))
-        x=rule.points[indices]
-        p,rows=shifted_rows(ring.geometry,x)
-        source=source_triplets(ring,p)
-        results=sampler(ws,tail,x,h,hops,source,rows)
-        for (q,r) in enumerate(indices)
-            w,c=rule.weights[r],rule.cell[r]
-            gr=view(results.gr,q,:,:)
-            spectrum .+= (im*w/(2π)).*(gr-gr')
-            occupied[c]+=w*wk*imag(tr(view(results.gl,q,:,:)))
-            holes[c]-=w*wk*imag(tr(view(results.gg,q,:,:)))
-            @views seams[:,:,c] .+= w*wk.*results.seams[:,:,q]
-            @views seam_lesser .+= w.*results.seam_lesser[:,q]
-            if project
-                t=(x[q]-ε[c])/widths[c]
-                for (tag,field) in enumerate((results.gr,results.gl,results.gg))
-                    @views begin
-                        moments[:,:,tag,c].+=(w*(1-t)/energy_hats[c]).*field[q,:,:]
-                        moments[:,:,tag,c+1].+=(w*t/energy_hats[c+1]).*field[q,:,:]
-                    end
-                end
+    chunksize > 0 && chunk_workers > 0 || throw(ArgumentError("invalid linked chunk size or worker count"))
+    chunk_workers == 1 || sampler === sample_operator! || !isnothing(sampler_factory) ||
+        throw(ArgumentError("parallel linked sampling requires a factory for independent samplers"))
+    first(storage) == first(ε) && last(storage) == last(ε) ||
+        throw(ArgumentError("linked storage and integration must use the same band"))
+    hats = energy_hat_weights(storage)
+    out = (; spectrum=zeros(ComplexF64,rank,rank), occupied=zeros(nc), holes=zeros(nc),
+        seams=zeros(3,2,nc), seam_lesser=zeros(2),
+        moments=project ? zeros(ComplexF64,rank,rank,3,length(storage)) : nothing)
+    chunks = (i:min(i+chunksize-1,length(rule.points)) for i in 1:chunksize:length(rule.points))
+    if chunk_workers == 1
+        ws = TailWorkspace(tail)
+        for indices in chunks
+            samples = sample_linked_chunk(sampler, ws, ring, tail, h, hops, rule.points[indices])
+            accumulate_linked_chunk!(out, samples, rule, indices, storage, hats, wk)
+        end
+    else
+        slots = min(chunk_workers, cld(length(rule.points), chunksize), Threads.nthreads(:default))
+        workspaces = [TailWorkspace(tail) for _ in 1:slots]
+        samplers = isnothing(sampler_factory) ? fill(sampler, slots) : [sampler_factory() for _ in 1:slots]
+        for group in Iterators.partition(chunks, slots)
+            tasks = Task[]
+            @sync for (slot, indices) in enumerate(group)
+                push!(tasks, Threads.@spawn sample_linked_chunk(
+                    samplers[slot], workspaces[slot], ring, tail, h, hops, rule.points[indices]))
+            end
+            for (task, indices) in zip(tasks, group)
+                accumulate_linked_chunk!(out, fetch(task), rule, indices, storage, hats, wk)
             end
         end
     end
     metric=spectral_completeness(tail)
     if project
-        restored=sum(energy_hats[e]*wk*imag(tr(view(moments,:,:,2,e))) for e in eachindex(ε))
-        isapprox(restored,sum(occupied);rtol=1e-11,atol=1e-16) ||
-            error("linked nodal mass projection changed the resolved sheet charge")
+        for (tag, sign, raw) in ((2,1,out.occupied),(3,-1,out.holes))
+            restored = sum(hats[e]*wk*sign*imag(tr(view(out.moments,:,:,tag,e))) for e in eachindex(storage))
+            isapprox(restored,sum(raw);rtol=1e-11,atol=1e-16) ||
+                error("linked nodal mass projection changed kinetic trace for component $(tag-1)")
+        end
     end
-    return (;spectrum,occupied,holes,seams,seam_lesser,moments,defect=norm(spectrum-metric)/norm(metric))
+    return (;out...,defect=norm(out.spectrum-metric)/norm(metric))
 end
 
-"""Resolve all three raw linked Green tensors and project them with positive affine hats."""
+"""Resolve the linked Green tensors and project them onto positive affine hats on `storage`."""
 function project_linked(ring,tail,h,hops,wk;subdivisions=1,order=12,grading=true,
-        sampler=sample_operator!)
+        sampler=sample_operator!, storage=ring.geometry.energy, chunk_workers=1,
+        sampler_factory=nothing, quadrature=nothing)
     poles=scan_poles(ring,tail,h;subdivisions)
-    rule=resonance_rule(ring,poles,order;grading)
-    result=integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true)
+    rule=isnothing(quadrature) ? resonance_rule(ring,poles,order;grading) :
+        adaptive_linked_rule(ring,tail,h,hops,poles,order,quadrature;grading,sampler)
+    result=integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true,storage,
+        chunk_workers,sampler_factory)
     return (;result,poles,rule)
 end
 
@@ -206,15 +247,13 @@ function economical_rule(ring, scan, orders, cutoffs; grading=true)
     energy = ring.geometry.energy
     poles = scan.poles
     centers = [pole.energy for pole in poles]
-    midpoints = [(l+r)/2 for (l,r) in zip(centers[1:end-1],centers[2:end])]
-    cut = sort!(unique!([scan.points; centers; midpoints]))
+    cut = resonance_panels(scan)
     rules = Dict(order=>gauss_rule(order) for order in orders)
     points,weights,cell = Float64[],Float64[],Int[]
     counts = Dict(order=>0 for order in keys(rules))
     for (lo,hi) in zip(cut[1:end-1],cut[2:end])
         width,mid = hi-lo,(lo+hi)/2
-        near = filter(pole->lo<=pole.energy<=hi,poles)
-        pole = isempty(near) ? nothing : near[argmin([abs(pole.energy-mid) for pole in near])]
+        pole = nearest_panel_pole(poles,lo,hi)
         distance = minimum(max(lo-e,e-hi,0) for e in centers;init=Inf)
         order = distance>=cutoffs[1]*width ? orders[1] : (distance>=cutoffs[2]*width ? orders[2] : orders[3])
         e,w = integrate_panel(lo,hi,pole,rules[order];grading)
@@ -229,10 +268,11 @@ function economical_rule(ring, scan, orders, cutoffs; grading=true)
 end
 """Project with the validated distance-tiered GL9/13/18 rule on two knot subdivisions."""
 function project_linked_economical(ring,tail,h,hops,wk;subdivisions=2,order=18,grading=true,
-        sampler=sample_operator!)
+        sampler=sample_operator!, storage=ring.geometry.energy, chunk_workers=1, sampler_factory=nothing)
     order == 18 || throw(ArgumentError("distance-tiered linked projection uses order 18 near poles"))
     poles=scan_poles(ring,tail,h;subdivisions)
     rule=economical_rule(ring,poles,(9,13,18),(5,2);grading)
-    result=integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true)
+    result=integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true,storage,
+        chunk_workers,sampler_factory)
     return (;result,poles,rule)
 end
