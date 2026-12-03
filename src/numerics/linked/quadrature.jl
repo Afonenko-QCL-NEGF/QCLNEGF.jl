@@ -121,6 +121,19 @@ function integrate_panel(lo,hi,pole,rule; grading=true)
     return e,weight
 end
 
+function include_storage_knots(scan, energy, storage)
+    storage == energy && return scan
+    linked_projection_weights(storage, energy)
+    return merge(scan, (;points=sort!(unique!([scan.points; storage]))))
+end
+
+function linked_projection_weights(storage, energy)
+    weights = energy_hat_weights(storage)
+    first(storage) == first(energy) && last(storage) == last(energy) ||
+        throw(ArgumentError("linked storage and integration must use the same band"))
+    return weights
+end
+
 function resonance_panels(scan)
     centers=[p.energy for p in scan.poles]
     bisectors=[(lo+hi)/2 for (lo,hi) in zip(centers[1:end-1],centers[2:end])]
@@ -192,9 +205,7 @@ function integrate_linked(ring,tail,h,hops,rule,wk; chunksize=256, project=false
     chunksize > 0 && chunk_workers > 0 || throw(ArgumentError("invalid linked chunk size or worker count"))
     chunk_workers == 1 || sampler === sample_operator! || !isnothing(sampler_factory) ||
         throw(ArgumentError("parallel linked sampling requires a factory for independent samplers"))
-    first(storage) == first(ε) && last(storage) == last(ε) ||
-        throw(ArgumentError("linked storage and integration must use the same band"))
-    hats = energy_hat_weights(storage)
+    hats = linked_projection_weights(storage, ε)
     out = (; spectrum=zeros(ComplexF64,rank,rank), occupied=zeros(nc), holes=zeros(nc),
         seams=zeros(3,2,nc), seam_lesser=zeros(2),
         moments=project ? zeros(ComplexF64,rank,rank,3,length(storage)) : nothing)
@@ -236,6 +247,7 @@ function project_linked(ring,tail,h,hops,wk;subdivisions=1,order=12,grading=true
         sampler=sample_operator!, storage=ring.geometry.energy, chunk_workers=1,
         sampler_factory=nothing, quadrature=nothing, counter=nothing)
     poles=scan_poles(ring,tail,h;subdivisions)
+    poles=include_storage_knots(poles,ring.geometry.energy,storage)
     rule=isnothing(quadrature) ? resonance_rule(ring,poles,order;grading) :
         adaptive_linked_rule(ring,tail,h,hops,poles,order,quadrature;grading,sampler,counter)
     result=integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true,storage,
@@ -246,15 +258,16 @@ end
 """
     project_linked_uniform(ring, tail, h, hops, wk; subdivisions=1, order=12, ...)
 
-Use a fixed Gauss rule on each span between translated source knots. Equal
-subdivisions refine each span without moving the band endpoints or using a
-pole estimate. Integration and storage may use different axes.
+Use a fixed Gauss rule between translated source knots and storage knots.
+Equal subdivisions refine the source spans without moving the band
+endpoints or using a pole estimate.
 """
 function project_linked_uniform(ring,tail,h,hops,wk;subdivisions=1,order=12,grading=false,
         sampler=sample_operator!,storage=ring.geometry.energy,chunk_workers=1,
         sampler_factory=nothing, counter=nothing)
     subdivisions >= 1 || throw(ArgumentError("linked uniform subdivisions must be positive"))
     panels = (;points=translated_knots(ring,subdivisions),poles=NamedTuple[])
+    panels=include_storage_knots(panels,ring.geometry.energy,storage)
     rule = resonance_rule(ring,panels,order;grading=false)
     result = integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true,storage,
         chunk_workers,sampler_factory,counter)
@@ -289,6 +302,7 @@ function project_linked_economical(ring,tail,h,hops,wk;subdivisions=2,order=18,g
         sampler=sample_operator!, storage=ring.geometry.energy, chunk_workers=1, sampler_factory=nothing, counter=nothing)
     order == 18 || throw(ArgumentError("distance-tiered linked projection uses order 18 near poles"))
     poles=scan_poles(ring,tail,h;subdivisions)
+    poles=include_storage_knots(poles,ring.geometry.energy,storage)
     rule=economical_rule(ring,poles,(9,13,18),(5,2);grading)
     result=integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true,storage,
         chunk_workers,sampler_factory,counter)
