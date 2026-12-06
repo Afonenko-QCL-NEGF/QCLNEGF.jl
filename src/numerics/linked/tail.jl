@@ -167,6 +167,29 @@ function sample_node!(ws::TailWorkspace, geo::TailGeometry, energy, h, hopping, 
     return ws
 end
 
+"""
+    linked_spectral_identity(geo, energy, h, local_triplets; eta=0)
+
+Return the full-chain retarded Green matrix and both forms of the spectral
+matrix for one frozen linked Dyson address. All quantities use the linked
+solver's scaled units. The regulator-only contribution uses the same
+retarded matrix as the full width, allowing an omission control at fixed D.
+"""
+function linked_spectral_identity(geo::TailGeometry, energy::Real, h, local_triplets;
+        eta::Real=0)
+    isfinite(energy) && isfinite(eta) && eta >= 0 ||
+        throw(ArgumentError("spectral audit requires finite energy and nonnegative eta"))
+    size(h) == size(geo.metric) || throw(DimensionMismatch("invalid Hamiltonian shape"))
+    ws = TailWorkspace(geo)
+    sigma = view(assemble_sources!(ws, geo, local_triplets), :, :, 1)
+    ws.d .= complex(energy, eta) .* geo.metric .- h .- sigma
+    r = invert_chain!(view(ws.mode_green, :, :, 1), ws.factor, ws.d, geo)
+    regulator = 2eta .* geo.metric
+    physical = im .* (sigma - sigma')
+    return (; retarded=r, jump=im .* (r-r'),
+        full=(r * (physical + regulator)) * r', omitted=(r * physical) * r')
+end
+
 """Left and right boundary corrections with explicit mixed lesser/greater sources."""
 function boundary_parts(ws::TailWorkspace, geo::TailGeometry)
     c = geo.center_modes
