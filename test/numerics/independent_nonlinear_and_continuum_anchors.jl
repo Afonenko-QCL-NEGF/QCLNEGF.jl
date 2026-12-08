@@ -154,7 +154,15 @@ end
     errors=Float64[]
     for nodes in (32, 64, 128)
         n=numerical_variant(tutorial_numerics(); N_z = nodes)
-        grids=build_grids(p, n, s)
+        auxiliary=build_grids(p, n, s)
+        # This manufactured, constant-permittivity problem is uniform.
+        # On an interface-fitted grid, midpoint samples of the sinusoid
+        # do not in general have zero weighted integral.
+        width=sum(auxiliary.wˣ)/nodes
+        centers=[(cell-0.5)*width for cell in 1:nodes]
+        grids=typeof(auxiliary)(centers,fill(width,nodes),auxiliary.ε,auxiliary.wᴱ,
+            auxiliary.trusted_energy,auxiliary.κ,auxiliary.wᵏ,auxiliary.qᶻ,
+            auxiliary.wᑫᶻ,auxiliary.φ)
         L=sum(grids.wˣ)
         epsilon=12.9
         exact=0.01 .* sin.(2π .* grids.x ./ L)
