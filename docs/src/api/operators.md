@@ -23,6 +23,7 @@ theory-model). Связи конкретных формул, реализаци�
 
 ```@docs
 build_grids
+spatial_layer_counts
 build_profiles
 build_bdd_hamiltonian
 build_localized_basis
