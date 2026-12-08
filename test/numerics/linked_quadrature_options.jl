@@ -66,22 +66,57 @@ end
     widths = [0.0; diff(storage); 0.0]
     # Each affine hat averages the field at the centroid of its support.
     expected = 1 .+ 0.075 .* (storage .+ diff(widths) ./ 3)
-    for project in (linked.project_linked, linked.project_linked_uniform, linked.project_linked_economical)
-        run(axis) = project(ring, tail, hamiltonian, hops, 1.0;
-            storage=axis, order=18, sampler, grading=false)
-        ordinary, copied = run(energy), run(copy(energy))
-        @test ordinary.rule == copied.rule
-        @test ordinary.result.moments == copied.result.moments
-        refined = run(storage)
-        for (component, sign) in ((1, 1), (2, 1), (3, -1))
-            actual = sign .* imag.(refined.result.moments[1, 1, component, :])
-            @test maximum(abs, actual .- expected) < 1e-12
-        end
-        for invalid in ([-5.0; storage], [storage; 5.0], sort([storage; 0.0]),
-                [first(storage); NaN; storage[2:end]])
-            calls[] = 0
-            @test_throws ArgumentError run(invalid)
-            @test calls[] == 0
+    signed_storage = [iszero(e) ? -0.0 : e for e in storage]
+    near_zero = eps(Float64)
+    scan = (;points=[-1.0, -near_zero, 0.0, near_zero, 1.0], poles=[(;energy=-0.0)])
+    @test linked.resonance_panels(scan) == scan.points
+    @test_throws ArgumentError linked.include_storage_knots(scan, energy, sort([storage; -0.0]))
+    quadrature = linked.LinkedEnergyQuadrature(relative_tolerance=1e-8, kinetic_atol=1e-10,
+        seam_atol=1e-10, max_depth=4)
+    for (name, project, options) in (
+            ("resonance", linked.project_linked, (;)),
+            ("uniform", linked.project_linked_uniform, (;)),
+            ("economical", linked.project_linked_economical, (;)),
+            ("adaptive", linked.project_linked, (;quadrature)))
+        @testset "$name" begin
+            run(axis, h=hamiltonian) = project(ring, tail, h, hops, 1.0;
+                storage=axis, order=18, sampler, grading=false, options...)
+            ordinary, copied = run(energy), run(copy(energy))
+            @test ordinary.rule == copied.rule
+            @test ordinary.result.moments == copied.result.moments
+            refined, signed = run(storage), run(signed_storage)
+            @test signed.rule == refined.rule
+            @test signed.result.moments == refined.result.moments
+            @test all(>(0), refined.rule.weights)
+            @test sum(refined.rule.weights) ≈ 8 atol=1e-12 rtol=0
+            for (lo, hi) in zip(storage[1:end-1], storage[2:end])
+                mass = sum(w for (x, w) in zip(refined.rule.points, refined.rule.weights) if lo < x < hi)
+                @test mass ≈ hi-lo atol=1e-12 rtol=0
+            end
+            for (component, sign) in ((1, 1), (2, 1), (3, -1))
+                actual = sign .* imag.(refined.result.moments[1, 1, component, :])
+                @test maximum(abs, actual .- expected) < 1e-12
+            end
+            # The old rule preserves total measure while missing the slope changes of
+            # the new storage hats. A global measure check cannot catch this error.
+            unresolved = linked.integrate_linked(ring, tail, hamiltonian, hops, ordinary.rule, 1.0;
+                project=true, storage, sampler)
+            @test sum(unresolved.occupied) ≈ 8 atol=1e-12 rtol=0
+            @test maximum(abs, imag.(unresolved.moments[1, 1, 2, :]) .- expected) > 1e-4
+            for invalid in ([-5.0; storage], [storage; 5.0], sort([storage; 0.0]),
+                    sort([storage; -0.0]), [first(storage); NaN; storage[2:end]])
+                calls[] = 0
+                @test_throws ArgumentError run(invalid)
+                @test calls[] == 0
+            end
+            if project !== linked.project_linked_uniform
+                # A dimension error in the inverse pencil proves when the pole scan
+                # runs, independently of calls to the sampler after the scan.
+                wrong_h = zeros(2, 2)
+                @test_throws DimensionMismatch run(storage, wrong_h)
+                @test_throws ArgumentError("energy cells must have finite positive widths") run(
+                    sort([storage; -0.0]), wrong_h)
+            end
         end
     end
 end

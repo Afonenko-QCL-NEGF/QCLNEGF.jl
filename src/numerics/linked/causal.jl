@@ -103,7 +103,7 @@ end
 
 function point_sources(energy, point)
     first(energy) <= point <= last(energy) || return (0, 0, 0.0)
-    left = searchsortedlast(energy, point)
+    left = searchsortedlast(energy, point; lt=(<))
     left == lastindex(energy) && return (left, left, 0.0)
     right = left+1
     return (left, right, (point-energy[left])/(energy[right]-energy[left]))

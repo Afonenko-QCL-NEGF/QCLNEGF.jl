@@ -1,6 +1,21 @@
 using LinearAlgebra
 using Test
 using QCLNEGF.LinkedTransport: LinkedProblem, LocalCollisionKernels, linked_fresh_map, LinkedDysonCounter, linked_dyson_count
+import QCLNEGF.LinkedTransport as LT
+
+@testset "Signed zero samples the left endpoint of the causal source" begin
+    for (node, query) in ((0.0, -0.0), (-0.0, 0.0))
+        energy = [node, 1.0]
+        geometry = LT.CausalGeometry(energy, LT.tapered_support(energy),
+            zeros(ComplexF64, 1, 1), 0.0, 0)
+        lesser = reshape(ComplexF64[2im, 5im], 2, 1, 1, 1)
+        greater = reshape(ComplexF64[-3im, -7im], 2, 1, 1, 1)
+        ring = LT.CausalRing(geometry, LT.SelfEnergyFamily(zero(lesser), lesser, greater))
+        sampled = LT.source_triplets(ring, [query, 0.5, 1.0])
+        @test vec(sampled.Σˡ) == ComplexF64[2im, 3.5im, 5im]
+        @test vec(sampled.Σᵍ) == ComplexF64[-3im, -5im, -7im]
+    end
+end
 
 @testset "Full and selected linked solves agree on one weighted map" begin
     energy = [-4.0, -3.4, -2.0, -1.0, 0.0, 0.7, 2.0, 3.2, 4.0]

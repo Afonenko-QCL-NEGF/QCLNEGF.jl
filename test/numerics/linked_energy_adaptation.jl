@@ -12,6 +12,18 @@ import QCLNEGF.LinkedTransport as LT
     @test dot(op.weights,op.loss_plus) ≈ delta atol=1e-15
     @test dot(op.weights,op.loss_minus) ≈ delta atol=1e-15
     @test LT.linked_energy_transfers(axis,0.).plus == I
+    adjacent = [1.0, nextfloat(1.0), nextfloat(1.0, 2), 2.0]
+    widths = diff(adjacent)
+    trapezoids = [widths[1], widths[1]+widths[2], widths[2]+widths[3], widths[3]] ./ 2
+    field = [2., 3., 5., 7.]
+    for zero in (0.0, -0.0)
+        identity = LT.linked_energy_transfers(adjacent,zero)
+        @test identity.weights == trapezoids
+        @test identity.plus == identity.minus == I
+        @test identity.plus*field == identity.minus*field == field
+        @test iszero(identity.loss_plus) && iszero(identity.loss_minus)
+        @test iszero(identity.weighted_adjoint_residual)
+    end
     # Unit input in the last source volume, [2.5,3]. After translation it
     # has support [1.9,2.4], entirely within output volume [1.25,2.5].
     @test op.plus[:,end] ≈ [0,0,0.5/1.25,0] atol=1e-15
@@ -92,14 +104,42 @@ end
     @test serial.adaptation.violating_probes > 0
     @test size(serial.next,3) == pp.ne
     @test size(serial.result.source,3) == pp.ne
-    @test serial.result.summary["projected_input"]["raw_sheet_cm2"] > 0
     fixed = LT.advance_linked(p,seed;mixing=0.4,workers=1,subdivisions=3)
     @test serial.result.summary["collision_input_quadrature_source_nodes"] == p.ne
-    for diagnostic in ("sample_count_by_ring","pole_count_by_ring","raw_sheet_cm2","raw_holes_cm2")
-        @test serial.result.summary["projected_input"][diagnostic] ==
-            fixed.result.summary["projected_input"][diagnostic]
+    adaptive_input = serial.result.summary["projected_input"]
+    fixed_input = fixed.result.summary["projected_input"]
+    @test adaptive_input["pole_count_by_ring"] == fixed_input["pole_count_by_ring"]
+    @test only(adaptive_input["sample_count_by_ring"]) > only(fixed_input["sample_count_by_ring"])
+
+    # The center modes decouple in this diagonal fixture. The input width is
+    # constant on [-2, 2] and tapers linearly to zero at -3 and 3. Integrate
+    # the exact scalar resolvent with independent composite Simpson quadrature.
+    # Energy is in units of 100 meV. The ring measure is spin*wk/(2π).
+    lesser = seed[1,1,1,1,1]
+    greater = seed[1,2,1,1,1]
+    width = lesser+greater
+    levels = [real(h[m,m,1]) for m in p.geo.center_modes]
+    xlogx(x) = iszero(x) ? 0.0 : x*log(x)
+    function trace_norm(e)
+        pv = (xlogx(e+3)-xlogx(e+2)+xlogx(2-e)-xlogx(3-e))/(2π)
+        return sum(inv((e-level-width*pv)^2+(width/2)^2) for level in levels)
     end
-    @test serial.result.summary["projected_input"]["raw_holes_cm2"] > 0
+    function simpson_trace(panels)
+        lo, hi = first(energy), last(energy)
+        step = (hi-lo)/panels
+        interior = sum((isodd(i) ? 4 : 2)*trace_norm(lo+i*step) for i in 1:panels-1)
+        return step*(trace_norm(lo)+interior+trace_norm(hi))/3
+    end
+    fine_reference = simpson_trace(16384)
+    @test simpson_trace(8192) ≈ fine_reference rtol=1e-12
+    density_weight = p.spin_degeneracy*only(p.wk)*p.density_scale/(2π)
+    for (diagnostic, height) in (("raw_sheet_cm2",lesser),("raw_holes_cm2",greater))
+        expected = fine_reference*density_weight*height
+        # The two configured GL12 rules each resolve this fixture within 9e-9
+        # relative error. Allow 2e-8 for fixed-order integration error.
+        @test fixed_input[diagnostic] ≈ expected rtol=2e-8
+        @test adaptive_input[diagnostic] ≈ expected rtol=2e-8
+    end
     losses = serial.result.summary["LO_band_loss_raw"]
     @test all(>=(0),losses.plus_lesser_greater_cm2)
     @test all(>=(0),losses.minus_lesser_greater_cm2)

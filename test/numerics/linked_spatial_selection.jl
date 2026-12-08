@@ -87,6 +87,14 @@ end
     @test all(>(0),incoming.density_cm3[1,:])
     @test all(isapprox(0.;atol=1e-7),incoming.density_cm3[2,:])
     @test iszero(incoming.current_A_cm2)
+    fixed = LT.linked_spatial_probe(p,seed,[0.,1.,3.];projector=LT.project_linked_uniform,workers=1)
+    @test all(>(0),fixed.density_cm3[1,:])
+    @test iszero(fixed.density_cm3[2,:])
+    @test iszero(fixed.current_A_cm2)
+    measured = LT.LinkedEnergyQuadrature(relative_tolerance=1e-4,kinetic_atol=1e-10,
+        seam_atol=1e-10,max_depth=4)
+    @test_throws ArgumentError LT.linked_spatial_probe(p,seed,[0.,1.,3.];
+        projector=LT.project_linked_uniform,workers=1,quadrature=measured)
 end
 
 end

@@ -54,7 +54,7 @@ function linked_spatial_probe(p::LinkedProblem,seed::AbstractArray{Float64,5},fa
         selected_rows=false,workers=Threads.nthreads(:default),chunk_workers=1,quadrature=nothing,counter=nothing)
     size(seed) == (p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("seed does not match the linked spatial probe axes"))
-    projector in (project_linked,project_linked_economical) ||
+    projector in (project_linked,project_linked_economical,project_linked_uniform) ||
         throw(ArgumentError("the linked spatial probe requires a built-in projector"))
     isnothing(quadrature) || projector === project_linked ||
         throw(ArgumentError("measured linked quadrature requires the resonance projector"))

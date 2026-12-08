@@ -66,6 +66,19 @@ function build_conservative_shift_pair(
     coordinate_roundoff = 32eps(Float64) * max(maximum(abs, ε), ε[end]-ε[1])
     all(abs.(weights .- widths) .<= coordinate_roundoff .+ 32eps(Float64) .* widths) ||
         throw(ArgumentError("weights must equal trapezoidal control-volume widths"))
+    if iszero(δ)
+        # A floating-point midpoint can coincide with a node on a one-ULP span.
+        # The zero translation is exact even in cells with rounded boundaries.
+        identity = Matrix{Float64}(I, N, N)
+        return (
+            plus = identity,
+            minus = copy(identity),
+            loss_plus = zeros(N),
+            loss_minus = zeros(N),
+            weighted_adjoint_residual = 0.0,
+            discretization = :finite_volume_piecewise_constant,
+        )
+    end
     plus = zeros(Float64, N, N)
     for i = 1:N, j = 1:N
         overlap = max(0.0, min(edges[i+1] + δ, edges[j+1]) - max(edges[i] + δ, edges[j]))

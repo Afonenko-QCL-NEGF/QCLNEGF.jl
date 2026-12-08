@@ -44,6 +44,19 @@ function scalar_kinetic(e,h,kinetic)
     return kinetic/((e-h-shift)^2+(0.3/2)^2)
 end
 
+@testset "Linked projection can use two ring workers from a worker task" begin
+    if Threads.nthreads(:default) >= 2
+        p, seed = radial_fixture([0.,0.5,1.], k->0.02+k/10)
+        faces_nm = [0.,1.,3.]
+        reference = LT.linked_spatial_probe(p,seed,faces_nm;workers=1)
+        results = Vector{typeof(reference)}(undef,2)
+        Threads.@threads :static for i in 1:2
+            results[i] = LT.linked_spatial_probe(p,seed,faces_nm;workers=2)
+        end
+        @test all(==(reference),results)
+    end
+end
+
 @testset "Local k selection compares both kinetic fields on common energy samples" begin
     old_nodes = [0.,0.5,1.]
     candidates = [0.,0.25,0.5,0.75,1.]

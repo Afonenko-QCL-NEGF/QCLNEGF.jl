@@ -121,12 +121,6 @@ function integrate_panel(lo,hi,pole,rule; grading=true)
     return e,weight
 end
 
-function include_storage_knots(scan, energy, storage)
-    storage == energy && return scan
-    linked_projection_weights(storage, energy)
-    return merge(scan, (;points=sort!(unique!([scan.points; storage]))))
-end
-
 function linked_projection_weights(storage, energy)
     weights = energy_hat_weights(storage)
     first(storage) == first(energy) && last(storage) == last(energy) ||
@@ -134,10 +128,22 @@ function linked_projection_weights(storage, energy)
     return weights
 end
 
+# Panel boundaries compare by energy, including the two representations of zero.
+sorted_panel_knots!(knots) = sort!(unique!(x -> iszero(x) ? zero(x) : x, knots))
+
+include_storage_knots(scan, energy, storage) = include_storage_knots(() -> scan, energy, storage)
+
+function include_storage_knots(build_scan::Function, energy, storage)
+    linked_projection_weights(storage, energy)
+    scan = build_scan()
+    storage == energy && return scan
+    return merge(scan, (;points=sorted_panel_knots!([scan.points; storage])))
+end
+
 function resonance_panels(scan)
     centers=[p.energy for p in scan.poles]
     bisectors=[(lo+hi)/2 for (lo,hi) in zip(centers[1:end-1],centers[2:end])]
-    return sort!(unique!([scan.points; centers; bisectors]))
+    return sorted_panel_knots!([scan.points; centers; bisectors])
 end
 
 function nearest_panel_pole(poles, lo, hi)
@@ -242,12 +248,17 @@ function integrate_linked(ring,tail,h,hops,rule,wk; chunksize=256, project=false
     return (;out...,defect=norm(out.spectrum-metric)/norm(metric))
 end
 
-"""Resolve the linked Green tensors and project them onto positive affine hats on `storage`."""
+"""
+Resolve the linked Green tensors and project them onto positive affine hats on `storage`.
+A distinct strictly increasing storage axis on the source band adds its exact
+knots as panel boundaries. The pole scan uses the source geometry.
+"""
 function project_linked(ring,tail,h,hops,wk;subdivisions=1,order=12,grading=true,
         sampler=sample_operator!, storage=ring.geometry.energy, chunk_workers=1,
         sampler_factory=nothing, quadrature=nothing, counter=nothing)
-    poles=scan_poles(ring,tail,h;subdivisions)
-    poles=include_storage_knots(poles,ring.geometry.energy,storage)
+    poles=include_storage_knots(ring.geometry.energy,storage) do
+        scan_poles(ring,tail,h;subdivisions)
+    end
     rule=isnothing(quadrature) ? resonance_rule(ring,poles,order;grading) :
         adaptive_linked_rule(ring,tail,h,hops,poles,order,quadrature;grading,sampler,counter)
     result=integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true,storage,
@@ -266,8 +277,9 @@ function project_linked_uniform(ring,tail,h,hops,wk;subdivisions=1,order=12,grad
         sampler=sample_operator!,storage=ring.geometry.energy,chunk_workers=1,
         sampler_factory=nothing, counter=nothing)
     subdivisions >= 1 || throw(ArgumentError("linked uniform subdivisions must be positive"))
-    panels = (;points=translated_knots(ring,subdivisions),poles=NamedTuple[])
-    panels=include_storage_knots(panels,ring.geometry.energy,storage)
+    panels=include_storage_knots(ring.geometry.energy,storage) do
+        (;points=translated_knots(ring,subdivisions),poles=NamedTuple[])
+    end
     rule = resonance_rule(ring,panels,order;grading=false)
     result = integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true,storage,
         chunk_workers,sampler_factory,counter)
@@ -301,8 +313,9 @@ end
 function project_linked_economical(ring,tail,h,hops,wk;subdivisions=2,order=18,grading=true,
         sampler=sample_operator!, storage=ring.geometry.energy, chunk_workers=1, sampler_factory=nothing, counter=nothing)
     order == 18 || throw(ArgumentError("distance-tiered linked projection uses order 18 near poles"))
-    poles=scan_poles(ring,tail,h;subdivisions)
-    poles=include_storage_knots(poles,ring.geometry.energy,storage)
+    poles=include_storage_knots(ring.geometry.energy,storage) do
+        scan_poles(ring,tail,h;subdivisions)
+    end
     rule=economical_rule(ring,poles,(9,13,18),(5,2);grading)
     result=integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true,storage,
         chunk_workers,sampler_factory,counter)

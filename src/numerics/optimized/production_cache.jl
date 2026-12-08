@@ -91,8 +91,8 @@ function _production_worker_ranges!(count::Integer, workers::Integer, operation:
     if workers == 1
         run_worker(1)
     else
-        Base.Threads.@threads :static for worker = 1:workers
-            run_worker(worker)
+        @sync for worker in 1:workers
+            Base.Threads.@spawn run_worker(worker)
         end
     end
     return nothing
