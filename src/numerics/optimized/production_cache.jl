@@ -78,7 +78,8 @@ _production_worker_count(options::ProductionOptions, jobs::Integer) =
 _production_thread_worker_count(options::ProductionOptions, jobs::Integer) =
     _production_worker_count(:threads, options.worker_count, jobs)
 
-function _production_worker_ranges!(count::Integer, workers::Integer, operation::Function)
+function _production_worker_ranges!(count::Integer, workers::Integer, operation::Function;
+        nested::Bool=false)
     count ≥ 0 || throw(ArgumentError("linear work size cannot be negative"))
     count == 0 && return nothing
     function run_worker(worker::Int)
@@ -90,16 +91,20 @@ function _production_worker_ranges!(count::Integer, workers::Integer, operation:
     end
     if workers == 1
         run_worker(1)
-    else
+    elseif nested
         @sync for worker in 1:workers
             Base.Threads.@spawn run_worker(worker)
+        end
+    else
+        Base.Threads.@threads :static for worker in 1:workers
+            run_worker(worker)
         end
     end
     return nothing
 end
 
-_production_worker_ranges!(operation::Function, count::Integer, workers::Integer) =
-    _production_worker_ranges!(count, workers, operation)
+_production_worker_ranges!(operation::Function, count::Integer, workers::Integer; nested::Bool=false) =
+    _production_worker_ranges!(count, workers, operation; nested)
 
 function _production_parallel_linear!(count::Integer, options::ProductionOptions, operation)
     workers = _production_thread_worker_count(options, count)

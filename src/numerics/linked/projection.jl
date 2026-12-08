@@ -82,7 +82,7 @@ function linked_projected_stage!(occupation,p,total,anchor;retarded=nothing,
     chunk_workers == 1 || workers == 1 ||
         throw(ArgumentError("use ring or chunk parallelism for linked sampling"))
     workers=min(workers,Threads.nthreads(:default),nk)
-    N._production_worker_ranges!(nk,workers) do _, first_k,last_k
+    N._production_worker_ranges!(nk,workers; nested=true) do _, first_k,last_k
         for k in first_k:last_k
             started=time()
             static=anchor[:,:,k]
