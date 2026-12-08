@@ -74,6 +74,26 @@ function _check_spatial_grid_faces(x, widths, layout)
     return nothing
 end
 
+function _spatial_cell_faces(layout, quotas)
+    faces = [0.]
+    if !isnothing(quotas)
+        # Preserve the previous layer-local arithmetic when its authored
+        # quotas already put every extra interface on a face.
+        start = 1
+        for (finish, cells) in zip(layout.layer_ends .+ 1, quotas)
+            append!(faces, Iterators.drop(range(layout.faces[start], layout.faces[finish]; length=cells+1), 1))
+            start = finish
+        end
+        mandatory_indices = [1; cumsum(layout.counts) .+ 1]
+        all(abs.(faces[mandatory_indices] .- layout.faces) .<= layout.tolerance) && return faces
+        resize!(faces, 1)
+    end
+    for (i, cells) in enumerate(layout.counts)
+        append!(faces, Iterators.drop(range(layout.faces[i], layout.faces[i+1]; length=cells+1), 1))
+    end
+    return faces
+end
+
 """
     spatial_layer_counts(physical, numerical, scales=ScaleSystem())
 
@@ -110,10 +130,7 @@ function build_grids(
         x = [(g - 0.5) * Δx for g = 1:n.N_z]
         wˣ = fill(Δx, n.N_z)
     else
-        faces = [0.]
-        for (i, cells) in enumerate(layout.counts)
-            append!(faces, range(layout.faces[i], layout.faces[i+1]; length=cells+1)[2:end])
-        end
+        faces = _spatial_cell_faces(layout,n.spatial_layer_cells)
         wˣ = diff(faces)
         all(>(0), wˣ) || throw(ArgumentError("spatial mesh has nonpositive cell widths"))
         x = faces[1:end-1] .+ wˣ./2

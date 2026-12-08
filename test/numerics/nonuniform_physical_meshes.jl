@@ -47,6 +47,13 @@ end
     step = QCLNEGF.scaled_value(QCLNEGF.period_length(aligned), s, :length)/12
     @test ga.wˣ == fill(step, 12)
     @test ga.x == [(i-0.5)*step for i in 1:12]
+    explicit_aligned = mesh_device([1., 2., 3.], [2.5, 3.])
+    gq = build_grids(explicit_aligned, numerical(N_z=12,spatial_layer_cells=[3,4,5]), s)
+    layer_faces = [0.; cumsum(QCLNEGF.scaled_value(layer.d,s,:length) for layer in explicit_aligned.layers)]
+    legacy = [0.; reduce(vcat, [range(layer_faces[i],layer_faces[i+1];length=q+1)[2:end]
+                              for (i,q) in enumerate([3,4,5])])]
+    @test gq.wˣ == diff(legacy)
+    @test gq.x == legacy[1:end-1] .+ diff(legacy)./2
 end
 
 @testset "Radial rings keep the disk measure at fixed cutoff" begin
