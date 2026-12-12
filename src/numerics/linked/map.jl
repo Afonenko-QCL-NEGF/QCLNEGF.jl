@@ -77,10 +77,7 @@ function LinkedProblem(energy, energy_weights, radial_weights, modes, block_widt
         any(b->norm(b[:,rows])*norm(b[:,cols])>1e-12,geo.bases) &&
             throw(ArgumentError("local sources exceed declared half-bandwidth at block ($i,$j)"))
     end
-    plus,minus = kernels.lo_plus,kernels.lo_minus
-    forward = energy_weights.*plus
-    shift_error = norm(forward-(energy_weights.*minus)')/max(norm(forward),floatmin(Float64))
-    shift_error < 1e-12 || throw(ArgumentError("LO shifts lose weighted adjointness: $shift_error"))
+    shift_error = _checked_lo_adjoint(energy_weights,kernels.lo_plus,kernels.lo_minus)
     weights = (energy_weights*radial_weights').*(spin_degeneracy/(2π))
     return LinkedProblem(collect(Float64,energy),collect(Float64,energy_weights), support,
         collect(Float64,radial_weights),weights,geo,convert(Array{ComplexF64,3},hamiltonian),

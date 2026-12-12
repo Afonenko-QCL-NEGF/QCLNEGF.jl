@@ -46,6 +46,11 @@ end
     p = LT.LinkedProblem(energy,transfers.weights,radial,modes,2,[-1,0,1],0.21,1,
         h,ones(4,1),zeros(ComplexF64,2,2,1,5),kernels;
         spin_degeneracy=2,current_scale=1,density_scale=1,target_dimless=0.05)
+    @test p.shift_error==LT._checked_lo_adjoint(p.we,p.v.lo_plus,p.v.lo_minus)
+    broken = LT._kernels_with_lo_transfers(p.v,p.v.lo_plus,p.v.lo_minus*1.001)
+    @test_throws ArgumentError LT.LinkedProblem(energy,transfers.weights,radial,modes,2,[-1,0,1],
+        0.21,1,h,ones(4,1),zeros(ComplexF64,2,2,1,5),broken;
+        spin_degeneracy=2,current_scale=1,density_scale=1,target_dimless=0.05)
     seed = zeros(4,2,length(energy),1,5)
     seed[1:2,1,:,:,1] .= 0.005
     seed[1:2,2,:,:,1] .= 0.009

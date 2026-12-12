@@ -8,6 +8,16 @@ function energy_hat_weights(energy)
     return [first(widths); widths[1:end-1] .+ widths[2:end]; last(widths)] ./ 2
 end
 
+# Диагональное умножение сохраняет разреженность. Широковещательное
+# w .* T для вектора и SparseMatrixCSC может выделять O(n²) памяти.
+function _checked_lo_adjoint(weights,plus,minus)
+    W = Diagonal(weights)
+    forward = W*plus
+    error = norm(forward-(W*minus)')/max(norm(forward),floatmin(Float64))
+    error < 1e-12 || throw(ArgumentError("LO shifts lose weighted adjointness: $error"))
+    return error
+end
+
 """
     linked_energy_transfers(energy, displacement)
 
