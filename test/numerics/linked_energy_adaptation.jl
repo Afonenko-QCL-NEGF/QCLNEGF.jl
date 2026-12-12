@@ -52,6 +52,8 @@ end
     # Independently computed pointwise LO reduces at zero displacement to
     # the nodal map. This uses nonzero Bose occupation and both components.
     zero_shift = LT.regrid_linked_energy(p,p.en,0.)
+    @test isnothing(zero_shift.v.la)
+    @test zero_shift.v.interface_probes === p.v.interface_probes
     direct_count = LT.LinkedDysonCounter()
     reference = LT.linked_fresh_map(zero_shift,seed;projector=nothing,
         workers=1,direct_lo_displacement=0.,counter=direct_count)

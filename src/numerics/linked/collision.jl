@@ -15,6 +15,13 @@ struct LocalCollisionKernels{LO,IMP}
     la::Union{Nothing,InelasticLA}
 end
 
+# Reuse the already validated vertices and projected interface probes.
+function _kernels_with_lo_transfers(v, plus, minus)
+    return typeof(v)(v.coordinate_frame, v.weights_k, v.acoustic, v.alloy,
+        v.interface_probes, v.interface_pair, v.lo_covariance, v.impurity_covariance,
+        plus, minus, v.bose, v.la)
+end
+
 """Build local kernels from device-supplied spatial vertices and energy translations.
 
 Covariances use (z,z′,incoming k,outgoing k), before multiplication by wk.

@@ -22,13 +22,6 @@ function _thermal_transfers(energy, phonon)
     return (; n, plus, minus=copy(transpose(plus)), weights=fill(step,length(energy)))
 end
 
-# Reuse the already validated vertices and projected interface probes.
-function _thermal_kernels(v, plus, minus)
-    return typeof(v)(v.coordinate_frame, v.weights_k, v.acoustic, v.alloy,
-        v.interface_probes, v.interface_pair, v.lo_covariance, v.impurity_covariance,
-        plus, minus, v.bose, v.la)
-end
-
 """
     linked_equilibrium_problem(geometry, physical, scales, grids, kernels, anchor)
 
@@ -48,7 +41,7 @@ function linked_equilibrium_problem(geometry, physical, scales, grids, kernels, 
     phonon_energy = N.scaled_value(physical.ħωᴸᴼ,scales,:energy)
     isnothing(kernels.la) || _check_la_model(kernels.la,physical,scales,grids)
     trf = _thermal_transfers(grids.ε, phonon_energy)
-    exact = _thermal_kernels(kernels, trf.plus, trf.minus)
+    exact = _kernels_with_lo_transfers(kernels, trf.plus, trf.minus)
     measure = (; ε=grids.ε, wᴱ=trf.weights, wᵏ=grids.wᵏ)
     problem = linked_reference_problem(geometry, physical, scales, measure, exact, anchor)
     return (;problem, thermal_energy, phonon_energy, energy_eV=scales.E₀_eV)

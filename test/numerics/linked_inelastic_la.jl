@@ -163,7 +163,7 @@ function check_collision(la)
     @test_throws ArgumentError LT.with_inelastic_la(v,la)
     @test_throws ArgumentError LT.with_inelastic_la(legacy(la;elastic=ones(4)),la)
     @test_throws ArgumentError LT.with_inelastic_la(legacy(la;bose=0.),la)
-    @test LT._thermal_kernels(v,v.lo_plus,v.lo_minus).la === la
+    @test LT._kernels_with_lo_transfers(v,v.lo_plus,v.lo_minus).la === la
     active = [j-1 for j in eachindex(la.emission) if norm(la.covariance[:,:,j,:])>0]
     @test 1 in active && gcd(la.stride,active...)==1
     A = make_spectra(la)
@@ -268,6 +268,7 @@ end
     @test_throws ArgumentError chain(16;voltage=1.)
     @test_throws ArgumentError chain(16;wrong_weight=true)
     p = chain(16)
+    @test_throws r"rebuild LA" LT.regrid_linked_energy(p,p.en,0.367)
     @test_throws ArgumentError LT._thermal_stride(p,0.17,0.367)
     args = (;thermal_energy=p.v.la.kT,phonon_energy=0.367)
     out = LT.linked_equilibrium(p;args...,seed_broadening=0.05,tolerance=1e-8,

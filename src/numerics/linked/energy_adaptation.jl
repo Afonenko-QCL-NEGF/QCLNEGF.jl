@@ -23,12 +23,9 @@ end
 function regrid_linked_energy(p::LinkedProblem, energy, displacement)
     first(energy) == first(p.en) && last(energy) == last(p.en) && all(in(energy),p.en) ||
         throw(ArgumentError("linked energy refinement requires a nested axis and unchanged band"))
+    isnothing(p.v.la) || throw(ArgumentError("rebuild LA on the refined energy grid"))
     transfer = linked_energy_transfers(energy,displacement)
-    prev = p.v
-    kernels = typeof(prev)(prev.coordinate_frame,prev.weights_k,prev.acoustic,prev.alloy,
-        prev.interface_probes,prev.interface_pair,prev.lo_covariance,prev.impurity_covariance,
-        sparse(transfer.plus),sparse(transfer.minus),prev.bose)
-    # The positional constructor retains the already reduced interface probes.
+    kernels = _kernels_with_lo_transfers(p.v, sparse(transfer.plus), sparse(transfer.minus))
     return LinkedProblem(energy,transfer.weights,p.wk,p.geo.modes,p.nb,p.geo.offsets,p.geo.voltage,
         p.geo.reach,p.h,p.hops,p.const_by_channel,kernels;
         p.spin_degeneracy,p.current_scale,p.density_scale,p.target_dimless,p.energy_scale_eV,
