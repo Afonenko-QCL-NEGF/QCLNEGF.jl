@@ -199,38 +199,133 @@ function _packed_vertex!(T,G,r)
     return T
 end
 
-function _packed_spatial_kernels(ker)
+# При строго вещественных Q и C оператор X ↦ Qᵀ ( C ∘ (Q X Qᵀ) ) Q
+# не смешивает вещественную симметричную и мнимую кососимметричную части.
+# Обе части сохраняются даже при сколь угодно малой норме одной из них.
+struct _SplitVertex
+    sym::Matrix{Float64}
+    skew::Matrix{Float64}
+end
+
+struct _SplitVertices
+    lo::Matrix{_SplitVertex}
+    impurity::Matrix{_SplitVertex}
+    rank::Int
+end
+
+function _split_vertex(T,even,odd)
+    @views all(iszero,T[even,odd]) && all(iszero,T[odd,even]) ||
+        error("unexpected real/imaginary coupling in a real projected operator")
+    return _SplitVertex(T[even,even],T[odd,odd])
+end
+
+function _packed_spatial_kernels(ker; split=true)
+    q = ker.coordinate_frame
+    exact = split && size(q,2)>1 && all(isreal,q) &&
+        all(isreal,ker.lo_covariance) && all(isreal,ker.impurity_covariance)
+    return _spatial_vertices(ker,Val(exact))
+end
+
+function _spatial_vertices(ker,::Val{split}) where split
     q = ker.coordinate_frame
     nz,r = size(q)
     nk = length(ker.weights_k)
     pairs = [(i,j) for j in 1:nk for i in 1:j]
     B = reshape([q[z,i]*conj(q[z,a]) for z in 1:nz,i in 1:r,a in 1:r],nz,r^2)
+    even = [1:r; r+1:2:r^2]
+    odd = r+2:2:r^2
     projected = map((ker.lo_covariance,ker.impurity_covariance)) do covariance
-        # The physical vertices are reciprocal in k. Reject asymmetric input
-        # to keep both the model and the memory reservation intact.
         @views all(covariance[:,:,i,j]==covariance[:,:,j,i] for (i,j) in pairs if i!=j) ||
             throw(ArgumentError("packed vertices require reciprocal radial covariances"))
-        blocks = Matrix{Matrix{Float64}}(undef,nk,nk)
+        vertex = split ? _SplitVertex : Matrix{Float64}
+        blocks = Matrix{vertex}(undef,nk,nk)
         workers = min(length(pairs),Threads.nthreads(:default))
         N._production_worker_ranges!(length(pairs),workers;nested=true) do _,lo,hi
             buffer = Matrix{ComplexF64}(undef,nz,nz)
             tmp = similar(B)
             G = Matrix{ComplexF64}(undef,r^2,r^2)
+            dense = split ? Matrix{Float64}(undef,r^2,r^2) : nothing
             @views for index in lo:hi
                 i,j = pairs[index]
                 buffer .= covariance[:,:,i,j]
                 mul!(tmp,buffer,B)
                 mul!(G,B',tmp)
-                T = _packed_vertex!(Matrix{Float64}(undef,r^2,r^2),reshape(G,r,r,r,r),r)
-                blocks[i,j] = blocks[j,i] = T
+                dest = split ? dense : Matrix{Float64}(undef,r^2,r^2)
+                T = _packed_vertex!(dest,reshape(G,r,r,r,r),r)
+                blocks[i,j] = blocks[j,i] = split ? _split_vertex(T,even,odd) : T
             end
         end
         blocks
     end
+    split && return _SplitVertices(first(projected),last(projected),r)
     return (;lo=first(projected),impurity=last(projected))
 end
 
-function _apply_spatial_columns!(phonon,impurity,source,wk,vertices,parts)
+# Исходная упаковка — r диагоналей и пары Re,Im над диагональю.
+# Временная упаковка — r диагоналей, все Re, затем все Im.
+@inline function _split_source_column!(target,source,r,m,e,k)
+    @inbounds begin
+        for i in 1:r
+            target[i,e,k] = source[i,e,k]
+        end
+        for i in 1:m-r
+            target[r+i,e,k] = source[r+2i-1,e,k]
+            target[m+i,e,k] = source[r+2i,e,k]
+        end
+    end
+end
+
+@inline function _merge_vertex_column!(target,tmp,r,m,e,k)
+    @inbounds begin
+        for i in 1:2(m-r)
+            tmp[i] = target[r+i,e,k]
+        end
+        for i in 1:m-r
+            target[r+2i-1,e,k] = tmp[i]
+            target[r+2i,e,k] = tmp[m-r+i]
+        end
+    end
+end
+
+function _apply_spatial_columns!(phonon,impurity,source,wk,vertices::_SplitVertices,parts,work)
+    d,n,nk = size(source)
+    r = vertices.rank
+    m = r*(r+1)÷2
+    sym,skew = 1:m,m+1:d
+    # Канал IFR перезаписывается целиком позднее, до этого он доступен
+    # под временную перестановку компонент входного массива.
+    total = n*nk
+    N._production_worker_ranges!(total,min(total,Threads.nthreads(:default));nested=true) do _,lo,hi
+        for j in lo:hi
+            _split_source_column!(work,source,r,m,mod1(j,n),cld(j,n))
+        end
+    end
+    count = parts*nk
+    N._production_worker_ranges!(count,min(count,Threads.nthreads(:default));nested=true) do _,lo,hi
+        tmp = Vector{Float64}(undef,d)
+        @views for j in cld(lo,parts):cld(hi,parts)
+            offset = (j-1)*parts
+            first = fld(max(lo-1-offset,0)*n,parts)+1
+            last = fld(min(hi-offset,parts)*n,parts)
+            E = first:last
+            for i in eachindex(wk)
+                β = i==1 ? 0. : 1.
+                l,h = vertices.lo[i,j],vertices.impurity[i,j]
+                mul!(phonon[sym,E,j],l.sym,work[sym,E,i],wk[i],β)
+                mul!(impurity[sym,E,j],h.sym,work[sym,E,i],wk[i],β)
+                mul!(phonon[skew,E,j],l.skew,work[skew,E,i],wk[i],β)
+                mul!(impurity[skew,E,j],h.skew,work[skew,E,i],wk[i],β)
+            end
+            for e in E
+                _merge_vertex_column!(phonon,tmp,r,m,e,j)
+                _merge_vertex_column!(impurity,tmp,r,m,e,j)
+            end
+        end
+    end
+    return nothing
+end
+
+function _apply_spatial_columns!(phonon,impurity,source,wk,vertices,parts,work)
     # Each worker owns a contiguous set of columns. Keep the existing
     # ring partition for spectra. Kinetic batches can split between L and U.
     n = size(source,2)
@@ -254,7 +349,7 @@ end
 
 function _apply_spatial_kernels!(out,occ,wk,vertices)
     parts = min(size(occ,3),cld(Threads.nthreads(:default),length(wk)))
-    @views _apply_spatial_columns!(occ[:,2,:,:],out[:,1,:,:,3],occ[:,1,:,:],wk,vertices,parts)
+    @views _apply_spatial_columns!(occ[:,2,:,:],out[:,1,:,:,3],occ[:,1,:,:],wk,vertices,parts,out[:,1,:,:,4])
 end
 
 # Exact reciprocal integer shifts only. Visit each energy ladder along +m.
@@ -295,7 +390,7 @@ function _scatter_kinetic_pair!(out,occ,ker,vertices,stride)
     phonon = view(out,:,:,:,:,1)
     impurity = view(out,:,:,:,:,3)
     _apply_spatial_columns!(reshape(phonon,d,2ne,nk),reshape(impurity,d,2ne,nk),
-        reshape(occ,d,2ne,nk),ker.weights_k,vertices,2ne)
+        reshape(occ,d,2ne,nk),ker.weights_k,vertices,2ne,reshape(view(out,:,:,:,:,4),d,2ne,nk))
     _shift_kinetic_ladders!(phonon,ker.bose,stride)
     count = 2ne
     N._production_worker_ranges!(count,min(count,Threads.nthreads(:default));nested=true) do _,lo,hi

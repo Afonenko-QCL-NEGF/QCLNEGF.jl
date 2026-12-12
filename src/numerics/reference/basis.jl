@@ -1,8 +1,14 @@
 function _phase_fix!(Φ::AbstractMatrix{<:Complex})
     for a in axes(Φ, 2)
         g = argmax(abs.(view(Φ, :, a)))
-        phase = angle(Φ[g, a])
-        Φ[:, a] .*= exp(-im * phase)
+        # Опорный элемент на отрицательной вещественной полуоси имеет
+        # точную поправку −1. exp(−iπ) создаёт мнимую часть порядка ε.
+        pivot = Φ[g, a]
+        if isreal(pivot)
+            real(pivot) < 0 && (Φ[:, a] .*= -1)
+        else
+            Φ[:, a] .*= exp(-im * angle(pivot))
+        end
         real(Φ[g, a]) < 0 && (Φ[:, a] .*= -1)
     end
     return Φ

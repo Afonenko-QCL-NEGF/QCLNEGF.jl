@@ -148,6 +148,75 @@ end
     end
 end
 
+@testset "Фиксация знака вещественного опорного элемента" begin
+    initial = ComplexF64[-2 -3 2im; 1 im 1]
+    Φ = LT.RefOps._phase_fix!(copy(initial))
+    @test Φ[:,1:2] == -initial[:,1:2]
+    @test all(isreal,Φ[:,1])
+    @test Φ[:,3] ≈ (-im).*initial[:,3] rtol=8eps(Float64)
+end
+
+@testset "Вещественные вершины сохраняют мнимую компоненту входа" begin
+    for r in (3,4)
+        nz,ne,nk = r+1,17,3
+        energy = collect(-1.:0.125:1.)
+        kT,ω,μ = 0.1,0.375,-0.25
+        pair = LT._thermal_transfers(energy,ω)
+        wk = [0.1,0.2,0.6]
+        q = ComplexF64[sqrt(2/(nz+1))*sin(z*j*π/(nz+1)) for z in 1:nz,j in 1:r]
+        C = [exp(-abs(i-j)/(a+b)) for i in 1:nz,j in 1:nz,a in 1:nk,b in 1:nk]
+        probes = [sin(i+j) for i in 1:2,j in 1:nz]
+        v = LT.LocalCollisionKernels(q,wk,fill(0.2,nz),fill(0.07,nz),probes,wk*wk',
+            ComplexF64.(C),2 .* C,pair.plus,pair.minus,inv(expm1(ω/kT)))
+        p = (;ne,nk,en=energy,v)
+        split = LT._packed_spatial_kernels(v)
+        dense = LT._packed_spatial_kernels(v;split=false)
+        @test split isa LT._SplitVertices
+        @test !(dense isa LT._SplitVertices)
+        @test split.lo[1,2].sym === split.lo[2,1].sym
+        @test split.impurity[1,2].skew === split.impurity[2,1].skew
+        m = r*(r+1)÷2
+        @test size(split.lo[1,2].sym) == (m,m)
+        @test size(split.lo[1,2].skew) == (r^2-m,r^2-m)
+        ref = zeros(r^2,2,ne,nk,5)
+        fresh = similar(ref)
+        prior = similar(ref)
+        X = zeros(r^2,2,ne,nk)
+        for k in 1:nk,e in 1:ne,c in 1:2
+            y = [cis((j+k)*e/c)+0.01*j*im for j in 1:r]
+            LT.pack_hermitian!(view(X,:,c,e,k),y*y')
+        end
+        X0 = copy(X)
+        LT._thermal_scatter!(ref,X,v)
+        LT._scatter_kinetic_pair!(fresh,X,v,split,pair.n)
+        LT._scatter_kinetic_pair!(prior,X,v,dense,pair.n)
+        @test X == X0
+        @views for c in 1:5,e in 1:ne,part in 1:2
+            @test fresh[:,part,e,:,c] ≈ ref[:,part,e,:,c] rtol=3e-14
+            @test fresh[:,part,e,:,c] ≈ prior[:,part,e,:,c] rtol=3e-14
+        end
+        # Спектральный вход имеет разрежённый по столбцам вид. Регрессия
+        # проверяет полную перезапись буфера IFR и обе границы переноса.
+        X0[:,2,:,:] .= NaN
+        fill!(fresh,NaN)
+        LT._thermal_spectral_scatter!(fresh,X0,p,μ,kT,pair.n,split)
+        @test X0[:,1,:,:] == X[:,1,:,:]
+        LT._thermal_spectral_scatter!(prior,X,p,μ,kT,pair.n,dense)
+        LT._thermal_occupations!(X,p,μ,kT)
+        LT._thermal_scatter!(ref,X,v)
+        @views for c in 1:5,e in 1:ne,part in 1:2
+            @test fresh[:,part,e,:,c] ≈ ref[:,part,e,:,c] rtol=3e-14
+            @test fresh[:,part,e,:,c] ≈ prior[:,part,e,:,c] rtol=3e-14
+        end
+        v.coordinate_frame[1,1] += 1e-30im
+        @test !(LT._packed_spatial_kernels(v) isa LT._SplitVertices)
+        v.coordinate_frame[1,1] -= 1e-30im
+        v.lo_covariance[1,2,1,1] += 1e-30im
+        v.lo_covariance[2,1,1,1] -= 1e-30im
+        @test !(LT._packed_spatial_kernels(v) isa LT._SplitVertices)
+    end
+end
+
 @testset "A small Poisson increment cannot certify an unfinished spectrum" begin
     # Uniform orbital on each three-site period. The induced profile is
     # uniform even with an unconverged source. A nonuniform donor creates a
