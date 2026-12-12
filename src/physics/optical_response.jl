@@ -361,7 +361,8 @@ function bare_bubble_optical_response(
     Nω = length(energies)
     χ = zeros(ComplexF64, Nω)
     edge_loss = zeros(Float64, Nω)
-    trusted = falses(Nω)
+    # A packed BitVector would race on adjacent frequencies in the same word.
+    trusted = fill(false, Nω)
     spectral_by_energy = _spectral_weight_by_energy(problem, green)
     spectral_total = dot(problem.grids.wᴱ, spectral_by_energy)
     spectral_total > 0 ||
@@ -456,7 +457,7 @@ function bare_bubble_optical_response(
         χ,
         ntilde,
         gain,
-        trusted,
+        BitVector(trusted),
         edge_loss,
         Float64(background_permittivity),
         :bare_bubble,

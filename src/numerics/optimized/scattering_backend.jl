@@ -473,6 +473,27 @@ function assemble_scattering_kernels(
     )
 end
 
+function _problem_energy_shifts(physical, scales, grids, algorithms, solver_backend)
+    sp = _scaled_physics(physical, scales)
+    if algorithms.energy_shift === :conservative_pair
+        field_shift = build_conservative_shift_pair(grids.ε, grids.wᴱ, sp.Eᵖ)
+        phonon_shift = build_conservative_shift_pair(grids.ε, grids.wᴱ, sp.ħωᴸᴼ)
+        W₊ᴱᵖ, W₋ᴱᵖ = field_shift.plus, field_shift.minus
+        W₊ᴸᴼ, W₋ᴸᴼ = phonon_shift.plus, phonon_shift.minus
+    else
+        shift_builder =
+            solver_backend === :production && algorithms.energy_shift === :sparse_plan ?
+            build_shift_plan : build_shift_matrix
+        W₊ᴱᵖ = shift_builder(grids.ε, +sp.Eᵖ)
+        W₋ᴱᵖ = shift_builder(grids.ε, -sp.Eᵖ)
+        W₊ᴸᴼ = shift_builder(grids.ε, +sp.ħωᴸᴼ)
+        W₋ᴸᴼ = shift_builder(grids.ε, -sp.ħωᴸᴼ)
+    end
+    rule = algorithms.energy_shift === :conservative_pair ?
+        :finite_volume_piecewise_constant : :nodal_linear
+    return W₊ᴱᵖ, W₋ᴱᵖ, W₊ᴸᴼ, W₋ᴸᴼ, rule
+end
+
 """
     build_configured_scattering_problem(; ...)
 
@@ -509,21 +530,8 @@ function build_configured_scattering_problem(;
     plan = scattering_numerical_plan(algorithms, kernel_options; solver_backend)
     context = ScatteringAssemblyContext(physical, numerical, scales, grids, profiles, basis)
     assembled = assemble_scattering_kernels(context, models, plan)
-    sp = _scaled_physics(physical, scales)
-    if algorithms.energy_shift === :conservative_pair
-        field_shift = build_conservative_shift_pair(grids.ε, grids.wᴱ, sp.Eᵖ)
-        phonon_shift = build_conservative_shift_pair(grids.ε, grids.wᴱ, sp.ħωᴸᴼ)
-        W₊ᴱᵖ, W₋ᴱᵖ = field_shift.plus, field_shift.minus
-        W₊ᴸᴼ, W₋ᴸᴼ = phonon_shift.plus, phonon_shift.minus
-    else
-        shift_builder =
-            solver_backend === :production && algorithms.energy_shift === :sparse_plan ?
-            build_shift_plan : build_shift_matrix
-        W₊ᴱᵖ = shift_builder(grids.ε, +sp.Eᵖ)
-        W₋ᴱᵖ = shift_builder(grids.ε, -sp.Eᵖ)
-        W₊ᴸᴼ = shift_builder(grids.ε, +sp.ħωᴸᴼ)
-        W₋ᴸᴼ = shift_builder(grids.ε, -sp.ħωᴸᴼ)
-    end
+    W₊ᴱᵖ, W₋ᴱᵖ, W₊ᴸᴼ, W₋ᴸᴼ, shift_rule =
+        _problem_energy_shifts(physical, scales, grids, algorithms, solver_backend)
     augmented_kernels = add_sppa_kernel(
         physical,
         scales,
@@ -545,8 +553,7 @@ function build_configured_scattering_problem(;
         W₋ᴱᵖ,
         W₊ᴸᴼ,
         W₋ᴸᴼ,
-        algorithms.energy_shift === :conservative_pair ?
-        :finite_volume_piecewise_constant : :nodal_linear,
+        shift_rule,
         physical_models,
     )
 

@@ -828,14 +828,8 @@ function build_problem_production(;
         basis;
         options = kernel_options,
     )
-    sp = _scaled_physics(physical, scales)
-    shift_builder =
-        production_options.algorithms.energy_shift === :sparse_plan ? build_shift_plan :
-        build_shift_matrix
-    W₊ᴱᵖ = shift_builder(grids.ε, +sp.Eᵖ)
-    W₋ᴱᵖ = shift_builder(grids.ε, -sp.Eᵖ)
-    W₊ᴸᴼ = shift_builder(grids.ε, +sp.ħωᴸᴼ)
-    W₋ᴸᴼ = shift_builder(grids.ε, -sp.ħωᴸᴼ)
+    W₊ᴱᵖ, W₋ᴱᵖ, W₊ᴸᴼ, W₋ᴸᴼ, shift_rule =
+        _problem_energy_shifts(physical, scales, grids, production_options.algorithms, :production)
     augmented_kernels = add_sppa_kernel(
         physical,
         scales,
@@ -857,7 +851,7 @@ function build_problem_production(;
         W₋ᴱᵖ,
         W₊ᴸᴼ,
         W₋ᴸᴼ,
-        :nodal_linear,
+        shift_rule,
         physical_models,
     )
 
