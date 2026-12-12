@@ -48,13 +48,47 @@ peak_gain
 current_density_A_per_cm2
 ```
 
-## Связанные периоды
+## [Связанные периоды](@id linked-api)
+
+Для конечной цепочки периодов обращайтесь к функциям через
+`QCLNEGF.LinkedTransport`. Здесь перечислены операции построения,
+одного отображения и изменения представления. При переносе состояния
+между сетками проверяйте погрешность проекции отдельно от невязки итерации.
+
+### Геометрия и построение задачи
 
 ```@docs
 LinkedTransport
 LinkedTransport.LinkedProblem
 LinkedTransport.LocalCollisionKernels
+LinkedTransport.linked_reference_geometry
+LinkedTransport.linked_reference_kernels
+LinkedTransport.linked_reference_problem
+LinkedTransport.linked_fermi_seed
+```
+
+### Отображение и проекция
+
+```@docs
+LinkedTransport.LinkedDysonCounter
 LinkedTransport.linked_fresh_map
 LinkedTransport.project_linked
+LinkedTransport.project_linked_uniform
 LinkedTransport.project_linked_economical
+```
+
+### Уточнение по энергии, импульсу и координате
+
+```@docs
+LinkedTransport.LinkedEnergyQuadrature
+LinkedTransport.LinkedEnergyRefinement
+LinkedTransport.linked_energy_transfers
+LinkedTransport.advance_linked
+LinkedTransport.LinkedRadialRefinement
+LinkedTransport.select_linked_radial
+LinkedTransport.transfer_linked_radial_source
+LinkedTransport.restrict_linked_radial
+LinkedTransport.linked_spatial_probe
+LinkedTransport.select_linked_spatial_target
+LinkedTransport.transfer_linked_spatial_source
 ```

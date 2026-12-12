@@ -50,12 +50,23 @@ P_{ab}=-ig_s\sum_{em}w_m^{(k)}\frac{w_e^{(E)}}{2\pi}G^<_{emab},
 ## [EQ-CURRENT-002 — энергетически разрешённый ток и ток через связь](@id eq-resolved-current)
 
 ```math
-j_+(E_e)=\frac{eg_s}{\hbar}\sum_mw_m^{(k)}
+j_+(E_e)=\frac{eg_s}{2\pi\hbar}\sum_mw_m^{(k)}
 \operatorname{Re}\operatorname{Tr}
-[\Sigma^>_{emb,+}G^<-\Sigma^<_{emb,+}G^>],
+[\Sigma^>_{emb,+}G^<-\Sigma^<_{emb,+}G^>].
 ```
 
-а `bond_current` реконструирует выбранный ``G^<_{g+1,g}`` во всём локальном
+`energy_resolved_current` возвращает ``j_+(E_e)`` в А·м⁻²·эВ⁻¹.
+Множитель ``1/(2\pi)`` уже включён в эту величину. Для интегрирования по
+энергии используйте физические веса ``w_e^{(E)}`` в эВ, равные произведению
+`problem.scales.E₀_eV` на `problem.grids.wᴱ[e]`. При ``\hbar`` в эВ·с получаем
+
+```math
+J_{ef,+}=\sum_e w_e^{(E)}j_+(E_e)=e\Phi_{out,+}.
+```
+
+Знак соответствует [исходящему потоку](@ref eq-boundary-flux).
+
+`bond_current` реконструирует выбранный ``G^<_{g+1,g}`` во всём локальном
 базисе ячейки и вычисляет ``2\operatorname{Re}[H_{g,g+1}G^<_{g+1,g}]``.
 
 ## [EQ-COLLISION-001 — баланс частиц](@id eq-collision-balance)

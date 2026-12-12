@@ -37,6 +37,7 @@ ConvergenceReport
 EnergyShiftPlan
 ProductionOptions
 ProductionMemoryEstimate
+SolverHistoryGrid
 SolverMetric
 SolverEvent
 ProductionKernelOptions
@@ -45,6 +46,7 @@ ProductionKernelDiagnostics
 ProductionCache
 ProductionFFTHilbertPlan
 ProductionResidualWorkspace
+ProductionObservation
 ProductionSweepRecord
 ProductionSweepResult
 OpticalResponse

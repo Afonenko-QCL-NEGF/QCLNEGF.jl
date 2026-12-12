@@ -89,5 +89,4 @@ A, −iG< и iG> проверяют по собственным значения
 и сроки задания обслуживает
 [QCLNEGFRunner.jl](https://github.com/Afonenko-QCL-NEGF/qcl-negf/blob/main/runner/docs/src/user/results.md).
 
-См. [физические модели](models.md) и определения исследований в
-[qcl-negf-research](https://github.com/Afonenko-QCL-NEGF/qcl-negf-research).
+См. [физические модели](models.md) и [критерии сходимости](../user/convergence.md).
