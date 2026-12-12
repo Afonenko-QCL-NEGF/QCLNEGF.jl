@@ -30,6 +30,33 @@ import QCLNEGF.LinkedTransport as LT
     @test all == repeat(compact,1,1,1,1,7)
 end
 
+@testset "Finite Toeplitz corners and shared FFT plans" begin
+    rng = MersenneTwister(713)
+    for n in (2,3,7,17,33,66,67,129)
+        energy = collect(range(-2.,10.;length=n))
+        dense = LT.packed_pv(energy)
+        width = randn(rng,17,n)
+        width[1:2,:] .= 0
+        width[1,end] = width[2,1] = 1.
+        reference = width*dense'
+        for batch in (1,8,11)
+            plan = LT.packed_pv(energy;fft=true,batch)
+            @test 2n-2 ≤ length(plan.kernel) ≤ nextpow(2,2n-1)
+            @test (length(plan.kernel)==2n-2) == !iszero(plan.corner)
+            # Impulses isolate the only two lags sharing one circulant bin.
+            got = LT.mul_packed_pv!(similar(width),width,plan)
+            @test got ≈ reference rtol=64n*eps()
+            @test got[1:2,:] ≈ reference[1:2,:] rtol=64n*eps()
+            @test got[1,1] < 0 < got[2,end]
+            copies = [copy(width) for _ in 1:4]
+            Threads.@threads for j in eachindex(copies)
+                LT.mul_packed_pv!(copies[j],copies[j],plan)
+            end
+            @test all(==(got),copies)
+        end
+    end
+end
+
 function fixture()
     rng = MersenneTwister(197)
     en = [-2.,-.8,0.,.5,1.8,3.]

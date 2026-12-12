@@ -28,9 +28,17 @@ struct _UniformHatPV{F,B}
     forward::F
     backward::B
     batch::Int
+    corner::Float64
 end
 
-function packed_pv(energy,support=tapered_support(energy); fft=false, batch=16)
+# FFTW plans and per-worker scratch must use the same SIMD alignment.
+function _pv_workspace(n,batch)
+    storage = Vector{ComplexF64}(undef,n*batch+3)
+    skip = Int(mod(-UInt(pointer(storage)),UInt(64)) ÷ sizeof(ComplexF64))
+    return reshape(view(storage,skip+1:skip+n*batch),n,batch)
+end
+
+function packed_pv(energy,support=tapered_support(energy); fft=false, batch=8)
     n = length(energy)
     length(support)==n+2 && view(support,2:n+1)==energy &&
         n>=2 && all(isfinite,support) && all(>(0),diff(support)) ||
@@ -42,21 +50,24 @@ function packed_pv(energy,support=tapered_support(energy); fft=false, batch=16)
     step > 2tol && all(dx->abs(dx-step)<=tol,diff(support)) ||
         throw(ArgumentError("FFT of linear hats requires one uniform spacing including both tapers"))
     batch>0 || throw(ArgumentError("positive FFT batch required"))
-    # Zero padding of the finite convolution prevents either edge from wrapping.
-    len = nextpow(2,2n-1)
+    # Embed the finite Toeplitz operator in a smooth-length circulant.
+    # At length 2n−2 the extreme opposite lags share one bin. Its coefficient
+    # stays zero. Apply just these two corner entries outside the convolution.
+    len = nextprod((2,3,5),2n-2)
+    corner = len==2n-2 ? nodal_hat_pv(Float64(n-1),-1.,0.,1.) : 0.
     kernel = zeros(ComplexF64,len)
-    for lag in 1:n-1
+    for lag in 1:(len==2n-2 ? n-2 : n-1)
         kernel[lag+1] = nodal_hat_pv(Float64(lag),-1.,0.,1.)
         kernel[len-lag+1] = -kernel[lag+1]
     end
     transform = N.FFTW.plan_fft!(kernel;flags=N.FFTW.ESTIMATE,num_threads=1)
     transform*kernel
     kernel ./= len
-    prototype = zeros(ComplexF64,len,batch)
-    opts = (;flags=N.FFTW.ESTIMATE|N.FFTW.UNALIGNED,num_threads=1)
+    prototype = _pv_workspace(len,batch)
+    opts = (;flags=N.FFTW.ESTIMATE,num_threads=1)
     forward = N.FFTW.plan_fft!(prototype,1;opts...)
     backward = N.FFTW.plan_bfft!(prototype,1;opts...)
-    return _UniformHatPV(n,kernel,forward,backward,batch)
+    return _UniformHatPV(n,kernel,forward,backward,batch,corner)
 end
 
 mul_packed_pv!(out,gamma,pv::AbstractMatrix) = mul!(out,gamma,transpose(pv))
@@ -66,7 +77,7 @@ function mul_packed_pv!(out,gamma,pv::_UniformHatPV)
         throw(DimensionMismatch("packed causal product must span the energy axis"))
     # Independent workspaces let distinct rings share read-only FFT plans.
     rows = size(gamma,1)
-    buffer = Matrix{ComplexF64}(undef,length(pv.kernel),pv.batch)
+    buffer = _pv_workspace(length(pv.kernel),pv.batch)
     for start in 1:2pv.batch:rows
         fill!(buffer,0)
         pairs = min(pv.batch,cld(rows-start+1,2))
@@ -79,6 +90,15 @@ function mul_packed_pv!(out,gamma,pv::_UniformHatPV)
         pv.forward*buffer
         buffer .*= pv.kernel
         pv.backward*buffer
+        if !iszero(pv.corner)
+            @inbounds for j in 1:pairs
+                i = start+2(j-1)
+                first = complex(gamma[i,1],i<rows ? gamma[i+1,1] : 0.)
+                last = complex(gamma[i,end],i<rows ? gamma[i+1,end] : 0.)
+                buffer[1,j] -= pv.corner*last
+                buffer[pv.nodes,j] += pv.corner*first
+            end
+        end
         @inbounds for j in 1:pairs
             i = start+2(j-1)
             for e in 1:pv.nodes
