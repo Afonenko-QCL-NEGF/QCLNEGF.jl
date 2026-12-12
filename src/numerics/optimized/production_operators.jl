@@ -949,16 +949,17 @@ function _embedding_self_energy_selected(
     h = nothing,
     cavity_plan = nothing,
 )
-    if options.algorithms.embedding === :finite_chain
+    method = options.algorithms.embedding
+    if method in (:finite_chain, :periodic_surface)
         scattering === nothing && throw(
-            ArgumentError("finite_chain embedding requires irreducible local scattering"),
+            ArgumentError("$method embedding requires irreducible local scattering"),
         )
         h === nothing && throw(
-            ArgumentError(
-                "finite_chain embedding requires the current Hartree Hamiltonian",
-            ),
+            ArgumentError("$method embedding requires the current Hartree Hamiltonian"),
         )
         local_scattering = _sum_selfenergies(scattering, size(green.Gᴿ))
+        method === :periodic_surface &&
+            return _periodic_surface_production(problem, local_scattering, h, options)
         return _cavity_embedding_production(
             problem,
             local_scattering,

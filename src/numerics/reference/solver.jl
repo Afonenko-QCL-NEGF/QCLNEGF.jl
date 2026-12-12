@@ -63,10 +63,10 @@ function build_problem(;
     return problem
 end
 
-function _outer_current_residual(problem, scba)
+function _outer_current_residual(problem, scba, t)
     plus = _boundary_flux_bar(problem, scba.embedding_plus, scba.green)
     minus = _boundary_flux_bar(problem, scba.embedding_minus, scba.green)
-    residual = abs(plus + minus) / max(abs(plus), abs(minus), 1e-12)
+    residual = _current_continuity(problem, plus, minus, t)
     J = plus * Float64(ustrip(u"A/m^2", problem.scales.J₀))
     return residual, J
 end
@@ -163,13 +163,11 @@ function solve(
                 _scaled_physics(problem.physical, problem.scales).Nᴰ²ᴰ /
                 sqrt(_scaled_physics(problem.physical, problem.scales).Lp)
             )
-        rJ, J = _outer_current_residual(problem, scba)
+        rJ, J = _outer_current_residual(problem, scba, options.tolerances)
         populations =
             real.(diag(_sheet_density_matrix_bar(problem, scba.green.Gˡ))) ./
             _scaled_physics(problem.physical, problem.scales).Nᴰ²ᴰ
-        rJchange =
-            Jprevious === nothing ? Inf :
-            abs(J - Jprevious) / max(abs(J), abs(Jprevious), 1e-12)
+        rJchange = _current_change(problem, J, Jprevious, options.tolerances)
         rpopulation =
             populations_previous === nothing ? Inf :
             norm(populations - populations_previous) / (norm(populations) + 1e-14)

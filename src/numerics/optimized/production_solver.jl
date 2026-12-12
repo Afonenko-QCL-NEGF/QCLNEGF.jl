@@ -585,6 +585,7 @@ function solve_scba_production(
                 plus,
                 Jprevious,
                 populations_previous,
+                options.tolerances,
             )
         _production_phase_end(production_options, phase)
         observables_seconds = (time_ns() - observables_started) * 1e-9
@@ -981,10 +982,13 @@ function _solve_production(
                 last(scba_state.history).ν;
                 stage = :checkpoint,
             )
+            published = false
             try
                 checkpoint_sink(running, false)
+                published = true
             finally
-                _production_phase_end(production_options, publish_phase)
+                _production_phase_end(production_options, publish_phase;
+                    status = published ? :completed : :failed)
             end
             return nothing
         end
@@ -1051,13 +1055,11 @@ function _solve_production(
                 _scaled_physics(problem.physical, problem.scales).Nᴰ²ᴰ /
                 sqrt(_scaled_physics(problem.physical, problem.scales).Lp)
             )
-        rJ, J = _outer_current_residual(problem, scba)
+        rJ, J = _outer_current_residual(problem, scba, options.tolerances)
         populations =
             real.(diag(_sheet_density_matrix_bar(problem, scba.green.Gˡ))) ./
             _scaled_physics(problem.physical, problem.scales).Nᴰ²ᴰ
-        rJchange =
-            Jprevious === nothing ? Inf :
-            abs(J - Jprevious) / max(abs(J), abs(Jprevious), 1e-12)
+        rJchange = _current_change(problem, J, Jprevious, options.tolerances)
         rpopulation =
             populations_previous === nothing ? Inf :
             norm(populations - populations_previous) / (norm(populations) + 1e-14)

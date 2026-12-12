@@ -211,6 +211,18 @@ function _acceptance_metric_description(name::Symbol)
             tolerance = "r_sum",
             applicability = "all_states",
         )
+    elseif name === :equilibrium_max_current_A_m2
+        return (;
+            formula = "max(abs(Jplus), abs(Jminus), max_i abs(Jbond[i]))",
+            normalization = "Absolute current density on both boundaries and all internal faces.",
+            floor = (kind = "none", value = nothing, units = "A/m^2"),
+            weights = phase*" Includes gs/(2*pi) and J0.",
+            source = validation*"::_equilibrium_max_current; "*observable*"::bond_current",
+            error_class = "conservation",
+            context = "Zero voltage and thermal baths at a common temperature, with explicit current resolution.",
+            tolerance = "equilibrium_current_A_m2",
+            applicability = "thermal_equilibrium",
+        )
     elseif name===:r_J
         return (;
             formula = "abs(real(PhiPlus+PhiMinus))/max(abs(real(PhiPlus)),abs(real(PhiMinus)),1e-12)",
@@ -442,7 +454,11 @@ function _acceptance_metric_metadata(name::Symbol, solution::NEGFSolution)
     active=problem.kernels.enabled
     scope=description.applicability
     applicable, reason=true, nothing
-    if scope=="named_scattering"
+    if scope == "thermal_equilibrium"
+        applicable = _equilibrium_current_limit(problem, solution.options.tolerances) > 0
+        reason = applicable ? "Zero bias with a declared absolute current resolution." :
+            "Absolute resolution disabled or the baths and field do not admit equilibrium."
+    elseif scope=="named_scattering"
         label=String(name)
         prefix=startswith(label, "r_roundC_") ? "r_roundC_" :
                startswith(label, "r_ImC_") ? "r_ImC_" : "r_C_"
@@ -498,7 +514,7 @@ function _acceptance_metric_metadata(name::Symbol, solution::NEGFSolution)
         "formula"=>description.formula,
         "formula_source"=>description.source,
         "formula_context"=>description.context,
-        "units"=>"dimensionless",
+        "units"=>(name === :equilibrium_max_current_A_m2 ? "A/m^2" : "dimensionless"),
         "normalization"=>description.normalization,
         "denominator_floor"=>Dict(String(k)=>v for (k, v) in pairs(description.floor)),
         "weights"=>description.weights,
@@ -531,6 +547,28 @@ function _acceptance_metric_metadata(name::Symbol, solution::NEGFSolution)
         "algorithms",
         Dict(),
     )
+    if name in (:r_J, :r_Jchange_scba, :r_Jchange)
+        t = solution.options.tolerances
+        limit = _equilibrium_current_limit(problem, t)
+        tolerance = name === :r_J ? t.r_J : t.r_obs
+        if limit > 0 && tolerance > 0
+            boundary = name === :r_J
+            if boundary
+                limit /= Float64(ustrip(u"A/m^2", problem.scales.J₀))
+            end
+            metadata["denominator_floor"]["value"] = limit/tolerance
+            metadata["formula"] =
+                "pair(x,y)=max(abs(x-y)/max(M,A/r),r*M/A), M=max(abs(x),abs(y)); " *
+                (boundary ? "pair(real(PhiPlus),-real(PhiMinus))" :
+                 name === :r_Jchange ? "max(last_outer.r_Jchange,pair(Jfinal,Jlast_outer))" :
+                 "pair(Jnu,Jprev)")
+            metadata["normalization"] =
+                "r is the declared relative threshold. A is equilibrium_current_A_m2" *
+                (boundary ? " divided by J0." : ".")
+            metadata["formula_source"] *= "; src/numerics/reference/validation.jl::_current_pair_residual"
+            metadata["equilibrium_current_A_m2"] = t.equilibrium_current_A_m2
+        end
+    end
     if name===:r_roundoff && get(algorithms, "hilbert", nothing)=="product_integration"
         metadata["formula"]="max_enabled_channel ||Lambda1-Lambda2||F/max(||Lambda1||F,eps(Float64))"
         metadata["denominator_floor"]=Dict(

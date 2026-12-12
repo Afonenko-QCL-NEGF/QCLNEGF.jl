@@ -51,7 +51,12 @@ function _current_green_production(
         _number_functional_production(Gˡraw, problem.grids, problem.physical.g_s, options)
     λ = number / target
     isfinite(λ) && λ > 0 || throw(DomainError(λ, "kinetic eigenvalue λ must be positive"))
-    if options.algorithms.occupation_normalization === :scalar_lesser
+    if options.algorithms.occupation_normalization === :unconstrained
+        # Diagnostic map: retain independent lesser and greater injections.
+        # The measured ratio λ still enters the fixed-point and charge gates.
+        state = _green_state_production(Gᴿ, Gˡraw, κD, scaleD, options; greater = Gᵍraw)
+        return state, λ, total
+    elseif options.algorithms.occupation_normalization === :scalar_lesser
         # Explicit legacy comparator. Its reconstructed G> can violate Pauli
         # positivity and is subject to the unchanged physical acceptance gates.
         _production_parallel_linear!(length(Gˡraw), options) do index

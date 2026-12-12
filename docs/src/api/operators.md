@@ -48,6 +48,7 @@ apply_energy_shift
 build_shift_plan
 apply_energy_shift!
 embedding_self_energy
+periodic_surface_embedding
 retarded_green
 keldysh_green
 greater_green

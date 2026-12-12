@@ -649,6 +649,7 @@ include("numerics/reference/acceptance_metadata.jl")
 include("numerics/reference/final_audit.jl")
 include("numerics/optimized/production_contracts.jl")
 include("numerics/optimized/production_cache.jl")
+include("numerics/optimized/periodic_surface.jl")
 include("numerics/optimized/production_operators.jl")
 include("numerics/optimized/production_mixing.jl")
 include("application/production_telemetry.jl")
@@ -718,6 +719,7 @@ export AbstractProductionKernel,
     production_fft_workspace_bytes,
     production_residual_suite,
     production_selfenergy_residual,
+    periodic_surface_embedding,
     production_static_contraction,
     psd_error_budget,
     representation_coverage,
@@ -950,6 +952,7 @@ import .QCLNumerics:
     production_fft_workspace_bytes,
     production_residual_suite,
     production_selfenergy_residual,
+    periodic_surface_embedding,
     production_static_contraction,
     psd_error_budget,
     representation_coverage,
@@ -1132,6 +1135,7 @@ export AbstractProductionKernel,
     production_fft_workspace_bytes,
     production_residual_suite,
     production_selfenergy_residual,
+    periodic_surface_embedding,
     production_static_contraction,
     project_hamiltonians,
     projected_spectrum,

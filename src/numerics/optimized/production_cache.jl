@@ -562,6 +562,9 @@ function _estimate_production_memory(
         :product_hilbert_verification_temporary =>
             options.algorithms.hilbert === :product_integration && !pi_fft ? big(NE)^2 * R : big(0),
         :cavity_workspace =>
+            options.algorithms.embedding === :periodic_surface ?
+            3big(n4)*C + big(estimate_workers(options.parallel_backend, NE*Nk)) *
+            _surface_workspace_bytes(big(Nb)) :
             options.algorithms.embedding === :finite_chain ?
             3big(n4)*C +
             big(estimate_workers(options.parallel_backend, NE*Nk)) *
@@ -766,6 +769,7 @@ function build_production_cache(
     options::ProductionOptions = ProductionOptions(),
 )
     _check_production_options(options)
+    _check_surface_field(problem, options.algorithms)
     estimate = estimate_production_memory(problem; options)
     estimate.peak_bytes <= options.memory_budget_bytes || throw(
         ArgumentError(
@@ -879,6 +883,7 @@ function _validated_production_cache(
     problem::NEGFProblem,
     options::ProductionOptions,
 )
+    _check_surface_field(problem, options.algorithms)
     selected_discretization =
         options.algorithms.energy_shift === :conservative_pair ?
         :finite_volume_piecewise_constant : :nodal_linear

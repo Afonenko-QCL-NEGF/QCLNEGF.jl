@@ -46,7 +46,7 @@ CurrentModule = QCLNEGF
 | `algorithms.kernel_build` | `direct`, `tabulated`, `adaptive_direct` | угловая квадратура, таблица или адаптивная примесная квадратура |
 | `algorithms.mixing` | `linear`, `anderson` | процедура поиска неподвижной точки |
 | `algorithms.localization` | `pzp`, `none`, `real_space` | представление базиса ячейки |
-| `algorithms.embedding` | `full_cell_resolvent`, `finite_chain` | замыкание соседних периодов |
+| `algorithms.embedding` | `full_cell_resolvent`, `finite_chain`, `periodic_surface` | замыкание соседних периодов |
 | `algorithms.retarded_real_part` | `kramers_kronig`, `drop` | сохранение либо удаление дисперсионного сдвига |
 | `algorithms.self_energy_structure` | `full`, `diagonal` | полные корреляции либо диагональное приближение |
 | `algorithms.transverse_momentum` | `resolved`, `averaged` | разрешённая либо усреднённая зависимость от ``k`` |
@@ -126,7 +126,7 @@ CurrentModule = QCLNEGF
 не является точной оптимизацией полных уравнений.
 
 Переход от обратной связи `full_cell_resolvent` к исключению конечной цепочки
-меняет замыкание. Дополнение Шура точно решает выбранную конечную задачу,
+или к `periodic_surface` при нулевом поле меняет замыкание. Дополнение Шура точно решает выбранную конечную задачу,
 но сравнение разных `embedding_periods` исследует физико-численную
 аппроксимацию бесконечной структуры. Число соседей не превращает локальные
 вершины рассеяния в полнооконные. См. [главу 6](@ref theory-periodicity).

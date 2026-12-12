@@ -262,9 +262,7 @@ function solve_scba(
         J = Jbar * Float64(ustrip(u"A/m^2", problem.scales.J₀))
         target = _scaled_physics(problem.physical, problem.scales).Nᴰ²ᴰ
         populations = real.(diag(_sheet_density_matrix_bar(problem, green.Gˡ))) ./ target
-        rJchange =
-            Jprevious === nothing ? Inf :
-            abs(J - Jprevious) / max(abs(J), abs(Jprevious), 1e-12)
+        rJchange = _current_change(problem, J, Jprevious, options.tolerances)
         rpopulation =
             populations_previous === nothing ? Inf :
             norm(populations - populations_previous) / (norm(populations) + 1e-14)

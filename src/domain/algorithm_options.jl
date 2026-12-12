@@ -56,13 +56,16 @@ function _check_algorithm_options(options::AlgorithmOptions)
         throw(ArgumentError("mixing must be :linear or :anderson"))
     options.localization in (:pzp, :none, :real_space) ||
         throw(ArgumentError("localization must be :pzp, :none, or :real_space"))
-    options.embedding in (:full_cell_resolvent, :finite_chain) ||
-        throw(ArgumentError("embedding must be :full_cell_resolvent or :finite_chain"))
+    options.embedding in (:full_cell_resolvent, :finite_chain, :periodic_surface) ||
+        throw(ArgumentError("unknown embedding method: $(options.embedding)"))
+    options.embedding === :periodic_surface && options.solver_backend !== :production &&
+        throw(ArgumentError("periodic_surface requires the production solver"))
     options.embedding_periods >= 1 ||
         throw(ArgumentError("embedding_periods must be positive"))
-    options.occupation_normalization in (:paired_convex, :scalar_lesser) || throw(
-        ArgumentError("occupation_normalization must be :paired_convex or :scalar_lesser"),
-    )
+    options.occupation_normalization in (:paired_convex, :scalar_lesser, :unconstrained) ||
+        throw(ArgumentError("unknown occupation normalization: $(options.occupation_normalization)"))
+    options.occupation_normalization === :unconstrained && options.solver_backend !== :production &&
+        throw(ArgumentError("unconstrained occupation requires the production solver"))
     options.retarded_real_part in (:kramers_kronig, :drop) ||
         throw(ArgumentError("retarded_real_part must be :kramers_kronig or :drop"))
     options.elastic_retarded in (:hilbert, :direct_green) ||

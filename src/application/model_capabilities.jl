@@ -30,6 +30,11 @@ function model_capabilities(problem::NEGFProblem, algorithms::AlgorithmOptions)
             "BULK_GREEN_FEEDBACK",
             "The legacy neighbouring bulk Green feedback is not an exact surface or cavity self-energy.",
         )
+    elseif algorithms.embedding === :periodic_surface
+        note(
+            "PERIODIC_SURFACE",
+            "Infinite periodic chain at zero field with local sources and resolved decaying modes. No implicit damping or filling.",
+        )
     else
         note(
             "FINITE_OPEN_CHAIN",
@@ -70,7 +75,12 @@ function model_capabilities(problem::NEGFProblem, algorithms::AlgorithmOptions)
             "Single-q SPPA exchanges energy with a prescribed plasmon bath; it is not a self-consistent conserving GW electron interaction.",
         )
     end
-    if algorithms.occupation_normalization === :scalar_lesser
+    if algorithms.occupation_normalization === :unconstrained
+        note(
+            "UNCONSTRAINED_OCCUPATION",
+            "Diagnostic raw Keldysh step. Charge can drift, and the uncorrected number ratio must still pass the original tolerance.",
+        )
+    elseif algorithms.occupation_normalization === :scalar_lesser
         note(
             "LEGACY_LESSER_NORMALIZATION",
             "Unilateral lesser normalization is retained only as a controlled legacy comparison; it can violate empty-state positivity before convergence.",
@@ -84,7 +94,8 @@ function model_capabilities(problem::NEGFProblem, algorithms::AlgorithmOptions)
         "schema"=>"qcl-negf-model-capabilities-v1",
         "localization"=>String(localization),
         "embedding"=>String(algorithms.embedding),
-        "embedding_neighbours_per_side"=>algorithms.embedding_periods,
+        "embedding_neighbours_per_side"=>algorithms.embedding === :finite_chain ?
+            algorithms.embedding_periods : nothing,
         "energy_shift"=>String(algorithms.energy_shift),
         "hilbert"=>String(algorithms.hilbert),
         "kernel_build"=>String(algorithms.kernel_build),

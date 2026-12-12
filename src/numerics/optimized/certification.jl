@@ -74,7 +74,8 @@ function certify_solution(
     previous = solution.options.tolerances
     tolerances = SolverTolerances(;
         (
-            name=>min(getfield(base, name), getfield(previous, name)) for
+            name=>(name === :equilibrium_current_A_m2 ? previous.equilibrium_current_A_m2 :
+                   min(getfield(base, name), getfield(previous, name))) for
             name in fieldnames(SolverTolerances)
         )...,
     )

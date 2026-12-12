@@ -40,6 +40,14 @@ const _OPTIMIZATION_CATALOG = OptimizationDescriptor[
         "QCLNEGF detailed-balance operator tests",
     ),
     OptimizationDescriptor(
+        :periodic_surface_embedding,
+        "Infinite zero-field periodic chain",
+        :physical_model,
+        :implemented,
+        "Decaying modes and independent lesser/greater injections in both half chains.",
+        "QCLNEGF analytic chain and Bloch tests",
+    ),
+    OptimizationDescriptor(
         :finite_chain_embedding,
         "Finite chain cavity embedding",
         :physical_model,
@@ -275,7 +283,8 @@ function algorithm_impact(options::AlgorithmOptions)
        options.transverse_momentum != :resolved ||
        options.embedding !== :full_cell_resolvent
         return :physical_model
-    elseif options.elastic_retarded === :direct_green ||
+    elseif options.occupation_normalization === :unconstrained ||
+           options.elastic_retarded === :direct_green ||
            options.localization in (:none, :real_space) ||
            options.hilbert === :product_integration ||
            options.energy_shift === :conservative_pair ||

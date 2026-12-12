@@ -344,6 +344,8 @@ function _scba_physical_markers(
        target <= raw_number+holes
         coefficients = _paired_number_coefficients(raw_number, holes, target)
         a, c = coefficients.occupied_fraction, coefficients.empty_fraction
+    elseif normalization === :unconstrained
+        a, c = 1.0, 0.0
     elseif normalization === :scalar_lesser
         a, c = target/raw_number, 0.0
     end

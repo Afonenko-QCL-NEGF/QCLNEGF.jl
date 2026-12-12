@@ -508,6 +508,43 @@ end
 """
 validate(problem::NEGFProblem) = validate_problem(problem)
 
+# A declared absolute resolution is meaningful only for a zero-bias thermal
+# problem. The same predicate is used for the occupation diagnostics.
+function _equilibrium_current_limit(problem, t)
+    t.equilibrium_current_A_m2 > 0 && _marker_equilibrium_status(problem) === :available ?
+        t.equilibrium_current_A_m2 : 0.0
+end
+
+# Keep the original dimensionless gate. At equilibrium its absolute branch
+# must also reject a stable but spurious finite current. x and y have the
+# same units as limit: A/m² for ΔJ, scaled boundary flux for continuity.
+function _current_pair_residual(x, y, limit, tolerance)
+    magnitude = max(abs(x), abs(y))
+    if limit > 0 && tolerance > 0
+        change = abs(x - y) / max(magnitude, limit/tolerance)
+        return max(change, tolerance*(magnitude/limit))
+    end
+    return abs(x - y) / max(magnitude, 1e-12)
+end
+
+function _current_change(problem, current, previous, t)
+    previous === nothing && return Inf
+    return _current_pair_residual(current, previous, _equilibrium_current_limit(problem, t), t.r_obs)
+end
+
+function _current_continuity(problem, plus, minus, t)
+    scale = Float64(ustrip(u"A/m^2", problem.scales.J₀))
+    limit = _equilibrium_current_limit(problem, t) / scale
+    return _current_pair_residual(plus, -minus, limit, t.r_J)
+end
+
+function _equilibrium_max_current(problem, green, plus, minus)
+    scale = Float64(ustrip(u"A/m^2", problem.scales.J₀))
+    interior = bond_current(problem, green.Gˡ)
+    return max(abs(plus)*scale, abs(minus)*scale,
+               maximum(value -> abs(ustrip(u"A/m^2", value)), interior; init = 0.0))
+end
+
 """
 Выполнить алгебраические, спектральные проверки, проверки законов сохранения,
 тока и мощности.
@@ -616,8 +653,16 @@ function validate_solution(
     end
     Φplus = _boundary_flux_complex(problem, scba.embedding_plus, green)
     Φminus = _boundary_flux_complex(problem, scba.embedding_minus, green)
-    metrics[:r_J] =
-        abs(real(Φplus + Φminus)) / max(abs(real(Φplus)), abs(real(Φminus)), 1e-12)
+    tolerances = solution.options.tolerances
+    metrics[:r_J] = _current_continuity(problem, real(Φplus), real(Φminus), tolerances)
+    if tolerances.equilibrium_current_A_m2 > 0
+        applies = _equilibrium_current_limit(problem, tolerances) > 0
+        metrics[:equilibrium_current_applicable] = Float64(applies)
+        if applies
+            metrics[:equilibrium_max_current_A_m2] =
+                _equilibrium_max_current(problem, green, real(Φplus), real(Φminus))
+        end
+    end
     metrics[:r_ImJ] = max(
         _pointwise_current_imaginary(problem, scba.embedding_plus, green),
         _pointwise_current_imaginary(problem, scba.embedding_minus, green),
@@ -655,8 +700,7 @@ function validate_solution(
         metrics[:r_n] = max(last_outer.r_n, final_density_change)
         J₀ = Float64(ustrip(u"A/m^2", problem.scales.J₀))
         Jfinal = real(Φplus) * J₀
-        final_Jchange =
-            abs(Jfinal - last_outer.J) / max(abs(Jfinal), abs(last_outer.J), 1e-12)
+        final_Jchange = _current_change(problem, Jfinal, last_outer.J, tolerances)
         target = _scaled_physics(problem.physical, problem.scales).Nᴰ²ᴰ
         final_populations =
             real.(diag(_sheet_density_matrix_bar(problem, green.Gˡ))) ./ target
@@ -740,6 +784,9 @@ function _solution_validation_limits(t::SolverTolerances, metrics)
     haskey(metrics, :r_energy_electron_electron) &&
         get(metrics, :ee_energy_conservation_applicable, 1.0) == 1.0 &&
         (limits[:r_energy_electron_electron] = t.r_power)
+    if t.equilibrium_current_A_m2 > 0 && get(metrics, :equilibrium_current_applicable, 1.0) == 1
+        limits[:equilibrium_max_current_A_m2] = t.equilibrium_current_A_m2
+    end
     haskey(metrics, :r_hot_lo_power) && (limits[:r_hot_lo_power] = t.r_power)
     haskey(metrics, :r_lambda_candidate) && (limits[:r_lambda_candidate] = t.r_λ)
     # Candidate equations belong to the nonlinear map, distinct from the

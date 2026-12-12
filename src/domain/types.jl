@@ -304,12 +304,15 @@ end
 """
     SolverTolerances(; ...)
 
-Безразмерные пороги приёмки для внутреннего отображения SCBA, внешнего
+Пороги приёмки для внутреннего отображения SCBA, внешнего
 отображения Пуассона, законов сохранения, хвостов на краях сетки и проверок
 сокращения мнимых частей. Должны выполняться все включённые критерии.
 Неконечная невязка всегда означает отказ. Каждый порог проверяет конструктор
 `SolverOptions` при включении записи в настройки решателя.
 
+Пороги невязок безразмерны. Поле `equilibrium_current_A_m2` задаёт
+абсолютный допуск в А/м² только при нулевом поле и термически совместимых
+активных каналах. Значение 0 сохраняет исходные относительные проверки.
 Критерии определены в разделе [проверки решения](@ref theory-validation)
 и сведены в таблицу [контракта входных данных](@ref full-input-contract).
 """
@@ -335,7 +338,11 @@ Base.@kwdef struct SolverTolerances
     r_tail::Float64 = 1e-6
     r_edge::Float64 = 1e-6
     r_roundoff::Float64 = 1e-10
+    equilibrium_current_A_m2::Float64 = 0.0
 end
+
+# Legacy positional calls omit the optional equilibrium gate.
+SolverTolerances(args::Vararg{Real,21}) = SolverTolerances(args..., 0.0)
 
 """
     DiagnosticQualityPolicy(; enabled=false, ...)

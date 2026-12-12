@@ -34,6 +34,8 @@ function _production_scba_candidate(
         work_units = n.N_E*n.N_k,
         memory_burst_bytes = 12field_bytes,
         workspace_bytes = (
+            production_options.algorithms.embedding === :periodic_surface ?
+            _surface_workspace_bytes(n.N_b) :
             8n.N_b^2*sizeof(ComplexF64)+64n.N_b*sizeof(ComplexF64)+(n.N_b+1)*sizeof(
                 LinearAlgebra.BlasInt,
             )
@@ -221,14 +223,13 @@ function _production_observable_measurement(
     plus,
     Jprevious,
     populations_previous,
+    tolerances = SolverTolerances(),
 )
     Jbar = _production_boundary_flux_bar(problem, plus, green)
     J = Jbar * Float64(ustrip(u"A/m^2", problem.scales.J₀))
     target = _scaled_physics(problem.physical, problem.scales).Nᴰ²ᴰ
     populations = _production_state_populations(problem, green.Gˡ)
-    rJchange =
-        Jprevious === nothing ? Inf :
-        abs(J - Jprevious) / max(abs(J), abs(Jprevious), 1e-12)
+    rJchange = _current_change(problem, J, Jprevious, tolerances)
     rpopulation =
         populations_previous === nothing ? Inf :
         norm(populations - populations_previous) / (norm(populations) + 1e-14)

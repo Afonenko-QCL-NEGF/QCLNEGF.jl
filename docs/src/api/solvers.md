@@ -54,7 +54,37 @@ current_density_A_per_cm2
 LinkedTransport
 LinkedTransport.LinkedProblem
 LinkedTransport.LocalCollisionKernels
+LinkedTransport.linked_reference_geometry
+LinkedTransport.linked_reference_problem
+LinkedTransport.linked_reference_kernels
+LinkedTransport.linked_fermi_seed
 LinkedTransport.linked_fresh_map
+LinkedTransport.advance_linked
+LinkedTransport.LinkedDysonCounter
 LinkedTransport.project_linked
+LinkedTransport.project_linked_uniform
 LinkedTransport.project_linked_economical
+```
+
+### Тепловая постановка и свободный шаг
+
+```@docs
+LinkedTransport.linked_equilibrium_problem
+LinkedTransport.linked_equilibrium
+LinkedTransport.linked_free_step
+```
+
+### Перенос между сетками
+
+```@docs
+LinkedTransport.LinkedEnergyQuadrature
+LinkedTransport.LinkedEnergyRefinement
+LinkedTransport.linked_energy_transfers
+LinkedTransport.LinkedRadialRefinement
+LinkedTransport.select_linked_radial
+LinkedTransport.restrict_linked_radial
+LinkedTransport.transfer_linked_radial_source
+LinkedTransport.linked_spatial_probe
+LinkedTransport.select_linked_spatial_target
+LinkedTransport.transfer_linked_spatial_source
 ```

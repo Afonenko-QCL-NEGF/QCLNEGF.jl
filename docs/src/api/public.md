@@ -32,10 +32,12 @@ SCBAPhysicsWitness
 SCBAIteration
 SCBAResult
 OuterIteration
+SolverHistoryGrid
 NEGFSolution
 ConvergenceReport
 EnergyShiftPlan
 ProductionOptions
+ProductionObservation
 ProductionMemoryEstimate
 SolverMetric
 SolverEvent
