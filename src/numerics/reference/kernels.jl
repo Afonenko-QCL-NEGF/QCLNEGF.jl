@@ -43,13 +43,14 @@ function adaptive_angular_average(
         throw(ArgumentError("invalid radial momenta"))
     0 < relative_tolerance < 1 && maximum_depth >= 1 && initial_panels >= 1 ||
         throw(ArgumentError("invalid angular quadrature controls"))
-    cache = Dict{Float64,Any}()
+    # Дочерние панели получают значения на концах и в середине от
+    # родителя. Достаточно хранить текущий путь, а не все матрицы дерева.
+    evaluations = Ref(0)
     function sample(u)
-        return get!(cache, Float64(u)) do
-            phi = π * u^2
-            q = sqrt((k-kprime)^2 + 4k*kprime*sin(phi/2)^2)
-            2u .* evaluate(q)
-        end
+        evaluations[] += 1
+        phi = π * u^2
+        q = sqrt((k-kprime)^2 + 4k*kprime*sin(phi/2)^2)
+        return 2u .* evaluate(q)
     end
     failed = Ref(false)
     function integrate(a, b, fa, fm, fb, coarse, depth)
@@ -69,12 +70,14 @@ function adaptive_angular_average(
         rv, re = integrate(middle, b, fm, fr, fb, right, depth+1)
         return lv .+ rv, le + re
     end
-    total = similar(sample(0.0))
+    edge = sample(0.0)
+    total = similar(edge)
     fill!(total, 0)
     total_error = 0.0
     for panel = 0:(initial_panels-1)
         a, b = panel/initial_panels, (panel+1)/initial_panels
-        fa, fm, fb = sample(a), sample((a+b)/2), sample(b)
+        fa, fm, fb = edge, sample((a+b)/2), sample(b)
+        edge = fb
         coarse = (b-a)/6 .* (fa .+ 4 .* fm .+ fb)
         value, error = integrate(a, b, fa, fm, fb, coarse, 1)
         total .+= value
@@ -84,7 +87,7 @@ function adaptive_angular_average(
     return (
         value = total,
         estimated_relative_error = residual,
-        evaluations = length(cache),
+        evaluations = evaluations[],
         accepted = !failed[] && residual <= relative_tolerance,
         construction = :adaptive_transformed_simpson,
     )

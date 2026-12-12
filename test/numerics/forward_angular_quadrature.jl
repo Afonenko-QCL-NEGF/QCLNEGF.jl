@@ -21,6 +21,15 @@ include("../support/common.jl")
         initial_panels = 1,
     )
     @test !failed.accepted
+    # Постоянная ковариация интегрируется без дробления. Четыре новых
+    # абсциссы на панель и общий левый конец, без повторных вызовов.
+    samples = Float64[]
+    check = QCLNEGF.adaptive_angular_average(1.,0.8;initial_panels=7) do q
+        push!(samples,q)
+        return [1.0 0.3; 0.3 1.0]
+    end
+    @test check.accepted && check.value ≈ [1.0 0.3; 0.3 1.0]
+    @test check.evaluations == length(unique(samples)) == length(samples) == 29
 end
 
 end # independent suite
