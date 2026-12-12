@@ -18,6 +18,7 @@ function linked_reference_geometry(p, n, s, grids, profiles;
     isfinite(projection_tolerance) && 0 <= projection_tolerance < 1 ||
         throw(ArgumentError("linked mode projection tolerance must be in [0, 1)"))
     length(grids.x) == n.N_z || throw(DimensionMismatch("linked reference coordinates differ"))
+    _check_linked_period(p,s,grids,n.N_z)
     reference = RefOps.build_multiperiod_reference_basis(p,n,s,grids,profiles;localization)
     modes = reference.transform
     per_period = reshape(modes,n.N_z,:)
@@ -66,12 +67,17 @@ kernels. The causal constant remains an explicit physical input. The sheet
 target and reporting scales are derived from the same declared device.
 """
 function linked_reference_problem(geometry, p, s, grids, kernels, anchor)
+    isnothing(kernels.la) || throw(ArgumentError("use a center-cell assembler for inelastic LA"))
+    return _linked_reference_problem(Val(:raw),geometry,p,s,grids,kernels,anchor)
+end
+
+function _linked_reference_problem(route,geometry,p,s,grids,kernels,anchor)
     geometry.local_frame == kernels.coordinate_frame ||
         throw(ArgumentError("linked covariance frame differs from reference geometry"))
     physics = N._scaled_physics(p,s)
     geometry.voltage == physics.Eᵖ ||
         throw(ArgumentError("linked geometry bias differs from the physical point"))
-    return LinkedProblem(grids.ε,grids.wᴱ,grids.wᵏ,geometry.modes,geometry.block_width,
+    return _linked_problem(route,grids.ε,grids.wᴱ,grids.wᵏ,geometry.modes,geometry.block_width,
         geometry.offsets,geometry.voltage,geometry.reach,geometry.hamiltonian,geometry.hops,
         anchor,kernels;spin_degeneracy=p.g_s,current_scale=ustrip(u"A/cm^2",s.J₀),
         density_scale=inv(s.L₀_m^2 * 1e4),target_dimless=physics.Nᴰ²ᴰ,energy_scale_eV=s.E₀_eV)

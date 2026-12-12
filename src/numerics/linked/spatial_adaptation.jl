@@ -72,6 +72,8 @@ source is a seed for recomputing the Green function and current in that target.
 function transfer_linked_spatial_source(old::LinkedProblem,target::LinkedProblem,
         seed::AbstractArray{Float64,5},old_faces_nm,target_faces_nm;
         interfaces_nm,loss_tolerance)
+    _reject_historical_la(old)
+    _reject_historical_la(target)
     isfinite(loss_tolerance) && 0 < loss_tolerance < 1 ||
         throw(ArgumentError("linked spatial transfer loss_tolerance must be in (0,1)"))
     length(old_faces_nm)==old.nz+1 && length(target_faces_nm)==target.nz+1 ||

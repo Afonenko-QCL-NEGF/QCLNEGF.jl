@@ -22,6 +22,23 @@ function _thermal_transfers(energy, phonon)
     return (; n, plus, minus=copy(transpose(plus)), weights=fill(step,length(energy)))
 end
 
+function _linked_cell_problem(geometry, physical, scales, grids, kernels, anchor)
+    phonon_energy = N.scaled_value(physical.ħωᴸᴼ,scales,:energy)
+    _check_linked_period(physical,scales,grids,size(kernels.coordinate_frame,1))
+    isfinite(kernels.bose) &&
+        (isapprox(kernels.bose,RefOps._thermal_lo_occupation(physical);rtol=64eps(Float64)) ||
+        all(iszero,kernels.lo_covariance)) ||
+        throw(ArgumentError("LO occupation differs from the declared optical bath"))
+    isnothing(kernels.la) || _check_la_model(kernels.la,physical,scales,grids)
+    trf = _thermal_transfers(grids.ε, phonon_energy)
+    isnothing(kernels.la) || (kernels.lo_plus==trf.plus && kernels.lo_minus==trf.minus) ||
+        throw(ArgumentError("rebuild LA on the prescribed exact LO shifts"))
+    exact = _kernels_with_lo_transfers(kernels, trf.plus, trf.minus)
+    measure = (; ε=grids.ε, wᴱ=trf.weights, wᵏ=grids.wᵏ)
+    problem = _linked_reference_problem(Val(:centers),geometry,physical,scales,measure,exact,anchor)
+    return (;problem, phonon_energy, energy_eV=scales.E₀_eV)
+end
+
 """
     linked_equilibrium_problem(geometry, physical, scales, grids, kernels, anchor)
 
@@ -38,12 +55,8 @@ function linked_equilibrium_problem(geometry, physical, scales, grids, kernels, 
     iszero(geometry.voltage) && physical.Tᴸ == physical.Tᴸᴼ ||
         throw(ArgumentError("equilibrium requires zero field and one bath temperature"))
     thermal_energy = ustrip(u"eV",CODATA.kᴮₑᵥ*physical.Tᴸ)/scales.E₀_eV
-    phonon_energy = N.scaled_value(physical.ħωᴸᴼ,scales,:energy)
-    isnothing(kernels.la) || _check_la_model(kernels.la,physical,scales,grids)
-    trf = _thermal_transfers(grids.ε, phonon_energy)
-    exact = _kernels_with_lo_transfers(kernels, trf.plus, trf.minus)
-    measure = (; ε=grids.ε, wᴱ=trf.weights, wᵏ=grids.wᵏ)
-    problem = linked_reference_problem(geometry, physical, scales, measure, exact, anchor)
+    base = _linked_cell_problem(geometry,physical,scales,grids,kernels,anchor)
+    (;problem,phonon_energy) = base
     return (;problem, thermal_energy, phonon_energy, energy_eV=scales.E₀_eV)
 end
 
@@ -277,19 +290,27 @@ function _thermal_current!(current,ws,geo,matrix,hopping,weight)
     return current
 end
 
-function _thermal_moments(p,src,occ,μ,kT)
+_thermal_moments(p,src,occ,μ,kT) = _linked_moments(p,src,occ,(μ,kT),Threads.nthreads(:default))
+
+# Моменты заряда и энергии не требуют опорной функции Ферми.
+# Только проверка равновесия задаёт её и запрашивает отклонения KMS.
+function _linked_moments(p,src,occ,reference,workers)
     fro = pack_fro_weights(p.r)
     data = zeros(7,length(COLLISION_CHANNELS),p.nk)
-    Threads.@threads for k in 1:p.nk
-        @inbounds for e in 1:p.ne
-            f,g = _thermal_pair(p.en[e],μ,kT)
+    N._production_worker_ranges!(p.nk,min(workers,p.nk,Threads.nthreads(:default));nested=true) do _,lo,hi
+        @inbounds for k in lo:hi, e in 1:p.ne
+            if !isnothing(reference)
+                f,g = _thermal_pair(p.en[e],reference...)
+            end
             for c in eachindex(COLLISION_CHANNELS)
                 gain,loss = 0.,0.
                 for i in eachindex(fro)
                     sn,sp = src[i,1,e,k,c],src[i,2,e,k,c]
                     w = fro[i]*p.weights[e,k]
-                    data[1,c,k] += w*(g*sn-f*sp)^2
-                    data[2,c,k] += w*(f*(sn+sp))^2
+                    if !isnothing(reference)
+                        data[1,c,k] += w*(g*sn-f*sp)^2
+                        data[2,c,k] += w*(f*(sn+sp))^2
+                    end
                     gain += w*sn*occ[i,2,e,k]
                     loss += w*sp*occ[i,1,e,k]
                 end
@@ -303,13 +324,14 @@ function _thermal_moments(p,src,occ,μ,kT)
     end
     m = dropdims(sum(data;dims=3);dims=3)
     scale = p.current_scale*p.energy_scale_eV
-    return (; kms_relative=sqrt.(m[1,:]./max.(m[2,:],floatmin(Float64))),
-        kms_weighted=sqrt.(m[1,:]),
-        collision_A_cm2=m[3,:].*p.current_scale,
+    moments = (; collision_A_cm2=m[3,:].*p.current_scale,
         collision_relative=abs.(m[3,:])./max.(m[4,:],floatmin(Float64)),
         power_to_electrons_W_cm2=m[5,:].*scale,
         absolute_power_integral_W_cm2=m[6,:].*scale,
         absolute_collision_integral_A_cm2=m[7,:].*p.current_scale)
+    isnothing(reference) && return moments
+    return (; kms_relative=sqrt.(m[1,:]./max.(m[2,:],floatmin(Float64))),
+        kms_weighted=sqrt.(m[1,:]),moments...)
 end
 
 function _thermal_kinetic!(dest,ws,geo,R,source,regulator)

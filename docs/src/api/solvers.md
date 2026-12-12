@@ -85,6 +85,19 @@ LinkedTransport.linked_equilibrium
 LinkedTransport.linked_free_step
 ```
 
+### Свободный шаг при приложенном поле
+
+[Знак падения энергии и баланс на швах](@ref linked-field-step) фиксируют
+способ переноса между периодами. Проекция заполнения здесь отключена.
+Неупругая объёмная LA допускается после сборки на единой мере центров.
+Для независимой температуры оптических фононов укажите их тепловую
+энергию при вызове [`LinkedTransport.with_inelastic_la`](@ref).
+
+```@docs
+LinkedTransport.linked_field_problem
+LinkedTransport.linked_field_step
+```
+
 ### Отображение и проекция
 
 ```@docs

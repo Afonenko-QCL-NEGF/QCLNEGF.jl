@@ -37,6 +37,17 @@ function LinkedProblem(energy, energy_weights, radial_weights, modes, block_widt
         offsets, voltage, reach, hamiltonian, hopping, anchor, kernels::LocalCollisionKernels;
         spin_degeneracy, current_scale, density_scale, target_dimless, taper_edges=nothing,
         energy_scale_eV::Real=0.1)
+    return _linked_problem(Val(:raw),energy,energy_weights,radial_weights,modes,block_width,
+        offsets,voltage,reach,hamiltonian,hopping,anchor,kernels;
+        spin_degeneracy,current_scale,density_scale,target_dimless,taper_edges,energy_scale_eV)
+end
+
+# Ненулевое поле с LA допускается после проверки паспорта мер в
+# _linked_cell_problem. Публичный конструктор LinkedProblem не выбирает маршрут.
+function _linked_problem(route,energy,energy_weights,radial_weights,modes,block_width,
+        offsets,voltage,reach,hamiltonian,hopping,anchor,kernels::LocalCollisionKernels;
+        spin_degeneracy,current_scale,density_scale,target_dimless,taper_edges=nothing,
+        energy_scale_eV::Real=0.1)
     support = tapered_support(energy,taper_edges)
     ne,nk = length(energy),length(radial_weights)
     length(energy_weights)==ne && !isempty(radial_weights) &&
@@ -49,11 +60,9 @@ function LinkedProblem(energy, energy_weights, radial_weights, modes, block_widt
     isfinite(voltage) || throw(ArgumentError("nonfinite period voltage"))
     la = kernels.la
     if !isnothing(la)
-        iszero(voltage) && la.energy==energy && isapprox(fill(la.step,ne),energy_weights;rtol=64eps(Float64)) ||
-            throw(ArgumentError("inelastic LA validation requires zero bias and unchanged equal cells"))
-        exact = _thermal_transfers(energy,la.stride*la.step)
-        kernels.lo_plus==exact.plus && kernels.lo_minus==exact.minus ||
-            throw(ArgumentError("incompatible LO and LA grids"))
+        iszero(voltage) || route===Val(:centers) ||
+            throw(ArgumentError("assemble biased LA through linked_field_problem"))
+        _check_la_cells(kernels,energy,energy_weights,radial_weights,voltage,support,energy_scale_eV)
     end
     q = kernels.coordinate_frame
     nz,r = size(q)
@@ -84,6 +93,12 @@ function LinkedProblem(energy, energy_weights, radial_weights, modes, block_widt
         convert(Matrix{Float64},hopping),convert(Array{ComplexF64,4},anchor),kernels,
         ne,nk,r,Int(block_width),nz,Float64(spin_degeneracy),Float64(current_scale),
         Float64(density_scale),Float64(target_dimless),shift_error,Float64(energy_scale_eV))
+end
+
+function _reject_historical_la(p)
+    isnothing(p.v.la) || throw(ArgumentError(
+        "inelastic LA needs linked_field_step or the thermal path, without charge projection or mesh transfer"))
+    return nothing
 end
 
 function node_contract(ws,geometry)
@@ -378,6 +393,7 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
         subdivisions=projector === project_linked_economical ? 2 : 1,
         grading=true,workers=Threads.nthreads(:default),chunk_workers=1,quadrature=nothing,
         lo_occupation_transfer=nothing,direct_lo_displacement=nothing,observe=_->nothing,counter=nothing)
+    _reject_historical_la(p)
     size(seed) == (p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("seed must be rank² × LG × E × k × channel"))
     tile > 0 && subdivisions > 0 && order >= 2 && workers > 0 && chunk_workers > 0 ||

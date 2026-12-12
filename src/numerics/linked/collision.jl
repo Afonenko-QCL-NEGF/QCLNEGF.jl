@@ -448,17 +448,25 @@ end
 
 export with_inelastic_la
 
-"""Заменить выключенную LA неупругой на точной сетке LO для теплового теста."""
-function with_inelastic_la(v::LocalCollisionKernels,la::InelasticLA)
+"""
+    with_inelastic_la(v,la;lo_thermal_energy=la.kT)
+
+Заменить выключенную LA неупругой на точной сетке LO. При различии
+температур ванн передать kBT_LO/E₀. Размерный сборщик заново проверяет
+число фононов по Tᴸᴼ. В равновесии по-прежнему нужна общая температура.
+"""
+function with_inelastic_la(v::LocalCollisionKernels,la::InelasticLA;lo_thermal_energy::Real=la.kT)
     isnothing(v.la) && all(iszero,v.acoustic) ||
         throw(ArgumentError("turn off elastic LA before attaching inelastic LA"))
     v.coordinate_frame==la.frame && v.weights_k==la.weights_k &&
         size(v.lo_plus,1)==length(la.energy) ||
         throw(ArgumentError("LA frame or measure differs from linked kernels"))
     t = _thermal_transfers(la.energy,la.stride*la.step)
-    isapprox(v.bose,inv(expm1(la.stride*la.step/la.kT));rtol=64eps(Float64)) ||
+    isfinite(lo_thermal_energy) && lo_thermal_energy>0 ||
+        throw(ArgumentError("invalid optical bath temperature"))
+    isapprox(v.bose,inv(expm1(la.stride*la.step/lo_thermal_energy));rtol=64eps(Float64)) ||
         all(iszero,v.lo_covariance) ||
-        throw(ArgumentError("LO bath temperature differs from LA"))
+        throw(ArgumentError("incorrect LO population for the requested optical bath"))
     return typeof(v)(v.coordinate_frame,v.weights_k,v.acoustic,v.alloy,
         v.interface_probes,v.interface_pair,v.lo_covariance,v.impurity_covariance,
         t.plus,t.minus,v.bose,la)

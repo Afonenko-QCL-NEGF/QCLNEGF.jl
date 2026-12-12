@@ -41,6 +41,7 @@ transport orientation and include the two seam faces in A/cm².
 Supply a projected map result or evaluate the incoming source once.
 """
 function linked_spatial_probe(p::LinkedProblem,result::NamedTuple,faces_nm)
+    _reject_historical_la(p)
     isnothing(result.projected) &&
         throw(ArgumentError("the linked spatial probe requires a projected map result"))
     projected = result.summary["projected_fresh"]
@@ -52,6 +53,7 @@ function linked_spatial_probe(p::LinkedProblem,seed::AbstractArray{Float64,5},fa
         projector=project_linked,order=projector === project_linked_economical ? 18 : 12,
         subdivisions=projector === project_linked_economical ? 2 : 1,grading=true,
         selected_rows=false,workers=Threads.nthreads(:default),chunk_workers=1,quadrature=nothing,counter=nothing)
+    _reject_historical_la(p)
     size(seed) == (p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("seed does not match the linked spatial probe axes"))
     projector in (project_linked,project_linked_economical,project_linked_uniform) ||

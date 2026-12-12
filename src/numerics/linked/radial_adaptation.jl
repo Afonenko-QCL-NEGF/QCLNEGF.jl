@@ -19,6 +19,8 @@ function linked_ring_edges(nodes, weights)
 end
 
 function check_linked_radial_models(old, target, common)
+    _reject_historical_la(old)
+    _reject_historical_la(target)
     old.en == target.en && old.we == target.we && old.support == target.support ||
         throw(ArgumentError("radial transfer requires unchanged energy nodes, weights and taper"))
     old.geo.modes == target.geo.modes && old.geo.offsets == target.geo.offsets &&

@@ -142,6 +142,7 @@ function advance_linked(p::LinkedProblem, seed; mixing, energy_refinement=nothin
         uniform_storage=nothing, counter=nothing,
         projector=project_linked, projection_for_collision=true,
         subdivisions=projector === project_linked_economical ? 2 : 1, options...)
+    _reject_historical_la(p)
     isfinite(mixing) && 0 < mixing <= 1 || throw(ArgumentError("linked mixing must be in (0, 1]"))
     size(seed) == (p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("seed must be rank² × LG × E × k × channel"))

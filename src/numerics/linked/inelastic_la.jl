@@ -40,13 +40,24 @@ function _la_physical(p,s)
         s.E₀_J,s.L₀_m,Float64(ustrip(u"J",p.ħωᴸᴼ)))
 end
 
+function _check_linked_period(p,s,g,nz)
+    hasproperty(g,:x) && hasproperty(g,:wˣ) ||
+        throw(ArgumentError("provide actual cell centers and widths for the linked period"))
+    length(g.x)==length(g.wˣ)==nz>0 ||
+        throw(DimensionMismatch("spatial grid does not match the coordinate frame"))
+    faces,_,tolerance = RefOps._required_spatial_faces(p,s)
+    RefOps._check_spatial_grid_faces(g.x,g.wˣ,(;faces,tolerance))
+    abs(first(g.x)-first(g.wˣ)/2)≤tolerance &&
+        abs(last(g.x)+last(g.wˣ)/2-last(faces))≤tolerance ||
+        throw(ArgumentError("the grid must cover exactly one physical period"))
+    return nothing
+end
+
 function _check_la_model(la,p,s,g)
     la.physical==_la_physical(p,s) && la.radii==g.κ && la.weights_k==g.wᵏ &&
         la.sites==g.x && la.widths==g.wˣ && la.energy==g.ε ||
         throw(ArgumentError("rebuild LA after changing physical inputs or axes"))
-    faces,_,tolerance = RefOps._required_spatial_faces(p,s)
-    RefOps._check_spatial_grid_faces(g.x,g.wˣ,(;faces,tolerance))
-    return nothing
+    return _check_linked_period(p,s,g,size(la.frame,1))
 end
 
 function _la_parameters(p,s,step,cutoff)
@@ -111,11 +122,7 @@ function _la_input(p,s,g,frame,cutoff,workers,max_bytes,vertex)
     storage.peak≤max_bytes || throw(ArgumentError("LA needs $(storage.peak) bytes for main arrays, budget $max_bytes"))
     norm(frame'*frame-I)/sqrt(r)<1e-10 ||
         throw(ArgumentError("LA frame must be orthonormal"))
-    faces,_,tolerance = RefOps._required_spatial_faces(p,s)
-    RefOps._check_spatial_grid_faces(g.x,g.wˣ,(;faces,tolerance))
-    abs(first(g.x)-first(g.wˣ)/2)≤tolerance &&
-        abs(last(g.x)+last(g.wˣ)/2-last(faces))≤tolerance ||
-        throw(ArgumentError("LA requires exactly one physical period"))
+    _check_linked_period(p,s,g,nz)
     return a,stride,nthreads
 end
 
