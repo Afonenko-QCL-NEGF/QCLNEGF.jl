@@ -31,7 +31,7 @@ function regrid_linked_energy(p::LinkedProblem, energy, displacement)
     # The positional constructor retains the already reduced interface probes.
     return LinkedProblem(energy,transfer.weights,p.wk,p.geo.modes,p.nb,p.geo.offsets,p.geo.voltage,
         p.geo.reach,p.h,p.hops,p.const_by_channel,kernels;
-        p.spin_degeneracy,p.current_scale,p.density_scale,p.target_dimless,
+        p.spin_degeneracy,p.current_scale,p.density_scale,p.target_dimless,p.energy_scale_eV,
         taper_edges=(first(p.support),last(p.support)))
 end
 

@@ -1,6 +1,7 @@
 struct CausalRows
     query::Matrix{Float64}
-    kinetic::Matrix{Float64}
+    rows::Matrix{Int}
+    kinetic::SparseMatrixCSC{Float64,Int}
     pv::Matrix{Float64}
 end
 
@@ -18,10 +19,83 @@ function nodal_hat_pv(q,a,b,c)
     return (left/dl*stable_local_log(left,z,dl)+right/dr*stable_local_log(right,z,-dr))/(2π)
 end
 
+# A triangular hat on a uniform grid has a Toeplitz PV transform, including
+# the first/last node iff both taper cells also span one step. The FFT changes
+# only the order of summation. The dense path retains the actual nodal abscissae.
+struct _UniformHatPV{F,B}
+    nodes::Int
+    kernel::Vector{ComplexF64}
+    forward::F
+    backward::B
+    batch::Int
+end
+
+function packed_pv(energy,support=tapered_support(energy); fft=false, batch=16)
+    n = length(energy)
+    length(support)==n+2 && view(support,2:n+1)==energy &&
+        n>=2 && all(isfinite,support) && all(>(0),diff(support)) ||
+        throw(ArgumentError("expected ordered energies with one taper node at each edge"))
+    fft || return [nodal_hat_pv(x,support[j],support[j+1],support[j+2])
+        for x in energy,j in 1:n]
+    step = (last(energy)-first(energy))/(n-1)
+    tol = 32eps(Float64)*maximum(abs,support)
+    step > 2tol && all(dx->abs(dx-step)<=tol,diff(support)) ||
+        throw(ArgumentError("FFT of linear hats requires one uniform spacing including both tapers"))
+    batch>0 || throw(ArgumentError("positive FFT batch required"))
+    # Zero padding of the finite convolution prevents either edge from wrapping.
+    len = nextpow(2,2n-1)
+    kernel = zeros(ComplexF64,len)
+    for lag in 1:n-1
+        kernel[lag+1] = nodal_hat_pv(Float64(lag),-1.,0.,1.)
+        kernel[len-lag+1] = -kernel[lag+1]
+    end
+    transform = N.FFTW.plan_fft!(kernel;flags=N.FFTW.ESTIMATE,num_threads=1)
+    transform*kernel
+    kernel ./= len
+    prototype = zeros(ComplexF64,len,batch)
+    opts = (;flags=N.FFTW.ESTIMATE|N.FFTW.UNALIGNED,num_threads=1)
+    forward = N.FFTW.plan_fft!(prototype,1;opts...)
+    backward = N.FFTW.plan_bfft!(prototype,1;opts...)
+    return _UniformHatPV(n,kernel,forward,backward,batch)
+end
+
+mul_packed_pv!(out,gamma,pv::AbstractMatrix) = mul!(out,gamma,transpose(pv))
+
+function mul_packed_pv!(out,gamma,pv::_UniformHatPV)
+    size(out)==size(gamma) && size(gamma,2)==pv.nodes ||
+        throw(DimensionMismatch("packed causal product must span the energy axis"))
+    # Independent workspaces let distinct rings share read-only FFT plans.
+    rows = size(gamma,1)
+    buffer = Matrix{ComplexF64}(undef,length(pv.kernel),pv.batch)
+    for start in 1:2pv.batch:rows
+        fill!(buffer,0)
+        pairs = min(pv.batch,cld(rows-start+1,2))
+        @inbounds for j in 1:pairs
+            i = start+2(j-1)
+            for e in 1:pv.nodes
+                buffer[e,j] = complex(gamma[i,e],i<rows ? gamma[i+1,e] : 0.)
+            end
+        end
+        pv.forward*buffer
+        buffer .*= pv.kernel
+        pv.backward*buffer
+        @inbounds for j in 1:pairs
+            i = start+2(j-1)
+            for e in 1:pv.nodes
+                out[i,e] = real(buffer[e,j])
+                i<rows && (out[i+1,e] = imag(buffer[e,j]))
+            end
+        end
+    end
+    return out
+end
+
 function CausalRows(energies, shifted; support=tapered_support(energies))
     nq,nshifts = size(shifted)
     ne = length(energies)
-    all(diff(support) .> 0) || throw(ArgumentError("non-increasing energies"))
+    length(support)==ne+2 && view(support,2:ne+1)==energies && all(diff(support) .> 0) ||
+        throw(ArgumentError("invalid causal support"))
+    all(isfinite,shifted) || throw(ArgumentError("nonfinite shifted energies"))
     snapped = Array{Float64}(shifted)
     gap = 64eps(Float64)*max(maximum(abs,energies),1)
     @inbounds for i in eachindex(snapped)
@@ -33,43 +107,47 @@ function CausalRows(energies, shifted; support=tapered_support(energies))
             snapped[i] = energies[closest]
         end
     end
-    pv = Matrix{Float64}(undef,nq*nshifts,ne)
-    @inbounds for e in eachindex(energies), i in eachindex(snapped)
-        pv[i,e] = nodal_hat_pv(snapped[i],support[e],support[e+1],support[e+2])
+    # Distinct shifted nodes alone determine the PV rows. In particular at
+    # zero field every period uses the same nE rows, not nperiods×nE.
+    points = unique(vec(snapped))
+    lookup = Dict(value=>i for (i,value) in enumerate(points))
+    rows = map(x->lookup[x],snapped)
+    pv = Matrix{Float64}(undef,length(points),ne)
+    @inbounds for e in eachindex(energies), i in eachindex(points)
+        pv[i,e] = nodal_hat_pv(points[i],support[e],support[e+1],support[e+2])
     end
-    kinetic = zeros(Float64, nq*nshifts,ne)
-    @inbounds for i in eachindex(snapped)
-        q = snapped[i]
+    ri,ci,values = Int[],Int[],Float64[]
+    for (i,q) in enumerate(points)
         if first(support) <= q <= last(support)
-            lo = clamp(searchsortedlast(support,q),1,ne+1)
+            lo = clamp(searchsortedlast(support,q;lt=(<)),1,ne+1)
             x = (q-support[lo])/(support[lo+1]-support[lo])
-            if lo > 1
-                kinetic[i,lo-1] = 1-x
+            if lo > 1 && x != 1
+                push!(ri,i); push!(ci,lo-1); push!(values,1-x)
             end
-            if lo <= ne
-                kinetic[i,lo] = x
+            if lo <= ne && x != 0
+                push!(ri,i); push!(ci,lo); push!(values,x)
             end
         end
     end
-    return CausalRows(snapped,kinetic,pv)
+    return CausalRows(snapped,rows,sparse(ri,ci,values,length(points),ne),pv)
 end
 
-function sample_packed_ring(plan::CausalRows, occupation, reference)
+function sample_packed_ring(plan::CausalRows, occupation, reference; compact=false)
     r2,parts,ne = size(occupation)
     rank = isqrt(r2)
     rank^2==r2 && parts==2 && size(reference)==(rank,rank) && ne==size(plan.kinetic,2) ||
         throw(DimensionMismatch("packed ring requires rank²×LG×E"))
-    return sample_real_ring(plan,transpose(view(occupation,:,1,:)),transpose(view(occupation,:,2,:)),reference)
+    return sample_real_ring(plan,transpose(view(occupation,:,1,:)),
+        transpose(view(occupation,:,2,:)),reference;compact)
 end
 
-function sample_real_ring(plan,lk,gk,reference)
+function sample_real_ring(plan,lk,gk,reference;compact=false)
     rank = size(reference,1)
     l,g = plan.kinetic*lk,plan.kinetic*gk
     dispersive = plan.pv*(lk+gk)
-    result = zeros(ComplexF64,rank,rank,3,size(plan.query)...)
-    @views for (i,key) in enumerate(CartesianIndices(plan.query))
-        e,p = Tuple(key)
-        r,d,f = result[:,:,1,e,p],result[:,:,2,e,p],result[:,:,3,e,p]
+    result = Array{ComplexF64}(undef,rank,rank,3,size(plan.pv,1))
+    @views for i in axes(result,4)
+        r,d,f = result[:,:,1,i],result[:,:,2,i],result[:,:,3,i]
         unpack_hermitian!(r,dispersive[i,:])
         unpack_hermitian!(d,l[i,:])
         unpack_hermitian!(f,g[i,:])
@@ -77,7 +155,9 @@ function sample_real_ring(plan,lk,gk,reference)
         f .*= -im
         r .+= reference .+ (f .- d)./2
     end
-    return result
+    compact && return result
+    length(plan.rows)==size(result,4) && return reshape(result,rank,rank,3,size(plan.rows)...)
+    return result[:,:,:,plan.rows]
 end
 
 function tapered_support(ε, edges=nothing)

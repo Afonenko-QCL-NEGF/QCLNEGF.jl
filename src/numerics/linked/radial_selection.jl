@@ -48,7 +48,7 @@ function restrict_linked_radial(candidate::LinkedProblem,candidate_nodes,retaine
         candidate.geo.offsets,candidate.geo.voltage,candidate.geo.reach,candidate.h[:,:,indices],
         candidate.hops[:,indices],candidate.const_by_channel[:,:,indices,:],kernels;
         candidate.spin_degeneracy,candidate.current_scale,candidate.density_scale,
-        candidate.target_dimless,taper_edges=(first(candidate.support),last(candidate.support)))
+        candidate.target_dimless,candidate.energy_scale_eV,taper_edges=(first(candidate.support),last(candidate.support)))
 end
 
 function linked_radial_probe!(out,p,k,source,energies,plan,ws)

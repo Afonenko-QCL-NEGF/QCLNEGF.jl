@@ -48,10 +48,10 @@ function LocalCollisionKernels(q, wk, acoustic, alloy, interface_sites, interfac
         sparse(Float64.(lo_plus)),sparse(Float64.(lo_minus)),Float64(bose))
 end
 
-function contract_spatial!(dest, fields, cov, weights, tile_index, k_out)
+function contract_spatial!(dest, fields, cov, weights, k_out)
     fill!(dest,0)
     @views for kin in eachindex(weights)
-        phase = fields[:,:,kin,tile_index]
+        phase = fields[:,:,kin]
         kernel = cov[:,:,kin,k_out]
         w = weights[kin]
         @inbounds @simd for i in eachindex(dest)
@@ -61,93 +61,121 @@ function contract_spatial!(dest, fields, cov, weights, tile_index, k_out)
     return dest
 end
 
+function _collision_workspace(ker)
+    nz,r = size(ker.coordinate_frame)
+    nk = length(ker.weights_k)
+    faces = size(ker.interface_probes,1)
+    return (;zbuf=zeros(ComplexF64,nz,nz),reduced=zeros(ComplexF64,r,r),
+        qtemp=zeros(ComplexF64,nz,r),site_temp=zeros(ComplexF64,faces,r),
+        fields=Array{ComplexF64}(undef,nz,nz,nk),
+        occupation=zeros(ComplexF64,r,r),z_charge=zeros(Float64,nz),
+        face_charge=zeros(Float64,faces,nk),charge=zeros(Float64,faces),
+        shifted=zeros(Float64,r^2),reverse=zeros(Float64,r^2))
+end
+
+# The transposed sparse transfer stores all inputs of output e in one column.
+# Apply it to one packed vector; never materialize a shifted r²×E×k field.
+function _transfer_column!(out,green,c,e,k,transfer)
+    fill!(out,0.)
+    for j in transfer.colptr[e]:transfer.colptr[e+1]-1
+        index = transfer.rowval[j]
+        coeff = transfer.nzval[j]
+        @views out .+= coeff .* green[:,c,index,k]
+    end
+    return out
+end
+
+function _scatter_energy!(dest,green,ker,ws,c,e,forward,backward,bose)
+    (;zbuf,reduced,qtemp,site_temp,fields,occupation,z_charge,face_charge,charge,shifted,reverse) = ws
+    q,site,wk = ker.coordinate_frame,ker.interface_probes,ker.weights_k
+    fill!(z_charge,0)
+    @views for kin in eachindex(wk)
+        unpack_hermitian!(occupation,green[:,c,e,kin])
+        mul!(qtemp,q,occupation)
+        mul!(fields[:,:,kin],qtemp,q')
+        for z in eachindex(z_charge)
+            z_charge[z] += wk[kin]*real(fields[z,z,kin])
+        end
+        mul!(site_temp,site,occupation)
+        for f in eachindex(charge)
+            face_charge[f,kin] = real(dot(site[f,:],site_temp[f,:]))
+        end
+    end
+    @views for (channel,strength) in ((2,ker.acoustic),(5,ker.alloy))
+        qtemp .= (strength.*z_charge).*q
+        mul!(reduced,q',qtemp)
+        for kout in eachindex(wk)
+            pack_hermitian!(dest[:,c,e,kout,channel],reduced)
+        end
+    end
+    @views for kout in eachindex(wk)
+        fill!(charge,0)
+        for kin in eachindex(wk)
+            charge .+= wk[kin]*ker.interface_pair[kin,kout].*face_charge[:,kin]
+        end
+        site_temp .= charge.*site
+        mul!(reduced,site',site_temp)
+        pack_hermitian!(dest[:,c,e,kout,4],reduced)
+        contract_spatial!(zbuf,fields,ker.impurity_covariance,wk,kout)
+        mul!(qtemp,zbuf,q)
+        mul!(reduced,q',qtemp)
+        pack_hermitian!(dest[:,c,e,kout,3],reduced)
+    end
+    # The elastic site block is now dead. Reuse it for the shifted LO field.
+    @views for kin in eachindex(wk)
+        _transfer_column!(shifted,green,c,e,kin,forward)
+        if bose>0
+            _transfer_column!(reverse,green,c,e,kin,backward)
+            shifted .= (1+bose).*shifted .+ bose.*reverse
+        end
+        unpack_hermitian!(occupation,shifted)
+        mul!(qtemp,q,occupation)
+        mul!(fields[:,:,kin],qtemp,q')
+    end
+    @views for kout in eachindex(wk)
+        contract_spatial!(zbuf,fields,ker.lo_covariance,wk,kout)
+        mul!(qtemp,zbuf,q)
+        mul!(reduced,q',qtemp)
+        pack_hermitian!(dest[:,c,e,kout,1],reduced)
+    end
+    return nothing
+end
+
 """Recompute all five local scattering mechanisms in bounded energy tiles.
 
 Destination ordering is rank²×LG×E×k×channel.
-The old normalized G and emitted Sigma are packed in the same physical measure.
+Each active worker holds one spatial block (z,z′,k) regardless of energy
+count. The caller's tile and Julia thread pool both cap active workers.
+Callbacks observe completed tiles in ascending order on the calling task.
 """
-function scatter_packed!(dest, green, ker::LocalCollisionKernels; tile=8, observe=_->nothing,
-        lo_occupation_transfer=nothing)
-    q = ker.coordinate_frame
-    nz,r = size(q)
+function scatter_packed!(dest,green,ker::LocalCollisionKernels;tile=8,workers=1,
+        observe=_->nothing,lo_occupation_transfer=nothing)
+    r = size(ker.coordinate_frame,2)
     r2,parts,ne,nk = size(green)
-    r2 == r^2 && parts==2 && nk==length(ker.weights_k) && size(ker.lo_plus,1)==ne ||
+    r2==r^2 && parts==2 && nk==length(ker.weights_k) && size(ker.lo_plus,1)==ne ||
         throw(DimensionMismatch("packed occupation shape differs from geometry or measures"))
     size(dest) == (r2,2,ne,nk,length(COLLISION_CHANNELS)) || throw(DimensionMismatch("wrong output array"))
-    tile > 0 || throw(ArgumentError("nonpositive energy tile"))
-    tile = min(tile,ne)
-    if !isnothing(lo_occupation_transfer)
+    tile>0 && workers>0 && ne>0 || throw(ArgumentError("nonpositive tile, worker count or energy count"))
+    slots = min(tile,workers,ne,Threads.nthreads(:default))
+    if isnothing(lo_occupation_transfer)
+        transfers = (copy(transpose(ker.lo_plus)),copy(transpose(ker.lo_minus)))
+        bose = ker.bose
+    else
         length(lo_occupation_transfer)==2 && all(T -> size(T)==(ne,ne) && all(isfinite,T) && all(>=(0),T),
             lo_occupation_transfer) || throw(ArgumentError("custom LO occupation matrices must be finite and nonnegative"))
+        transfers = ntuple(i->copy(transpose(sparse(lo_occupation_transfer[i]))),2)
+        bose = 0.
     end
-    site = ker.interface_probes
-    faces = size(site,1)
-    zbuf = zeros(ComplexF64,nz,nz)
-    reduced = zeros(ComplexF64,r,r)
-    qtemp = zeros(ComplexF64,nz,r)
-    site_temp = zeros(ComplexF64,faces,r)
-    elastic = Array{ComplexF64}(undef,nz,nz,nk,tile)
-    lo = similar(elastic)
-    occupation = zeros(ComplexF64,r,r)
-    z_charge = zeros(Float64,nz,tile)
-    face_charge = zeros(Float64,faces,nk,tile)
-    charge = zeros(Float64,faces)
-    lplus,lminus,nbose = ker.lo_plus,ker.lo_minus,ker.bose
-    @views for c in 1:2
-        incoming,reverse_source = c==1 ? (lplus,lminus) : (lminus,lplus)
-        shifted = Array{Float64}(undef,r2,ne,nk)
-        for k in 1:nk
-            if isnothing(lo_occupation_transfer)
-                shifted[:,:,k] .= (1+nbose).*(green[:,c,:,k]*transpose(incoming))
-                if nbose>0
-                    shifted[:,:,k] .+= nbose.*(green[:,c,:,k]*transpose(reverse_source))
-                end
-            else
-                shifted[:,:,k] .= green[:,c,:,k]*transpose(lo_occupation_transfer[c])
+    spaces = [_collision_workspace(ker) for _ in 1:slots]
+    for c in 1:2, start in 1:tile:ne
+        stop = min(start+tile-1,ne)
+        count = stop-start+1
+        N._production_worker_ranges!(count,min(slots,count);nested=true) do slot,lo,hi
+            for i in lo:hi
+                _scatter_energy!(dest,green,ker,spaces[slot],c,start+i-1,transfers[c],transfers[3-c],bose)
             end
         end
-        for start in 1:tile:ne
-            span = start:min(start+tile-1,ne)
-            fill!(z_charge,0)
-            for (i,e) in enumerate(span), kin in 1:nk
-                unpack_hermitian!(occupation,green[:,c,e,kin])
-                mul!(qtemp,q,occupation)
-                mul!(elastic[:,:,kin,i],qtemp,q')
-                z_charge[:,i] .+= ker.weights_k[kin].*real.(diag(elastic[:,:,kin,i]))
-                mul!(site_temp,site,occupation)
-                @inbounds for f in 1:faces
-                    face_charge[f,kin,i] = real(dot(site[f,:],site_temp[f,:]))
-                end
-                unpack_hermitian!(occupation,shifted[:,e,kin])
-                mul!(qtemp,q,occupation)
-                mul!(lo[:,:,kin,i],qtemp,q')
-            end
-            for (i,e) in enumerate(span)
-                for (channel,strength) in ((2,ker.acoustic),(5,ker.alloy))
-                    qtemp .= (strength.*z_charge[:,i]).*q
-                    mul!(reduced,q',qtemp)
-                    for kout in 1:nk
-                        pack_hermitian!(dest[:,c,e,kout,channel],reduced)
-                    end
-                end
-                for kout in 1:nk
-                    fill!(charge,0)
-                    for kin in 1:nk
-                        charge .+= ker.weights_k[kin]*ker.interface_pair[kin,kout].*face_charge[:,kin,i]
-                    end
-                    site_temp .= charge.*site
-                    mul!(reduced,site',site_temp)
-                    pack_hermitian!(dest[:,c,e,kout,4],reduced)
-                    for (channel,field,cov) in ((1,lo,ker.lo_covariance),(3,elastic,ker.impurity_covariance))
-                        contract_spatial!(zbuf,field,cov,ker.weights_k,i,kout)
-                        mul!(qtemp,zbuf,q)
-                        mul!(reduced,q',qtemp)
-                        pack_hermitian!(dest[:,c,e,kout,channel],reduced)
-                    end
-                end
-            end
-            observe((occupation=c,last_energy=last(span)))
-        end
+        observe((occupation=c,last_energy=stop))
     end
     return dest
 end

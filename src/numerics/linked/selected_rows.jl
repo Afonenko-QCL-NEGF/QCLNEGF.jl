@@ -11,7 +11,10 @@ function observed_sampler(geo::TailGeometry; audit=nothing)
     right_hand_side = copy(obs')
     solved = similar(right_hand_side)
     observed = zeros(ComplexF64,nobs,nobs)
-    scratch = zeros(ComplexF64,nobs,n)
+    direct = nobs < n
+    scratch = zeros(ComplexF64,direct ? (rank,nobs) : (nobs,n))
+    projected = zeros(ComplexF64,rank,nobs)
+    kinetic = zeros(ComplexF64,nobs,nobs,2)
 
     return function sample_observed!(ws::TailWorkspace,geo,energies,h,hopping,source,rows)
         nenergy = length(energies)
@@ -25,7 +28,7 @@ function observed_sampler(geo::TailGeometry; audit=nothing)
             for (shift,plan) in enumerate(rows), (row,weight) in plan[e], comp in 1:3
                 ws.triplets[:,:,comp,shift] .+= weight .* fields[comp][row,1,:,:]
             end
-            assemble_sources!(ws,geo,ws.triplets)
+            assemble_sources!(ws,geo,ws.triplets;components=direct ? (1:1) : (1:3))
             ws.d .= energies[e].*geo.metric .-h.-ws.mode_source[:,:,1]
             copyto!(ws.factor,ws.d')
             _count_dyson!(ws.counter)
@@ -34,9 +37,25 @@ function observed_sampler(geo::TailGeometry; audit=nothing)
             ldiv!(factor,solved)
             mul!(observed,solved',right_hand_side)
             result[1][e,:,:] .= observed[1:rank,1:rank]
+            if direct
+                # X = D^{-†} O†. Form both kinetic products in the observed
+                # space as ∑ⱼ (BⱼX)† Σⱼ (BⱼX) without building Σˡ/ᵍ in mode space.
+                fill!(kinetic,0)
+                for j in eachindex(geo.bases)
+                    mul!(projected,geo.bases[j],solved)
+                    for comp in 2:3
+                        mul!(scratch,ws.triplets[:,:,comp,j],projected)
+                        mul!(kinetic[:,:,comp-1],projected',scratch,1,1)
+                    end
+                end
+            end
             for comp in 2:3
-                mul!(scratch,solved',ws.mode_source[:,:,comp])
-                mul!(observed,scratch,solved)
+                if direct
+                    observed .= kinetic[:,:,comp-1]
+                else
+                    mul!(scratch,solved',ws.mode_source[:,:,comp])
+                    mul!(observed,scratch,solved)
+                end
                 result[comp][e,:,:] .= observed[1:rank,1:rank]
                 left = 2first(hopping)*real(observed[rank+2,rank+1])
                 right = 2last(hopping)*real(observed[rank+4,rank+3])

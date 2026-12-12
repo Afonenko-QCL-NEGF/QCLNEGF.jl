@@ -32,7 +32,7 @@ function linked_panel_integrals(results,weights)
 end
 
 function adaptive_linked_rule(ring,tail,h,hops,scan,order,options::LinkedEnergyQuadrature;
-        grading,sampler,counter=nothing)
+        grading,sampler,counter=nothing,accept=nothing)
     ε = ring.geometry.energy
     band = last(ε)-first(ε)
     low, high = gauss_rule(order), gauss_rule(2order)
@@ -45,7 +45,8 @@ function adaptive_linked_rule(ring,tail,h,hops,scan,order,options::LinkedEnergyQ
         xc,wc = integrate_panel(lo,hi,pole,low;grading)
         xf,wf = integrate_panel(lo,hi,pole,high;grading)
         coarse = linked_panel_integrals(sample_linked_chunk(sampler,ws,ring,tail,h,hops,xc),wc)
-        fine = linked_panel_integrals(sample_linked_chunk(sampler,ws,ring,tail,h,hops,xf),wf)
+        sampled = sample_linked_chunk(sampler,ws,ring,tail,h,hops,xf)
+        fine = linked_panel_integrals(sampled,wf)
         errors = map((actual,previous)->norm(actual-previous),fine,coarse)
         ratios = ntuple(length(errors)) do i
             floor = i <= 3 ? options.kinetic_atol : options.seam_atol
@@ -67,7 +68,11 @@ function adaptive_linked_rule(ring,tail,h,hops,scan,order,options::LinkedEnergyQ
             append!(points,xf)
             append!(weights,wf)
             mid = lo+(hi-lo)/2
-            append!(cells,fill(clamp(searchsortedlast(ε,mid),1,length(ε)-1),length(xf)))
+            cell = fill(clamp(searchsortedlast(ε,mid),1,length(ε)-1),length(xf))
+            append!(cells,cell)
+            # Stream only accepted high-order evaluations. Failed panels must
+            # never contribute to the projection or its physical diagnostics.
+            isnothing(accept) || accept(sampled,(;points=xf,weights=wf,cell))
         end
         return nothing
     end

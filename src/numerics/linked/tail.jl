@@ -84,10 +84,10 @@ function TailWorkspace(geo::TailGeometry, counter::Union{Nothing,LinkedDysonCoun
         zeros(ComplexF64,rank,rank,3,length(geo.bases)))
 end
 
-function assemble_sources!(ws::TailWorkspace, geo::TailGeometry, local_triplets)
+function assemble_sources!(ws::TailWorkspace, geo::TailGeometry, local_triplets; components=axes(local_triplets,3))
     size(local_triplets) == size(ws.triplets) || throw(DimensionMismatch("expected rank×rank×3×periods"))
-    fill!(ws.mode_source,0)
-    @views for c in axes(local_triplets,3), j in eachindex(geo.bases)
+    fill!(view(ws.mode_source,:,:,components),0)
+    @views for c in components, j in eachindex(geo.bases)
         b = geo.bases[j]
         mul!(ws.vertex_scratch, local_triplets[:,:,c,j], b)
         mul!(ws.mode_source[:,:,c], b', ws.vertex_scratch, 1, 1)
@@ -102,6 +102,12 @@ function invert_chain!(out, work, original, geo::TailGeometry)
         out[i,i] = 1
     end
     blocks = geo.block_ranges
+    # Long tails span the entire chain. For a dense operator ordinary LU
+    # pivots across periods and avoids a cubic number of small block calls.
+    if geo.reach >= length(blocks)-1
+        ldiv!(lu!(work),out)
+        return out
+    end
     @views for (i,g) in enumerate(blocks)
         pivot = lu(work[g,g]; check=false)
         if !issuccess(pivot)

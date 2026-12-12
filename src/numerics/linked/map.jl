@@ -1,7 +1,7 @@
 """
     LinkedProblem(energy, energy_weights, radial_weights, modes, block_width,
                   offsets, voltage, reach, hamiltonian, hopping, anchor, kernels;
-                  spin_degeneracy, current_scale, density_scale, target_dimless)
+                  spin_degeneracy, current_scale, density_scale, target_dimless, energy_scale_eV=0.1)
 
 Physical inputs for a finite Q-linked chain in the dimensionless units of the
 packed solver. The local coordinate frame and translated LO weights live in
@@ -30,11 +30,13 @@ struct LinkedProblem{K<:LocalCollisionKernels}
     density_scale::Float64
     target_dimless::Float64
     shift_error::Float64
+    energy_scale_eV::Float64
 end
 
 function LinkedProblem(energy, energy_weights, radial_weights, modes, block_width,
         offsets, voltage, reach, hamiltonian, hopping, anchor, kernels::LocalCollisionKernels;
-        spin_degeneracy, current_scale, density_scale, target_dimless, taper_edges=nothing)
+        spin_degeneracy, current_scale, density_scale, target_dimless, taper_edges=nothing,
+        energy_scale_eV::Real=0.1)
     support = tapered_support(energy,taper_edges)
     ne,nk = length(energy),length(radial_weights)
     length(energy_weights)==ne && !isempty(radial_weights) &&
@@ -42,7 +44,7 @@ function LinkedProblem(energy, energy_weights, radial_weights, modes, block_widt
         throw(ArgumentError("physical weights must be positive and match the axes"))
     radial_weights == kernels.weights_k ||
         throw(ArgumentError("collision and transport radial weights differ"))
-    all(s->isfinite(s) && s>0,(spin_degeneracy,current_scale,density_scale,target_dimless)) ||
+    all(s->isfinite(s) && s>0,(spin_degeneracy,current_scale,density_scale,target_dimless,energy_scale_eV)) ||
         throw(ArgumentError("invalid physical scales"))
     isfinite(voltage) || throw(ArgumentError("nonfinite period voltage"))
     q = kernels.coordinate_frame
@@ -76,14 +78,14 @@ function LinkedProblem(energy, energy_weights, radial_weights, modes, block_widt
         collect(Float64,radial_weights),weights,geo,convert(Array{ComplexF64,3},hamiltonian),
         convert(Matrix{Float64},hopping),convert(Array{ComplexF64,4},anchor),kernels,
         ne,nk,r,Int(block_width),nz,Float64(spin_degeneracy),Float64(current_scale),
-        Float64(density_scale),Float64(target_dimless),shift_error)
+        Float64(density_scale),Float64(target_dimless),shift_error,Float64(energy_scale_eV))
 end
 
 function node_contract(ws,geometry)
     r,l,g = ntuple(j -> view(ws.local_green,:,:,j),3)
     radius = max(norm(r),floatmin(Float64))
     jump = norm((g-l)-(r-r'))/radius
-    weighted = imag(tr(ws.mode_green[:,:,2]*geometry.center_metric))
+    weighted = imag(dot(geometry.center_metric,view(ws.mode_green,:,:,2)))
     trace = imag(tr(l))
     number = abs(weighted-trace)/max(abs(trace),1e-300)
     # Sign of spectral component is assessed in the positive kinetic product;
@@ -99,36 +101,59 @@ end
 pack_fro_weights(rank) = vcat(ones(rank),fill(2.,rank^2-rank))
 
 function weighted_packed_norm(matrix,weight,fro)
-    return sum((fro*weight').*abs2.(matrix))
+    size(matrix)==(length(fro),length(weight)) ||
+        throw(DimensionMismatch("invalid packed matrix or measure"))
+    total = 0.
+    @inbounds for e in eachindex(weight), i in eachindex(fro)
+        total += (fro[i]*weight[e])*abs2(matrix[i,e])
+    end
+    return total
 end
 
-function source_residual(source,new,p,plan)
+function packed_source_residual(source,new,p,pv; workers=1)
+    channels = length(COLLISION_CHANNELS)
+    size(source)==size(new)==(p.r^2,2,p.ne,p.nk,channels) ||
+        throw(DimensionMismatch("packed source residual dimensions"))
+    workers>0 || throw(ArgumentError("positive worker count required"))
     d = pack_fro_weights(p.r)
-    central = div(length(p.geo.offsets),2)*p.ne .+ (1:p.ne)
-    h = view(plan.pv,central,:)
-    output = Dict{String,Vector{Float64}}()
-    temp = zeros(Float64,p.r^2)
-    for (c,name) in enumerate(COLLISION_CHANNELS)
-        diff,base = zeros(3),zeros(3)
-        @views for k in 1:p.nk
+    sums = zeros(3,2,p.nk,channels)
+    count = p.nk*channels
+    # Fixed (k,channel) slots make the reduction independent of completion order.
+    N._production_worker_ranges!(count,min(count,workers,Threads.nthreads(:default));nested=true) do _,lo,hi
+        constant = zeros(p.r^2)
+        gamma = Matrix{Float64}(undef,p.r^2,p.ne)
+        re = similar(gamma)
+        @views for j in lo:hi
+            k,c = mod1(j,p.nk),cld(j,p.nk)
             measure = p.weights[:,k]
             old_lg = source[:,:,:,k,c]
             new_lg = new[:,:,:,k,c]
             for component in 1:2
-                diff[component+1] += weighted_packed_norm(new_lg[:,component,:]-old_lg[:,component,:],measure,d)
-                base[component+1] += weighted_packed_norm(new_lg[:,component,:],measure,d)
+                gamma .= new_lg[:,component,:] .- old_lg[:,component,:]
+                sums[component+1,1,k,c] = weighted_packed_norm(gamma,measure,d)
+                sums[component+1,2,k,c] = weighted_packed_norm(new_lg[:,component,:],measure,d)
             end
-            gamma = new_lg[:,1,:]+new_lg[:,2,:]
-            delta_gamma = gamma-(old_lg[:,1,:]+old_lg[:,2,:])
-            pack_hermitian!(temp,p.const_by_channel[:,:,k,c])
-            new_re = gamma*h'.+temp
-            delta_re = delta_gamma*h'
-            diff[1] += weighted_packed_norm(delta_re,measure,d)+weighted_packed_norm(delta_gamma,measure,d)/4
-            base[1] += weighted_packed_norm(new_re,measure,d)+weighted_packed_norm(gamma,measure,d)/4
+            gamma .= new_lg[:,1,:] .+ new_lg[:,2,:]
+            pack_hermitian!(constant,p.const_by_channel[:,:,k,c])
+            mul_packed_pv!(re,gamma,pv)
+            re .+= constant
+            sums[1,2,k,c] = weighted_packed_norm(re,measure,d)+weighted_packed_norm(gamma,measure,d)/4
+            gamma .-= old_lg[:,1,:] .+ old_lg[:,2,:]
+            mul_packed_pv!(re,gamma,pv)
+            sums[1,1,k,c] = weighted_packed_norm(re,measure,d)+weighted_packed_norm(gamma,measure,d)/4
         end
-        output[String(name)] = sqrt.(diff./max.(base,1e-300))
     end
-    return output
+    totals = dropdims(sum(sums;dims=3);dims=3)
+    return sqrt.(totals[:,1,:]./max.(totals[:,2,:],1e-300))
+end
+
+function source_residual(source,new,p,plan;workers=1)
+    central = div(length(p.geo.offsets),2)*p.ne .+ (1:p.ne)
+    indices = plan.rows[central]
+    # Keep a BLAS-compatible view for contiguous central energies.
+    h = all(==(1),diff(indices)) ? view(plan.pv,first(indices):last(indices),:) : plan.pv[indices,:]
+    residual = packed_source_residual(source,new,p,h;workers)
+    return Dict(String(name)=>residual[:,c] for (c,name) in enumerate(COLLISION_CHANNELS))
 end
 
 function local_collision_balance(p,normalized,fresh)
@@ -161,65 +186,103 @@ function lo_edge_kinetic(p, packed)
     return (; plus_lesser_greater_cm2=losses[1], minus_lesser_greater_cm2=losses[2])
 end
 
-function nodal_image(p,total,plan,anchor;previous=nothing,normalized=nothing,observe=_->nothing,counter=nothing)
+function _nodal_point!(ws,p,k,e,source,rows,packed,ret,cavities,response,previous,normalized,profiles)
+    geo = p.geo
+    @views begin
+        for period in axes(rows,2)
+            ws.triplets[:,:,:,period] .= source[:,:,:,rows[e,period]]
+        end
+        sample_node!(ws,geo,p.en[e],p.h[:,:,k],p.hops[:,k],ws.triplets)
+        R,L,G = ws.local_green[:,:,1],ws.local_green[:,:,2],ws.local_green[:,:,3]
+        ret[:,:,e] .= R
+        pack_hermitian!(packed[:,1,e,k],-im .* L)
+        pack_hermitian!(packed[:,2,e,k], im .* G)
+        parts = boundary_parts(ws,geo)
+        cavities[:,:,:,:,e,k] .= parts
+        center = geo.center_modes
+        edge = dropdims(sum(parts;dims=4);dims=4)
+        s_r = inv(ws.d[center,center]-edge[:,:,1])
+        s_l = s_r*(ws.mode_source[center,center,2]+edge[:,:,2])*s_r'
+        s_g = s_r*(ws.mode_source[center,center,3]+edge[:,:,3])*s_r'
+        cavity = max(norm(s_r-ws.mode_green[center,center,1])/max(norm(s_r),1e-300),
+            norm(s_l-ws.mode_green[center,center,2])/max(norm(s_l),1e-300),
+            norm(s_g-ws.mode_green[center,center,3])/max(norm(s_g),1e-300))
+        mul!(ws.kinetic_scratch,ws.d,ws.mode_green[:,:,1])
+        for i in axes(ws.d,1)
+            ws.kinetic_scratch[i,i] -= 1
+        end
+        dyson = norm(ws.kinetic_scratch)/sqrt(size(ws.d,1))
+        n,empty = imag(tr(L)),-imag(tr(G))
+        profiles[:,:,e] .= ws.bond_profile
+        jump,num,psd = node_contract(ws,geo)
+        diff,base = 0.,0.
+        if isnothing(previous)
+            mul!(response[:,:,e,k],centered_basis(geo),ws.mode_green[:,:,1])
+        else
+            old_p = previous.response[:,:,e,k]
+            # After the nodal contracts R and L may be reused as scratch.
+            mul!(ws.observer_scratch,old_p,ws.mode_source[:,:,2])
+            mul!(R,ws.observer_scratch,old_p')
+            unpack_hermitian!(L,normalized[:,1,e,k])
+            R .= (-im).*R .- L
+            diff,base = sum(abs2,R),sum(abs2,L)
+        end
+    end
+    return (n,empty,jump,num,dyson,cavity,psd[1],psd[2],psd[3],diff,base)
+end
+
+function nodal_image(p,total,plan,anchor;previous=nothing,normalized=nothing,observe=_->nothing,
+        counter=nothing,workers=1,retain_retarded=true)
     (;r,ne,nk,nb,nz,geo) = p
+    workers>0 || throw(ArgumentError("positive worker count required"))
+    slots = min(ne,workers,Threads.nthreads(:default))
     m = size(p.h,1)
     comp = p.density_scale
     j0 = p.current_scale
     stage_is_initial = isnothing(previous)
     packed = Array{Float64}(undef,r^2,2,ne,nk)
-    ret = Array{ComplexF64}(undef,r,r,ne,nk)
+    # The input retarded ring is needed for the spectral sum only. The
+    # rK response is stored separately in the full mode space.
+    ret = Array{ComplexF64}(undef,r,r,ne,retain_retarded ? nk : 1)
     cavities = Array{ComplexF64}(undef,nb,nb,3,3,ne,nk)
     stored_response = stage_is_initial ? Array{ComplexF64}(undef,r,m,ne,nk) : nothing
     curr = zeros(nz+1,2)
     number,holes = 0.,0.
     metric = spectral_completeness(geo)
-    base = centered_basis(geo)
     gr_defect = zeros(nk)
     max_spectral_identity,max_number,max_dyson,max_cavity = 0.,0.,0.,0.
     min_psd = zeros(3)
-    ws = TailWorkspace(geo,counter)
+    spaces = [TailWorkspace(geo,counter) for _ in 1:slots]
+    profiles = zeros(nz+1,2,ne)
+    diagnostics = Vector{NTuple{11,Float64}}(undef,ne)
     rk_diff,rk_base = 0.,0.
-    minus_i_lesser = zeros(ComplexF64,r,r)
     @views for k in 1:nk
         spectral = zeros(ComplexF64,r,r)
-        source_ring = sample_packed_ring(plan,total[:,:,:,k],anchor[:,:,k])
+        # One translated source per ring, even with multiple energy workers.
+        source = sample_packed_ring(plan,total[:,:,:,k],anchor[:,:,k];compact=true)
+        ring_ret = ret[:,:,:,retain_retarded ? k : 1]
+        N._production_worker_ranges!(ne,slots;nested=true) do slot,lo,hi
+            for e in lo:hi
+                diagnostics[e] = _nodal_point!(spaces[slot],p,k,e,source,plan.rows,packed,ring_ret,
+                    cavities,stored_response,previous,normalized,profiles)
+            end
+        end
+        # The physical quadrature is reduced in its original k,E order.
         for e in 1:ne
-            sample_node!(ws,geo,p.en[e],p.h[:,:,k],p.hops[:,k],source_ring[:,:,:,e,:])
-            R,L,G = ws.local_green[:,:,1],ws.local_green[:,:,2],ws.local_green[:,:,3]
-            ret[:,:,e,k] = R
-            pack_hermitian!(packed[:,1,e,k],-im .* L)
-            pack_hermitian!(packed[:,2,e,k], im .* G)
-            parts = boundary_parts(ws,geo)
-            cavities[:,:,:,:,e,k] = parts
-            center = geo.center_modes
-            edge = dropdims(sum(parts;dims=4);dims=4)
-            s_r = inv(ws.d[center,center]-edge[:,:,1])
-            s_l = s_r*(ws.mode_source[center,center,2]+edge[:,:,2])*s_r'
-            s_g = s_r*(ws.mode_source[center,center,3]+edge[:,:,3])*s_r'
-            max_cavity = max(max_cavity, norm(s_r-ws.mode_green[center,center,1])/max(norm(s_r),1e-300),
-                norm(s_l-ws.mode_green[center,center,2])/max(norm(s_l),1e-300),
-                norm(s_g-ws.mode_green[center,center,3])/max(norm(s_g),1e-300))
-            max_dyson = max(max_dyson,norm(ws.d*ws.mode_green[:,:,1]-I)/sqrt(m))
+            n,empty,jump,num,dyson,cavity,pr,pl,pg,diff,base = diagnostics[e]
             weight = p.weights[e,k]
-            n,empty = imag(tr(L)),-imag(tr(G))
             number += weight*n
             holes += weight*empty
-            curr .+= (j0*weight).*ws.bond_profile
+            curr .+= (j0*weight).*profiles[:,:,e]
+            R = ring_ret[:,:,e]
             spectral .+= (im*p.we[e]/(2π)).*(R-R')
-            jump,num,packed_psd = node_contract(ws,geo)
             max_spectral_identity = max(max_spectral_identity,jump)
             max_number = max(max_number,num)
-            min_psd .= min.(min_psd,packed_psd)
-            if stage_is_initial
-                stored_response[:,:,e,k] .= base*ws.mode_green[:,:,1]
-            else
-                old_p = previous.response[:,:,e,k]
-                candidate = -im .* (old_p*ws.mode_source[:,:,2]*old_p')
-                unpack_hermitian!(minus_i_lesser,normalized[:,1,e,k])
-                rk_diff += weight*sum(abs2,candidate-minus_i_lesser)
-                rk_base += weight*sum(abs2,minus_i_lesser)
-            end
+            max_dyson = max(max_dyson,dyson)
+            max_cavity = max(max_cavity,cavity)
+            min_psd .= min.(min_psd,(pr,pl,pg))
+            rk_diff += weight*diff
+            rk_base += weight*base
         end
         gr_defect[k] = norm(spectral-metric)/norm(metric)
         observe((;k,spectral_defect=gr_defect[k]))
@@ -233,7 +296,7 @@ function nodal_image(p,total,plan,anchor;previous=nothing,normalized=nothing,obs
     if max(max_dyson,max_number,max_spectral_identity,max_cavity)>=1e-8 || minimum(min_psd)<-1e-9
         error("outer linked algebraic contracts failed: $raw")
     end
-    return (;occupation=packed,retarded=ret,response=stored_response,cavities,raw,number,holes,curr,
+    return (;occupation=packed,retarded=retain_retarded ? ret : nothing,response=stored_response,cavities,raw,number,holes,curr,
         rK=stage_is_initial ? 0. : sqrt(rk_diff/rk_base))
 end
 
@@ -263,7 +326,8 @@ function cavity_residuals(input,fresh,p)
     @views for k in 1:p.nk, e in 1:p.ne, side in 1:3, comp in 1:3
         w = p.weights[e,k]
         a = fresh[:,:,comp,side,e,k]
-        d[comp,side] += w*sum(abs2,a-input[:,:,comp,side,e,k])
+        old = input[:,:,comp,side,e,k]
+        d[comp,side] += w*sum(i->abs2(a[i]-old[i]),eachindex(a,old))
         b[comp,side] += w*sum(abs2,a)
     end
     return Dict(name=>sqrt.(d[:,i]./max.(b[:,i],1e-300)) for (i,name) in
@@ -305,11 +369,14 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
         throw(ArgumentError("chunk parallelism requires a built-in linked projector"))
     isnothing(quadrature) || projector === project_linked ||
         throw(ArgumentError("measured linked quadrature requires the resonance projector"))
+    # Ring and chunk workers are alternative projection policies; outside
+    # projection either budget can serve independent energy/channel tasks.
+    phase_workers = max(workers,chunk_workers)
     start = time()
     plan = CausalRows(p.en,shifted_queries(p.geo,p.en);support=p.support)
     anchor = dropdims(sum(p.const_by_channel;dims=4);dims=4)
     seed_total = dropdims(sum(seed;dims=5);dims=5)
-    input = nodal_image(p,seed_total,plan,anchor; counter,
+    input = nodal_image(p,seed_total,plan,anchor;counter,workers=phase_workers,retain_retarded=false,
         observe=record->observe((;stage=:input_nodal,record...)))
     projected_total, source_energy, source_support = if isnothing(input_projection)
         seed_total,p.en,p.support
@@ -318,7 +385,7 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
     end
     projected_input = projected_image(p,projected_total,anchor,:input_projected;
         projector,selected_rows,order,subdivisions,grading,workers,chunk_workers,quadrature,observe,
-        source_energy,source_support,counter)
+        source_energy,source_support,counter,retain_retarded=false)
     input_for_measure = isnothing(projected_input) ? input : projected_input
     normalized = similar(input.occupation)
     normalization = prepare_occupation!(normalized,input_for_measure,p)
@@ -329,7 +396,7 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
     end
     collision_occupation = projection_for_collision ? normalized : nodal_normalized
     source = Array{Float64}(undef,size(seed))
-    scatter_packed!(source,collision_occupation,p.v;tile,lo_occupation_transfer,
+    scatter_packed!(source,collision_occupation,p.v;tile,workers=phase_workers,lo_occupation_transfer,
         observe=record->observe((;stage=:collision,record...)))
     if !isnothing(direct_lo_displacement)
         isnothing(lo_occupation_transfer) ||
@@ -339,15 +406,15 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
     end
     balances = local_collision_balance(p,collision_occupation,source)
     fresh_total = dropdims(sum(source;dims=5);dims=5)
-    fresh = nodal_image(p,fresh_total,plan,anchor;previous=input,normalized=nodal_normalized,counter,
+    fresh = nodal_image(p,fresh_total,plan,anchor;previous=input,normalized=nodal_normalized,counter,workers=phase_workers,
         observe=record->observe((;stage=:fresh_nodal,record...)))
     projected_fresh = projected_image(p,fresh_total,anchor,:fresh_projected;
         projector,selected_rows,order,subdivisions,grading,workers,chunk_workers,quadrature,observe,counter)
-    residuals = source_residual(seed,source,p,plan)
+    residuals = source_residual(seed,source,p,plan;workers=phase_workers)
     boundary = cavity_residuals(input.cavities,fresh.cavities,p)
     summary = Dict{String,Any}(
-        "voltage_meV_per_period"=>p.geo.voltage*100,"dimensions"=>[p.ne,p.nk,p.r,p.nb],
-        "physical_E_measure_meV"=>100sum(p.we),"physical_radial_measure"=>sum(p.wk),
+        "voltage_meV_per_period"=>p.geo.voltage*(1000p.energy_scale_eV),"dimensions"=>[p.ne,p.nk,p.r,p.nb],
+        "physical_E_measure_meV"=>(1000p.energy_scale_eV)*sum(p.we),"physical_radial_measure"=>sum(p.wk),
         "LO_weighted_adjoint_relative"=>p.shift_error,
         "LO_occupation_transfer"=>!isnothing(direct_lo_displacement) ? "direct shifted Dyson arguments" :
             (isnothing(lo_occupation_transfer) ?
@@ -374,10 +441,11 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
 end
 
 function projected_image(p,total,anchor,stage;projector,selected_rows,order,subdivisions,
-        grading,workers,chunk_workers,quadrature,observe,source_energy=p.en,source_support=p.support,counter=nothing)
+        grading,workers,chunk_workers,quadrature,observe,source_energy=p.en,source_support=p.support,
+        counter=nothing,retain_retarded=true)
     isnothing(projector) && return nothing
     occupation = similar(total,p.r^2,2,p.ne,p.nk)
-    retarded = Array{ComplexF64}(undef,p.r,p.r,p.ne,p.nk)
+    retarded = retain_retarded ? Array{ComplexF64}(undef,p.r,p.r,p.ne,p.nk) : nothing
     return linked_projected_stage!(occupation,p,total,anchor;retarded,projector,selected_rows,
         order,subdivisions,grading,workers,chunk_workers,quadrature,source_energy,source_support,counter,
         observe=record->observe((;stage,record...)))

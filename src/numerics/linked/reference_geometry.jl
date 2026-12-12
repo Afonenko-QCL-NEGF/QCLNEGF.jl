@@ -74,5 +74,5 @@ function linked_reference_problem(geometry, p, s, grids, kernels, anchor)
     return LinkedProblem(grids.ε,grids.wᴱ,grids.wᵏ,geometry.modes,geometry.block_width,
         geometry.offsets,geometry.voltage,geometry.reach,geometry.hamiltonian,geometry.hops,
         anchor,kernels;spin_degeneracy=p.g_s,current_scale=ustrip(u"A/cm^2",s.J₀),
-        density_scale=inv(s.L₀_m^2 * 1e4),target_dimless=physics.Nᴰ²ᴰ)
+        density_scale=inv(s.L₀_m^2 * 1e4),target_dimless=physics.Nᴰ²ᴰ,energy_scale_eV=s.E₀_eV)
 end

@@ -39,9 +39,10 @@ function projected_bond_profile(p,result,k,weight)
         @views for e in 1:p.ne
             integrated .+= measure[e].*moments[:,:,component+1,e]
         end
-        coordinate=q*integrated*q'
-        for i in 1:p.nz-1
-            cur[i+1,component]=2j0*p.hops[i+1,k]*real(coordinate[i+1,i])
+        # Only the first subdiagonal of Q * integrated * Q' is observed.
+        projected = q*integrated
+        @views for i in 1:p.nz-1
+            cur[i+1,component]=2j0*p.hops[i+1,k]*real(dot(q[i,:],projected[i+1,:]))
         end
     end
     left_raw,right_raw=-sum(result.seams[1,2,:]),sum(result.seams[1,1,:])
@@ -82,8 +83,13 @@ function linked_projected_stage!(occupation,p,total,anchor;retarded=nothing,
     chunk_workers == 1 || workers == 1 ||
         throw(ArgumentError("use ring or chunk parallelism for linked sampling"))
     workers=min(workers,Threads.nthreads(:default),nk)
-    N._production_worker_ranges!(nk,workers; nested=true) do _, first_k,last_k
-        for k in first_k:last_k
+    # Adaptive rings cost different numbers of Dyson solves. Claim one ring
+    # at a time; each has a fixed result slot and the reduction below stays ordered.
+    next_ring = Threads.Atomic{Int}(1)
+    N._production_worker_ranges!(workers,workers;nested=true) do _,_,_
+        while true
+            k = Threads.atomic_add!(next_ring,1)
+            k <= nk || break
             started=time()
             static=anchor[:,:,k]
             layout=CausalGeometry(source_energy,source_support,static,

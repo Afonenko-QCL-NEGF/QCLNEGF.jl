@@ -202,19 +202,23 @@ function accumulate_linked_chunk!(out, results, rule, indices, storage, hats, wk
     return nothing
 end
 
+function _linked_accumulator(tail,storage,nc,project)
+    rank = size(first(tail.bases),1)
+    return (; spectrum=zeros(ComplexF64,rank,rank), occupied=zeros(nc), holes=zeros(nc),
+        seams=zeros(3,2,nc), seam_lesser=zeros(2),
+        moments=project ? zeros(ComplexF64,rank,rank,3,length(storage)) : nothing)
+end
+
 function integrate_linked(ring,tail,h,hops,rule,wk; chunksize=256, project=false,
         sampler=sample_operator!, storage=ring.geometry.energy, chunk_workers=1,
         sampler_factory=nothing, counter=nothing)
     ε=ring.geometry.energy
     nc=length(ε)-1
-    rank=size(first(tail.bases),1)
     chunksize > 0 && chunk_workers > 0 || throw(ArgumentError("invalid linked chunk size or worker count"))
     chunk_workers == 1 || sampler === sample_operator! || !isnothing(sampler_factory) ||
         throw(ArgumentError("parallel linked sampling requires a factory for independent samplers"))
     hats = linked_projection_weights(storage, ε)
-    out = (; spectrum=zeros(ComplexF64,rank,rank), occupied=zeros(nc), holes=zeros(nc),
-        seams=zeros(3,2,nc), seam_lesser=zeros(2),
-        moments=project ? zeros(ComplexF64,rank,rank,3,length(storage)) : nothing)
+    out = _linked_accumulator(tail,storage,nc,project)
     chunks = (i:min(i+chunksize-1,length(rule.points)) for i in 1:chunksize:length(rule.points))
     if chunk_workers == 1
         ws = TailWorkspace(tail,counter)
@@ -237,10 +241,14 @@ function integrate_linked(ring,tail,h,hops,rule,wk; chunksize=256, project=false
             end
         end
     end
+    return _finish_projection(out,tail,hats,wk)
+end
+
+function _finish_projection(out,tail,hats,wk)
     metric=spectral_completeness(tail)
-    if project
+    if !isnothing(out.moments)
         for (tag, sign, raw) in ((2,1,out.occupied),(3,-1,out.holes))
-            restored = sum(hats[e]*wk*sign*imag(tr(view(out.moments,:,:,tag,e))) for e in eachindex(storage))
+            restored = sum(hats[e]*wk*sign*imag(tr(view(out.moments,:,:,tag,e))) for e in eachindex(hats))
             isapprox(restored,sum(raw);rtol=1e-11,atol=1e-16) ||
                 error("linked nodal mass projection changed kinetic trace for component $(tag-1)")
         end
@@ -258,6 +266,18 @@ function project_linked(ring,tail,h,hops,wk;subdivisions=1,order=12,grading=true
         sampler_factory=nothing, quadrature=nothing, counter=nothing)
     poles=include_storage_knots(ring.geometry.energy,storage) do
         scan_poles(ring,tail,h;subdivisions)
+    end
+    if !isnothing(quadrature) && chunk_workers==1
+        # The adaptive estimator already solves every accepted node. Consume
+        # its high-order values while they are live, in the same energy order.
+        hats = linked_projection_weights(storage,ring.geometry.energy)
+        out = _linked_accumulator(tail,storage,length(ring.geometry.energy)-1,true)
+        accept = (samples,rule)->accumulate_linked_chunk!(out,samples,rule,
+            eachindex(rule.points),storage,hats,wk)
+        rule = adaptive_linked_rule(ring,tail,h,hops,poles,order,quadrature;
+            grading,sampler,counter,accept)
+        result = _finish_projection(out,tail,hats,wk)
+        return (;result,poles,rule)
     end
     rule=isnothing(quadrature) ? resonance_rule(ring,poles,order;grading) :
         adaptive_linked_rule(ring,tail,h,hops,poles,order,quadrature;grading,sampler,counter)
