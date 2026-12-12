@@ -24,20 +24,38 @@ function _linked_interface_probes(p, s, grids)
     return probes, correlation
 end
 
+function _continuum_lo_covariance(distance, q, screening, lo_scale)
+    decay = hypot(q,screening)
+    # В lo_scale уже входит 1/(2π) из продольной меры.
+    return (π * lo_scale / decay) .* exp.(-decay .* distance)
+end
+
 """
     linked_reference_kernels(physical, scales, grids, profiles, frame, scattering;
                              angular_tolerance=nothing, angular_depth=14,
-                             longitudinal_tolerance=nothing, roughness=:gaussian)
+                             longitudinal_tolerance=nothing, roughness=:gaussian,
+                             lo_longitudinal=:axis)
 
 Build the five linked collision kernels before projection of the coordinate
 fields. Momentum averaging uses the supplied uniform angular nodes or a
 positive locally refined rule. Donors enter with their physical cell widths.
 This path uses bulk LO phonons, fixed screened Coulomb vertices, a thermal LO
 population and independent interface roughness.
+
+При `lo_longitudinal=:axis` интеграл по продольному импульсу фонона
+использует конечную ось, опционально с уточнением. При `:continuum`
+вместо этой квадратуры берётся аналитическое преобразование Фурье на
+всей прямой при тех же координатах узлов. Возвращаемые ось и веса в
+этом случае пусты. Правило по азимутальному углу задаётся независимо.
 """
 function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
         angular_tolerance::Union{Nothing,Real}=nothing, angular_depth::Int=14,
-        longitudinal_tolerance::Union{Nothing,Real}=nothing,roughness::Symbol=:gaussian)
+        longitudinal_tolerance::Union{Nothing,Real}=nothing,roughness::Symbol=:gaussian,
+        lo_longitudinal::Symbol=:axis)
+    continuum = lo_longitudinal === :continuum
+    lo_longitudinal === :axis ||
+        (continuum && scattering.LO && isnothing(longitudinal_tolerance)) ||
+        throw(ArgumentError("choose a finite LO axis or analytic bulk LO without a qz tolerance"))
     roughness in (:gaussian,:exponential) ||
         throw(ArgumentError("linked interface roughness must be gaussian or exponential"))
     nz,nk = length(grids.x),length(grids.κ)
@@ -62,7 +80,8 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
         ustrip(u"m^3",p.Ω₀)*ustrip(u"J",p.ΔV_alloy)^2 .* profiles.x_Al .*
             (1 .- profiles.x_Al) ./ local_scale : zeros(nz)
     probes, correlation = scattering.IFR ? _linked_interface_probes(p,s,grids) : (zeros(0,nz),0.)
-    phases = cis.(grids.x * transpose(grids.qᶻ))
+    phases = !continuum && scattering.LO ? cis.(grids.x * transpose(grids.qᶻ)) : nothing
+    separation = continuum ? abs.(grids.x .- transpose(grids.x)) : nothing
     e,ε0 = RefOps._electron_charge(),RefOps._epsilon_zero()
     physics = N._scaled_physics(p,s)
     phonon = ustrip(u"J",p.ħωᴸᴼ)
@@ -77,7 +96,8 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
     impurity_scale = e^2/(2ε0*p.ε_s*E0)
     lo_weights(q) = lo_scale .* grids.wᑫᶻ ./ (q^2 .+ grids.qᶻ.^2 .+ physics.qᴸᴼ_s^2)
     lo_form(coefficients) = (phases .* transpose(coefficients)) * phases'
-    lo_at(q) = lo_form(lo_weights(q))
+    lo_at(q) = continuum ?
+        _continuum_lo_covariance(separation,q,physics.qᴸᴼ_s,lo_scale) : lo_form(lo_weights(q))
     function impurity_at(q)
         factor = exp.(-q .* distances) .* transpose(sqrt.(donor[sites]))
         return (impurity_scale/(q+physics.q_s))^2 .* (factor * factor')
@@ -101,7 +121,7 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
     end
     for kout in 1:nk, kin in 1:kout
         if scattering.LO
-            value = isnothing(angular_tolerance) ?
+            value = !continuum && isnothing(angular_tolerance) ?
                 lo_form(average(lo_weights,kin,kout,1)) : average(lo_at,kin,kout,1)
             lo[:,:,kin,kout] .= lo[:,:,kout,kin] .= value
         end
@@ -117,7 +137,9 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
     bose = scattering.LO ? RefOps._thermal_lo_occupation(p) : 0.
     kernel = LocalCollisionKernels(frame,grids.wᵏ,acoustic,alloy,probes,ifr,lo,impurity,
         transfer.plus,transfer.minus,bose)
-    return (;kernel,interface_sites=probes,
-        longitudinal=(;axis=grids.qᶻ,weights=grids.wᑫᶻ,diagnostic=longitudinal_diagnostic),
+    longitudinal = continuum ?
+        (;axis=Float64[],weights=Float64[],diagnostic=nothing,method=:continuum) :
+        (;axis=grids.qᶻ,weights=grids.wᑫᶻ,diagnostic=longitudinal_diagnostic)
+    return (;kernel,interface_sites=probes,longitudinal,
         angular_relative_errors=isnothing(angular_tolerance) ? nothing : errors)
 end
