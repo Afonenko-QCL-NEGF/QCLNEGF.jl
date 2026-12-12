@@ -2,16 +2,21 @@
 # energy points. There is no charge projection, occupation transfer or resampling.
 export linked_equilibrium_problem, linked_equilibrium, linked_free_step
 
-function _thermal_transfers(energy, phonon)
+function _thermal_spacing(energy, phonon)
     length(energy) ≥ 2 && all(isfinite,energy) && isfinite(phonon) && phonon > 0 ||
         throw(ArgumentError("finite energies and a positive phonon energy are required"))
     step = (last(energy)-first(energy))/(length(energy)-1)
     tol = 32eps(Float64)*maximum(abs,energy)
-    step > 2tol && all(x->abs(x-step) ≤ tol, diff(energy)) ||
+    step > 2tol && all(i->abs(energy[i]-energy[i-1]-step) ≤ tol, 2:length(energy)) ||
         throw(ArgumentError("thermal reference requires uniform energy cells"))
     n = round(Int,phonon/step)
     0 < n < length(energy) && abs(n*step-phonon) ≤ tol ||
         throw(ArgumentError("LO energy must span an integer number of cells inside the band"))
+    return step,n
+end
+
+function _thermal_transfers(energy, phonon)
+    step,n = _thermal_spacing(energy,phonon)
     i = 1:length(energy)-n
     plus = sparse(i, i .+ n, ones(length(i)), length(energy), length(energy))
     return (; n, plus, minus=copy(transpose(plus)), weights=fill(step,length(energy)))
@@ -21,7 +26,7 @@ end
 function _thermal_kernels(v, plus, minus)
     return typeof(v)(v.coordinate_frame, v.weights_k, v.acoustic, v.alloy,
         v.interface_probes, v.interface_pair, v.lo_covariance, v.impurity_covariance,
-        plus, minus, v.bose)
+        plus, minus, v.bose, v.la)
 end
 
 """
@@ -41,6 +46,7 @@ function linked_equilibrium_problem(geometry, physical, scales, grids, kernels, 
         throw(ArgumentError("equilibrium requires zero field and one bath temperature"))
     thermal_energy = ustrip(u"eV",CODATA.kᴮₑᵥ*physical.Tᴸ)/scales.E₀_eV
     phonon_energy = N.scaled_value(physical.ħωᴸᴼ,scales,:energy)
+    isnothing(kernels.la) || _check_la_model(kernels.la,physical,scales,grids)
     trf = _thermal_transfers(grids.ε, phonon_energy)
     exact = _thermal_kernels(kernels, trf.plus, trf.minus)
     measure = (; ε=grids.ε, wᴱ=trf.weights, wᵏ=grids.wᵏ)
@@ -58,6 +64,9 @@ function _thermal_stride(p, thermal_energy, phonon_energy)
     isapprox(p.v.bose,inv(expm1(phonon_energy/thermal_energy));rtol=64eps(Float64)) ||
         all(iszero,p.v.lo_covariance) ||
         throw(ArgumentError("LO Bose factor does not match the electronic temperature"))
+    la = p.v.la
+    isnothing(la) || (la.stride==t.n && isapprox(la.kT,thermal_energy;rtol=64eps(Float64))) ||
+        throw(ArgumentError("LA temperature or energy step changed"))
     all(ishermitian,eachslice(p.const_by_channel;dims=(3,4))) ||
         throw(ArgumentError("a Hermitian causal constant is required"))
     return t.n
@@ -104,6 +113,7 @@ function _thermal_spectral_scatter!(out,occ,p,μ,kT,stride,vertices=nothing)
             spatial && _scatter_lo!(occ[:,2,e,:],ker,ws)
             f,g = factors[e]
             for c in 2:length(COLLISION_CHANNELS), k in 1:p.nk
+                c==2 && !isnothing(ker.la) && continue
                 out[:,2,e,k,c] .= g .* out[:,1,e,k,c]
                 out[:,1,e,k,c] .*= f
             end
@@ -129,6 +139,11 @@ function _thermal_spectral_scatter!(out,occ,p,μ,kT,stride,vertices=nothing)
                 U .+= ((1+b)*g) .* occ[:,2,e-stride,k]
             end
         end
+    end
+    if !isnothing(ker.la)
+        # The spectrum is in slot 1. Both Fermi factors act on the incoming
+        # energy, including the thermal construction with packed vertices.
+        _scatter_la_packed!(view(out,:,:,:,:,2),occ,ker.la,workers,factors)
     end
     return out
 end

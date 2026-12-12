@@ -40,10 +40,11 @@ function restrict_linked_radial(candidate::LinkedProblem,candidate_nodes,retaine
     retained_nodes == candidate_nodes && return candidate
     weights = diff(linked_ring_area_edges(retained_nodes)) .* sum(candidate.wk)
     v = candidate.v
+    isnothing(v.la) || throw(ArgumentError("rebuild LA on the retained radial grid"))
     lo,impurity = v.lo_covariance[:,:,indices,indices],v.impurity_covariance[:,:,indices,indices]
     kernels = LocalCollisionKernels{typeof(lo),typeof(impurity)}(v.coordinate_frame,weights,
         v.acoustic,v.alloy,v.interface_probes,v.interface_pair[indices,indices],lo,impurity,
-        v.lo_plus,v.lo_minus,v.bose)
+        v.lo_plus,v.lo_minus,v.bose,nothing)
     return LinkedProblem(candidate.en,candidate.we,weights,candidate.geo.modes,candidate.nb,
         candidate.geo.offsets,candidate.geo.voltage,candidate.geo.reach,candidate.h[:,:,indices],
         candidate.hops[:,indices],candidate.const_by_channel[:,:,indices,:],kernels;

@@ -75,6 +75,11 @@ LinkedTransport.linked_fermi_seed
 [разделе о самосогласованности](../theory/09_scba.md).
 
 ```@docs
+LinkedTransport.InelasticLA
+LinkedTransport.la_storage
+LinkedTransport.linked_inelastic_la
+LinkedTransport.with_inelastic_la
+LinkedTransport.scatter_la_packed!
 LinkedTransport.linked_equilibrium_problem
 LinkedTransport.linked_equilibrium
 LinkedTransport.linked_free_step

@@ -12,6 +12,7 @@ struct LocalCollisionKernels{LO,IMP}
     lo_plus::SparseMatrixCSC{Float64,Int}
     lo_minus::SparseMatrixCSC{Float64,Int}
     bose::Float64
+    la::Union{Nothing,InelasticLA}
 end
 
 """Build local kernels from device-supplied spatial vertices and energy translations.
@@ -45,7 +46,7 @@ function LocalCollisionKernels(q, wk, acoustic, alloy, interface_sites, interfac
     return LocalCollisionKernels(Matrix{ComplexF64}(q), collect(Float64,wk),
         collect(Float64,acoustic),collect(Float64,alloy),Matrix{ComplexF64}(probes),
         Matrix{Float64}(interface_pair),lo_covariance,impurity_covariance,
-        sparse(Float64.(lo_plus)),sparse(Float64.(lo_minus)),Float64(bose))
+        sparse(Float64.(lo_plus)),sparse(Float64.(lo_minus)),Float64(bose),nothing)
 end
 
 function contract_spatial!(dest, fields, cov, weights, k_out)
@@ -109,6 +110,7 @@ function _scatter_elastic!(dest,green,ker,ws,c,e;spatial=true)
         end
     end
     @views for (channel,strength) in ((2,ker.acoustic),(5,ker.alloy))
+        channel==2 && !isnothing(ker.la) && continue
         qtemp .= (strength.*z_charge).*q
         mul!(reduced,q',qtemp)
         for kout in eachindex(wk)
@@ -270,6 +272,11 @@ function scatter_packed!(dest,green,ker::LocalCollisionKernels;tile=8,workers=1,
         transfers = ntuple(i->copy(transpose(sparse(lo_occupation_transfer[i]))),2)
         bose = 0.
     end
+    if !isnothing(ker.la)
+        isnothing(lo_occupation_transfer) ||
+            throw(ArgumentError("LA test requires exact unmodified LO translations"))
+        scatter_la_packed!(view(dest,:,:,:,:,2),green,ker.la;workers=slots)
+    end
     spaces = [_collision_workspace(ker) for _ in 1:slots]
     for c in 1:2, start in 1:tile:ne
         stop = min(start+tile-1,ne)
@@ -282,4 +289,22 @@ function scatter_packed!(dest,green,ker::LocalCollisionKernels;tile=8,workers=1,
         observe((occupation=c,last_energy=stop))
     end
     return dest
+end
+
+export with_inelastic_la
+
+"""Заменить выключенную LA неупругой на точной сетке LO для теплового теста."""
+function with_inelastic_la(v::LocalCollisionKernels,la::InelasticLA)
+    isnothing(v.la) && all(iszero,v.acoustic) ||
+        throw(ArgumentError("turn off elastic LA before attaching inelastic LA"))
+    v.coordinate_frame==la.frame && v.weights_k==la.weights_k &&
+        size(v.lo_plus,1)==length(la.energy) ||
+        throw(ArgumentError("LA frame or measure differs from linked kernels"))
+    t = _thermal_transfers(la.energy,la.stride*la.step)
+    isapprox(v.bose,inv(expm1(la.stride*la.step/la.kT));rtol=64eps(Float64)) ||
+        all(iszero,v.lo_covariance) ||
+        throw(ArgumentError("LO bath temperature differs from LA"))
+    return typeof(v)(v.coordinate_frame,v.weights_k,v.acoustic,v.alloy,
+        v.interface_probes,v.interface_pair,v.lo_covariance,v.impurity_covariance,
+        t.plus,t.minus,v.bose,la)
 end

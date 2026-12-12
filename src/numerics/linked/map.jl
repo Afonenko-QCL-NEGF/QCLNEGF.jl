@@ -47,6 +47,14 @@ function LinkedProblem(energy, energy_weights, radial_weights, modes, block_widt
     all(s->isfinite(s) && s>0,(spin_degeneracy,current_scale,density_scale,target_dimless,energy_scale_eV)) ||
         throw(ArgumentError("invalid physical scales"))
     isfinite(voltage) || throw(ArgumentError("nonfinite period voltage"))
+    la = kernels.la
+    if !isnothing(la)
+        iszero(voltage) && la.energy==energy && isapprox(fill(la.step,ne),energy_weights;rtol=64eps(Float64)) ||
+            throw(ArgumentError("inelastic LA validation requires zero bias and unchanged equal cells"))
+        exact = _thermal_transfers(energy,la.stride*la.step)
+        kernels.lo_plus==exact.plus && kernels.lo_minus==exact.minus ||
+            throw(ArgumentError("incompatible LO and LA grids"))
+    end
     q = kernels.coordinate_frame
     nz,r = size(q)
     m = size(modes,2)
