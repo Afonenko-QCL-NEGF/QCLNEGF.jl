@@ -3,11 +3,12 @@ export linked_gauss_radial
 """
     linked_gauss_radial(grids, edges, orders)
 
-Replace the annular rule of an unmodified device grid by composite
-Gauss–Legendre quadrature in x=(κ/κ_max)^2. The supplied edges partition
-[0,1]. Each panel has its own order, with sum equal to the allocated number
-of rings. Nodes lie strictly inside the panels, and each weight includes
-κ dκ/(2π). Rebuild both the Hamiltonian and scattering kernels on this rule.
+Строит составную квадратуру Гаусса — Лежандра в переменной
+`x = (κ/κ_max)²` по исходной радиальной сетке с обоими концами.
+`edges` задаёт разбиение отрезка [0, 1], `orders` задаёт порядок на каждом
+интервале. Сумма порядков равна числу колец. Узлы лежат внутри интервалов,
+веса включают меру `κ dκ/(2π)`. Для возвращённой сетки заново соберите
+гамильтониан и ядра рассеяния.
 """
 function linked_gauss_radial(grids,edges,orders)
     length(edges)==length(orders)+1 && !isempty(orders) &&

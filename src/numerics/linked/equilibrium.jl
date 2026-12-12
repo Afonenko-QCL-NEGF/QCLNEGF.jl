@@ -27,11 +27,14 @@ end
 """
     linked_equilibrium_problem(geometry, physical, scales, grids, kernels, anchor)
 
-Finite, zero-bias window with open Dirichlet ends. Replace the usual trapezoid
-and hat transfers by equal energy cells (nodes at their centres) and a truncated
-exact LO permutation. Radial weights contain k dk/(2π), the energy measure is
-g_s ΔE/(2π). No extrapolation across either end of the band. The causal part
-uses the linear hats with a single cell taper at each edge, as in CausalRows.
+Готовит конечное окно с условиями Дирихле при нулевом поле и одинаковой
+температуре решётки и LO-фононов. Равномерные узлы энергии становятся
+центрами ячеек одинаковой ширины. LO-переход сдвигает индекс на целое
+число узлов. За пределами окна вклад переноса равен нулю. Радиальные веса
+учитывают `κ dκ/(2π)`, веса энергии включают спин и `Δε/(2π)`.
+При расчёте дисперсионной части линейные базисные функции спадают до нуля
+за один шаг у каждого края. Возвращает `problem`, `thermal_energy`,
+`phonon_energy` в единицах решателя и `energy_eV` в электронвольтах.
 """
 function linked_equilibrium_problem(geometry, physical, scales, grids, kernels, anchor)
     iszero(geometry.voltage) && physical.Tᴸ == physical.Tᴸᴼ ||
@@ -384,10 +387,12 @@ end
 """
     linked_free_step(p, src; chemical_potential, thermal_energy, phonon_energy, eta=0)
 
-One unfitted, unmixed Dyson → Keldysh → collision step. The supplied μ defines
-the audit reference and, only for η>0, a matched external regulator. Neither
-charge nor occupations are corrected. The returned source is ready for another
-free step. Positive power means energy transferred to the electrons.
+Выполняет один несмешанный шаг Дайсона, Келдыша и столкновений при
+фиксированном гамильтониане. Заполнение и заряд не корректируются.
+Химпотенциал задаёт опорное равновесие для диагностики и, только при
+`eta > 0`, заполнение дополнительного резервуара. Энергетические параметры
+безразмерны. Поле `source` содержит источник для следующего свободного
+шага. Положительная мощность означает приток энергии к электронам.
 """
 function linked_free_step(p::LinkedProblem,src;chemical_potential,thermal_energy,
         phonon_energy,eta=0.)
@@ -425,19 +430,25 @@ _thermal_gauss_passed(r) = r.r_P ≤ 1e-9 && r.neutrality ≤ 1e-10 && abs(r.mea
     linked_equilibrium(p; thermal_energy, phonon_energy, seed_broadening,
                        tolerance, max_dress, free_steps, ...)
 
-Construct a dressed FDT state on a common discrete measure. First obtain a
-thermal seed from an auxiliary width. At each subsequent iteration discard
-that width, solve one scalar number equation for the new dressed spectrum,
-and mix only collision sources. Three consecutive raw R,L,U channel residuals
-below tolerance are required for iteration convergence.
+Строит тепловое состояние на одетом спектре по одной дискретной мере.
+Затравочное уширение `seed_broadening` действует при инициализации.
+На каждом новом спектре решатель находит общий химпотенциал из уравнения
+числа и смешивает только источники рассеяния. Для `dressed_converged` нужны
+три последовательные итерации с несмешанными невязками всех компонент
+и всех каналов в пределах `tolerance`.
 
-If supplied, electrostatics=(;profiles,grids,scales) updates the periodic
-Hartree energy in the same fixed window basis. poisson_tolerance is an
-absolute energy in scaled units. The final free steps use the last fresh
-physical source without mixing, replacing L, or fitting μ. Convergence of the
-construction does not imply physical acceptance or grid convergence.
-An optional thread-safe mode_sink(e,k,R,L,U,A) borrows read-only matrices of
-the final free step, only during the callback. Distinct rings run concurrently.
+Для периодического Пуассона задайте `electrostatics=(;profiles,grids,scales)`
+и положительное число `poisson_steps`. Базис окна фиксирован.
+`poisson_tolerance` ограничивает абсолютное изменение энергии Хартри в
+единицах решателя. Закон Гаусса проверяется на использованном потенциале.
+Затем `free_steps` шагов с последним источником проверяют равновесие без
+смешивания, подстановки функции Ферми и подбора химпотенциала.
+Сходимость построения и точность дискретизации оцениваются отдельно.
+
+Обработчик `mode_sink(e,k,R,L,U,A)` получает индексы энергии и кольца
+и матрицы последнего свободного шага. Их можно читать только до возврата
+из вызова. Для хранения сделайте копии. Вызовы для разных колец могут
+выполняться параллельно.
 """
 function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_broadening,
         tolerance,max_dress::Int,free_steps::Int,mix=0.5,eta=0.,

@@ -3,11 +3,13 @@ export linked_sheet_profiles
 """
     linked_sheet_profiles(physical, numerical, scales, grids, donor_center)
 
-Place the entire ionized donor dose at one specified coordinate (a Unitful
-length) in the sole doped layer. The two surrounding cell centres receive
-nonnegative barycentric weights. Both their integrated charge and first
-moment are preserved, also on a nonuniform grid. The returned profiles are
-shared by the impurity covariance and periodic Poisson solve.
+Размещает весь ионизованный донорный лист в точке `donor_center`.
+Задайте координату как длину с единицей измерения. В структуре должен быть
+ровно один легированный слой. Два ближайших центра внутри него получают
+неотрицательные линейные веса, которые сохраняют дозу и положение центра
+тяжести на неравномерной сетке. Если координата совпадает с центром ячейки,
+весь лист попадает в неё. Используйте один профиль для расчёта примесного
+рассеяния и периодической задачи Пуассона.
 """
 function linked_sheet_profiles(p,n,s,grids,donor_center)
     count(layer->layer.doped,p.layers)==1 ||
