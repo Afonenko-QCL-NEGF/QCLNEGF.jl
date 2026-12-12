@@ -21,7 +21,10 @@ include("../support/common.jl")
     target = QCLNEGF._scaled_physics(p, s).Nᴰ²ᴰ
     @test dot(g.wˣ, profiles.Nᴰ) ≈ target rtol=2e-15
     physical_ND = maximum(profiles.Nᴰ) / s.L₀_m^3
-    @test physical_ND ≈ 1.5837466005e23 rtol=2e-9
+    # Грани легированного слоя совпадают с паспортными границами.
+    # Для концентрации в м⁻³ делим листовую плотность на толщину слоя в метрах.
+    @test sum(g.wˣ[145:163]) * s.L₀_m ≈ 2.90e-9 rtol=2e-9
+    @test physical_ND ≈ (4.5e14 / 2.90e-9) rtol=2e-9
 
     @test scaled_value(100u"meV", s, :energy) ≈ 1.0
     @test QCLNEGF.C₀ ==

@@ -44,40 +44,28 @@ q_i=r_i/\tau_i,\qquad q_{max}=\max_i q_i
 
 ## Явно разрешённое приближённое качество
 
-[`DiagnosticQualityPolicy`](@ref) допускает полезный результат со статусом
-`:approximate`, если строгая точность недостигнута, но полоса качества
-подтверждена. `converged` при этом остаётся ложным. В базовой YAML-конфигурации
-эта политика **включена**, тогда как прямой конструктор Julia
-`DiagnosticQualityPolicy()` по умолчанию имеет `enabled=false`.
-Фактическая конфигурация сохраняется Runner в `resolved_configuration.yaml`
-для прямого запуска или в `resolved_configuration.json` для рабочей точки
-научного плана.
+По умолчанию [`ConvergencePolicy`](@ref) задаёт `:strict_fail_fast`,
+а [`DiagnosticQualityPolicy`](@ref) отключает приближённую приёмку.
+Для разрешения раннего выхода внутреннего SCBA с `:approximate`
+явно задайте обе настройки.
 
-```yaml
-solver:
-  maximum_scba_iterations: 1600
-  maximum_poisson_iterations: 100
-  convergence:
-    minimum_scba_iterations: 2
-    required_consecutive_scba_passes: 3
-    minimum_poisson_iterations: 2
-    required_consecutive_poisson_passes: 2
-    stagnation_window: 200
-    stagnation_relative_improvement: 0.01
-    diagnostic_quality:
-      enabled: true
-      keldysh: 1.0e-3
-      self_energy: 1.0e-3
-      normalization: 1.0e-4
-      target_fixed_point: 1.0e-4
-      required_consecutive_passes: 3
-      strict_attempt_iterations: 8
-      coarse_wait_iterations: 64
-      observables: 1.0e-3
-      positivity: 1.0e-6
-      causality: 1.0e-10
-      outer_threshold: 1.0e-4
+```julia
+using QCLNEGF
+
+policy = ConvergencePolicy(
+    mode = :adaptive_working,
+    diagnostic_quality = DiagnosticQualityPolicy(enabled = true),
+)
+options = SolverOptions(convergence = policy)
 ```
+
+При `:research_continue` эта диагностика не даёт разрешения на
+`:approximate`. Внешний цикл может получить состояние с
+`status=:research_continue` и `quality=:unresolved`. У него нет
+подтверждения строгой сходимости.
+
+Ниже приведены пороги для показанного конструктора. При адаптации
+[рабочие допуски](../physics/numerical-policy.md) могут сужаться.
 
 Целевая полоса требует ``\max(r_K,r_\Sigma)<10^{-4}`` и всех остальных
 приближённых критериев. После её непрерывного подтверждения выполняется
@@ -93,7 +81,8 @@ solver:
 нормированные невязки; они не означают установленной ошибки тока или
 усиления в 0.1% или 0.01%.
 
-Приближённое внутреннее состояние допускается во внешний цикл Пуассона.
+Приближённое внутреннее состояние можно передать во внешний цикл Пуассона.
+Для строгой приёмки внешнего шага требуется `scba.converged=true`.
 Предупреждение `SCBA_APPROXIMATE_ACCEPTED` содержит номер внешнего этапа,
 сырые метрики, подписанное ``\lambda-1`` и применённые пороги. Итоговое
 состояние снова проверяется независимо: сначала строго, затем по
@@ -111,12 +100,10 @@ solver:
 | `quality_blocked` | неподвижная точка стабилизировалась, но отдельные условия допустимости не выполняются и не улучшаются |
 | `invalid_candidate` и нечисловые метрики | физически/численно недопустимое состояние |
 
-Завершение процесса и качество научного результата — разные поля.
-Независимая неудачная точка не должна останавливать исследование остальных
-случаев при `fail_fast=false`; явная отмена пользователя останавливает
-всю кампанию. Перенос начального состояния между разными рабочими точками
-разрешён только для строго принятых совместимых состояний. Приближённое
-продолжение **внутри** цикла Пуассона не снимает этого ограничения.
+Раздельно записывайте завершение процесса и качество решения.
+Для переноса начального состояния между рабочими точками проверяйте
+совместимость задач и статус принятого решения. Продолжение внутри цикла
+Пуассона само по себе не подтверждает пригодность состояния для другой точки.
 
 ## Застой и оставшийся бюджет
 

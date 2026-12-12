@@ -32,13 +32,12 @@ SCBAPhysicsWitness
 SCBAIteration
 SCBAResult
 OuterIteration
-SolverHistoryGrid
 NEGFSolution
 ConvergenceReport
 EnergyShiftPlan
 ProductionOptions
-ProductionObservation
 ProductionMemoryEstimate
+SolverHistoryGrid
 SolverMetric
 SolverEvent
 ProductionKernelOptions
@@ -47,6 +46,7 @@ ProductionKernelDiagnostics
 ProductionCache
 ProductionFFTHilbertPlan
 ProductionResidualWorkspace
+ProductionObservation
 ProductionSweepRecord
 ProductionSweepResult
 OpticalResponse
