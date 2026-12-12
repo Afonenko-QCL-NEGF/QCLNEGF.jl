@@ -263,12 +263,174 @@ end
 
 Пересчитать только LA на общих ячейках энергии. Обе матрицы имеют форму
 r² × 2 × E × k. Порядок компонент −iG<, iG>. За окном нулевое продолжение.
+При строго вещественной матрице базиса ранга больше единицы вещественный
+симметричный и мнимый кососимметричный блоки обрабатываются отдельно.
+Потоки делят диапазон выходных пар (k, E), включая границы соседних колец.
+При ненулевой мнимой части любого элемента базиса используется полная
+проекция. Оценка `la_storage` покрывает рабочие массивы обеих ветвей.
 """
 function scatter_la_packed!(dest,green,la::InelasticLA;workers::Integer=la.workers)
     return _scatter_la_packed!(dest,green,la,workers,nothing)
 end
 
-function _scatter_la_packed!(dest,green,la,workers,factors)
+# При строго вещественной Q столбцы B_ia и B_ai совпадают. Храним каждое
+# произведение один раз в порядке диагоналей и верхнего треугольника.
+function _la_real_products(q)
+    nz,r = size(q)
+    m = r*(r+1)÷2
+    B = Matrix{Float64}(undef,nz,m)
+    pair = Matrix{Int}(undef,r,r)
+    index = r
+    @inbounds for j in 1:r, i in 1:j
+        i==j || (index+=1)
+        pos = i==j ? i : index
+        pair[i,j] = pair[j,i] = pos
+        for z in 1:nz
+            B[z,pos] = real(q[z,i])*real(q[z,j])
+        end
+    end
+    return B,pair
+end
+
+function _la_real_workspace(nz,r,ne)
+    d = r^2
+    m = r*(r+1)÷2
+    # X и Y занимают столько же, сколько acted старого маршрута.
+    return (;m,tmp=Matrix{Float64}(undef,nz,m),G=Matrix{Float64}(undef,m,m),
+        sym=Matrix{Float64}(undef,m,m),skew=Matrix{Float64}(undef,d-m,d-m),
+        X=Matrix{Float64}(undef,d,ne),Y=Matrix{Float64}(undef,d,ne),
+        scratch=Vector{Float64}(undef,d))
+end
+
+function _la_real_vertex!(w,pair)
+    r = size(pair,1)
+    G = w.G
+    @inbounds for j in 1:r, i in 1:j
+        row = pair[i,j]
+        for a in 1:r
+            w.sym[row,a] = G[pair[i,a],pair[j,a]]
+        end
+        for b in 2:r, a in 1:b-1
+            col = pair[a,b]
+            u = G[pair[i,a],pair[j,b]]
+            v = G[pair[i,b],pair[j,a]]
+            w.sym[row,col] = u+v
+            i==j || (w.skew[row-r,col-r] = u-v)
+        end
+    end
+    return nothing
+end
+
+function _la_pack_columns!(w,green,span,c,kin,r)
+    @inbounds for e in span
+        for i in 1:r
+            w.X[i,e] = green[i,c,e,kin]
+        end
+        for i in 1:w.m-r
+            w.X[r+i,e] = green[r+2i-1,c,e,kin]
+            w.X[w.m+i,e] = green[r+2i,c,e,kin]
+        end
+    end
+end
+
+function _la_unpack_columns!(dest,w,lo,hi,r)
+    @inbounds for e in lo:hi, c in 1:2
+        for i in 1:2(w.m-r)
+            w.scratch[i] = dest[r+i,c,e]
+        end
+        for i in 1:w.m-r
+            dest[r+2i-1,c,e] = w.scratch[i]
+            dest[r+2i,c,e] = w.scratch[w.m-r+i]
+        end
+    end
+end
+
+# Для каждого выхода сначала идёт вклад снизу, затем сверху. При m=0
+# коэффициенты испускания и поглощения совпадают. Факторы Ферми берутся
+# от входной энергии. Малый хвост сохраняется независимо для L и U.
+function _la_real_shift!(dest,Y,lo,hi,m,em,ab,c,factors)
+    d,ne = size(Y)
+    weight_low,weight_high = c==1 ? (ab,em) : (em,ab)
+    @inbounds for high in max(lo,1+m):hi
+        low = high-m
+        if isnothing(factors)
+            @simd for i in 1:d
+                dest[i,c,high] += weight_low*Y[i,low]
+            end
+        else
+            f,u = factors[low]
+            @simd for i in 1:d
+                dest[i,1,high] += ab*(f*Y[i,low])
+                dest[i,2,high] += em*(u*Y[i,low])
+            end
+        end
+    end
+    @inbounds for low in lo:min(hi,ne-m)
+        high = low+m
+        if isnothing(factors)
+            @simd for i in 1:d
+                dest[i,c,low] += weight_high*Y[i,high]
+            end
+        else
+            f,u = factors[high]
+            @simd for i in 1:d
+                dest[i,1,low] += em*(f*Y[i,high])
+                dest[i,2,low] += ab*(u*Y[i,high])
+            end
+        end
+    end
+    return nothing
+end
+
+function _la_real_segment!(dest,green,la,B,pair,w,kout,lo,hi,factors)
+    d,_,ne,nk = size(green)
+    r = size(pair,1)
+    sym,skew = 1:w.m,w.m+1:d
+    M = length(la.emission)-1
+    span = max(1,lo-M):min(ne,hi+M)
+    fill!(view(dest,:,:,lo:hi),0.)
+    # На свободном шаге две независимые компоненты не делят занятие.
+    components = isnothing(factors) ? 2 : 1
+    @views for kin in 1:nk
+        p = _la_pair(kin,kout)
+        for c in 1:components
+            _la_pack_columns!(w,green,span,c,kin,r)
+            for t in eachindex(la.emission)
+                mul!(w.tmp,la.covariance[:,:,t,p],B)
+                mul!(w.G,B',w.tmp)
+                _la_real_vertex!(w,pair)
+                m = t-1
+                columns = max(1,lo-m):min(ne,hi+m)
+                mul!(w.Y[sym,columns],w.sym,w.X[sym,columns])
+                mul!(w.Y[skew,columns],w.skew,w.X[skew,columns])
+                em = la.weights_k[kin]*la.emission[t]
+                ab = la.weights_k[kin]*la.absorption[t]
+                _la_real_shift!(dest,w.Y,lo,hi,m,em,ab,c,factors)
+            end
+        end
+    end
+    _la_unpack_columns!(dest,w,lo,hi,r)
+    return nothing
+end
+
+function _la_real_scatter!(dest,green,la,slots,factors)
+    nz,r = size(la.frame)
+    ne,nk = length(la.energy),length(la.weights_k)
+    B,pair = _la_real_products(la.frame)
+    # Каждый выход (k,E) принадлежит одному потоку. На разрезе кольца
+    # оба читают соседние входы, но не суммируют частичные результаты.
+    N._production_worker_ranges!(nk*ne,slots;nested=true) do _,lo,hi
+        w = _la_real_workspace(nz,r,ne)
+        for k in cld(lo,ne):cld(hi,ne)
+            offset = (k-1)*ne
+            first_e,last_e = max(lo-offset,1),min(hi-offset,ne)
+            _la_real_segment!(view(dest,:,:,:,k),green,la,B,pair,w,k,first_e,last_e,factors)
+        end
+    end
+    return dest
+end
+
+function _scatter_la_packed!(dest,green,la,workers,factors; split=true)
     q = la.frame
     nz,r = size(q)
     nk,ne = length(la.weights_k),length(la.energy)
@@ -277,6 +439,9 @@ function _scatter_la_packed!(dest,green,la,workers,factors)
     !Base.mightalias(dest,green) && workers>0 ||
         throw(ArgumentError("LA requires distinct arrays and positive workers"))
     slots = min(workers,la.workers,Threads.nthreads(:default))
+    if split && r>1 && all(isreal,q)
+        return _la_real_scatter!(dest,green,la,slots,factors)
+    end
     B = reshape([q[z,i]*conj(q[z,a]) for z in 1:nz,i in 1:r,a in 1:r],nz,r^2)
     N._production_worker_ranges!(nk,slots;nested=true) do slot,lo,hi
         ws = _la_workspace(nz,r^2,ne)

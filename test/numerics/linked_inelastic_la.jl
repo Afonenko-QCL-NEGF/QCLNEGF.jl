@@ -132,14 +132,15 @@ function direct(G,la)
     # Независимая свёртка в z на каждой паре энергий и колец.
     ne = length(la.energy)
     n = length(la.emission)
-    A = zeros(ComplexF64,2,2,2,ne,3)
+    r = size(la.frame,2)
+    A = zeros(ComplexF64,r,r,2,ne,3)
     @views for c in 1:2, e in 1:ne, k in 1:3
         LT.unpack_hermitian!(A[:,:,c,e,k],G[:,c,e,k])
     end
-    packed = zeros(4)
+    packed = zeros(r^2)
     for k in 1:3, l in 1:3, j in 1:n
         C = la.covariance[:,:,j,LT._la_pair(k,l)]
-        op(X) = frame'*(C.*(frame*X*frame'))*frame
+        op(X) = la.frame'*(C.*(la.frame*X*la.frame'))*la.frame
         m = j-1
         em,ab = la.emission[j],la.absorption[j]
         for lo in 1:ne-m
@@ -217,12 +218,68 @@ function check_collision(la)
     @test all(iszero,result[:,1,:,:])
 end
 
+function real_inelastic_check(r)
+    q = ComplexF64[sqrt(2/5)*sinpi(z*j/5) for z in 1:4, j in 1:r]
+    la = LT.linked_inelastic_la(P,S,grid(16),q;opts...)
+    ne,nk = length(la.energy),length(la.weights_k)
+    rng = MersenneTwister(190+r)
+    source = zeros(r^2,2,ne,nk)
+    spectrum = fill(NaN,size(source))
+    @views for k in 1:nk, e in 1:ne, c in 1:2
+        x = randn(rng,ComplexF64,r,r)
+        LT.pack_hermitian!(source[:,c,e,k],x*x'+I)
+    end
+    spectrum[:,1,:,:] .= source[:,1,:,:]
+    # Малый хвост L должен сохраниться, даже когда g округляется к единице.
+    factors = [LT._thermal_pair(E,-700.,la.kT) for E in la.energy]
+    @test all(p->0 < p[1] < eps() && p[2]==1.,factors)
+    thermal = similar(source)
+    @views for e in 1:ne, c in 1:2
+        thermal[:,c,e,:] .= factors[e][c].*spectrum[:,1,e,:]
+    end
+    source[:,1,:,:] .*= 1e-28
+    initial = copy(source)
+    weights = LT.pack_fro_weights(r)
+    fro2(x) = sum(weights[i]*abs2(x[i]) for i in eachindex(weights))
+    for (X,G,f) in ((source,source,nothing),(spectrum,thermal,factors))
+        old = LT._scatter_la_packed!(similar(G),X,la,2,f;split=false)
+        expected,_ = direct(G,la)
+        first = LT.scatter_la_packed!(fill(NaN,size(G)),G,la;workers=1)
+        second = LT._scatter_la_packed!(fill(NaN,size(G)),X,la,2,f)
+        for actual in (old,first,second)
+            # У всех матриц свой масштаб, включая самые малые.
+            worst = 0.
+            @views for k in 1:nk, e in 1:ne, c in 1:2
+                ref = expected[:,c,e,k]
+                worst = max(worst,fro2(actual[:,c,e,k]-ref)/fro2(ref))
+            end
+            @test sqrt(worst) < 2e-12
+        end
+    end
+    @test source==initial
+    impulse = zeros(size(source))
+    impulse[1,1,1,1] = 1.
+    impulse[r,2,end,end] = 1.
+    result = LT.scatter_la_packed!(similar(impulse),impulse,la)
+    n = length(la.emission)
+    @test any(!iszero,result[:,1,n,:]) && all(iszero,result[:,1,n+1:end,:])
+    @test any(!iszero,result[:,2,end-n+1,:]) && all(iszero,result[:,2,1:end-n,:])
+    # Даже малая ненулевая фаза оставляет общий комплексный путь.
+    q[:,1] .*= cis(1e-9)
+    phased = LT.linked_inelastic_la(P,S,grid(16),q;opts...)
+    old = LT._scatter_la_packed!(similar(source),source,phased,2,nothing;split=false)
+    @test LT.scatter_la_packed!(similar(source),source,phased)==old
+end
+
 @testset "Inelastic LA. Normalization, shifts and conservation" begin
     la = plan(16)
     @testset "weights" weight_test()
     @testset "quadrature" refinement(la)
     @testset "input" bad_inputs(la)
     @testset "direct" check_collision(la)
+    @testset "Вещественный базис, ранг $r" for r in (2,3)
+        real_inelastic_check(r)
+    end
     A = make_spectra(la)
     G,μ = make_occupation(A,la)
     direct_result = LT.scatter_la_packed!(similar(G),G,la)
