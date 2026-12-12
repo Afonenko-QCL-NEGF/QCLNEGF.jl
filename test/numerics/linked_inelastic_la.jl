@@ -274,6 +274,11 @@ end
         max_dress=1,free_steps=2,eta=0.)
     fast = LT.linked_equilibrium(p;args...,seed_broadening=0.05,tolerance=1e-8,
         max_dress=1,free_steps=2,eta=0.,spectral_scatter=true,packed_vertices=true)
+    @test_throws ArgumentError LT.linked_equilibrium(p;args...,seed_broadening=0.05,
+        tolerance=1e-8,max_dress=1,free_steps=2,spectral_scatter=true,
+        packed_vertices=true,packed_kinetics=true)
+    @test_throws ArgumentError LT._scatter_kinetic_pair!(similar(out.source),
+        out.occupation,p.v,LT._packed_spatial_kernels(p.v),p.v.la.stride)
     @test fast.source ≈ out.source rtol=1e-11
     @test !out.dressed_converged
     @test maximum(out.construction.kms_relative) < 1e-10

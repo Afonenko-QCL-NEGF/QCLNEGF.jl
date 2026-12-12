@@ -54,6 +54,13 @@ end
     fast = LT.linked_equilibrium(p;args...,controls...,max_dress=100,eta=0.05,spectral_scatter=true)
     packed = LT.linked_equilibrium(p;args...,controls...,max_dress=100,eta=0.05,
         spectral_scatter=true,packed_vertices=true)
+    pair = LT.linked_equilibrium(p;args...,controls...,max_dress=100,eta=0.05,
+        spectral_scatter=true,packed_vertices=true,packed_kinetics=true)
+    @test pair.dressed_converged
+    @test getproperty.(pair.free,:collision_method)==[:packed_pair,:coordinate]
+    @test pair.source ≈ fixed.source rtol=1e-12
+    @test pair.occupation ≈ fixed.occupation rtol=1e-12
+    @test_throws ArgumentError LT.linked_equilibrium(p;args...,controls...,packed_kinetics=true)
     @test packed.dressed_converged
     @test packed.source ≈ fixed.source rtol=1e-12
     @test packed.occupation ≈ fixed.occupation rtol=1e-12
@@ -123,6 +130,19 @@ end
             p.const_by_channel[1,1,2,5] = 0.
             old[1,2,1,nk,2] = old[1,2,1,1,2]
         end
+        # Break FDT differently in every ring. The kinetic path may not
+        # reconstruct one occupation from the other or change the input.
+        @views for k in 1:nk
+            occ[:,1,:,k] .+= (0.03k) .* occ[:,2,:,k]
+            occ[:,2,:,k] .*= 1-0.03k
+        end
+        unmodified = copy(occ)
+        LT._thermal_scatter!(ref,occ,v)
+        LT._scatter_kinetic_pair!(packed,occ,v,vertices,pair.n)
+        @test unmodified == occ
+        @views for c in 1:5, e in 1:ne, part in 1:2
+            @test packed[:,part,e,:,c] ≈ ref[:,part,e,:,c] rtol=2e-14
+        end
         v.impurity_covariance[1,2,1,2] += 1.
         @test_throws ArgumentError LT._packed_spatial_kernels(v)
     end
@@ -148,7 +168,8 @@ end
         electrostatics=(;profiles,grids,scales=ScaleSystem()),
         poisson_mix=1.,poisson_tolerance=1e-11)
     fast = LT.linked_equilibrium(p;controls...,poisson_interval=1,
-        spectral_scatter=true,packed_vertices=true)
+        spectral_scatter=true,packed_vertices=true,packed_kinetics=true)
+    @test getproperty.(fast.free,:collision_method)==[:packed_pair,:packed_pair,:coordinate]
     @test fast.outer[2].early
     @test fast.outer[2].change ≤ controls.poisson_tolerance
     @test fast.outer[2].r_sigma > controls.tolerance

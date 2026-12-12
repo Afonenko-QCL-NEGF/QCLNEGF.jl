@@ -439,20 +439,26 @@ function _thermal_rK(p,occ,new,total,constant,μ,kT,eta,hartree)
     return sqrt(sum(norms[1,:])/max(sum(norms[2,:]),floatmin(Float64)))
 end
 
-function _thermal_free!(occ,new,p,src,pv,constant,μ,kT,eta,hartree;mode_sink=nothing)
+function _thermal_free!(occ,new,p,src,pv,constant,μ,kT,eta,hartree;mode_sink=nothing,
+        vertices=nothing,stride=0)
     total = _thermal_total(src,pv)
     metric = spectral_completeness(p.geo)
     records = Vector{NamedTuple}(undef,p.nk)
     Threads.@threads for k in 1:p.nk
         records[k] = _thermal_audit_ring!(occ,p,src,total,constant,μ,kT,eta,hartree,k,metric,mode_sink)
     end
-    _thermal_scatter!(new,occ,p.v)
+    if isnothing(vertices)
+        _thermal_scatter!(new,occ,p.v)
+    else
+        _scatter_kinetic_pair!(new,occ,p.v,vertices,stride)
+    end
     profile = sum(record.profile for record in records)
     current = sum(record.current for record in records)
     norms = sum(record.norms for record in records)
     errors = sqrt.(norms[1:2:5]./max.(norms[2:2:6],floatmin(Float64)))
     min_relative = reduce((a,b)->min.(a,b), (record.min_relative for record in records))
-    return (; profile,raw_sheet_cm2=sum(profile)*p.density_scale,
+    return (; collision_method=isnothing(vertices) ? :coordinate : :packed_pair,
+        profile,raw_sheet_cm2=sum(profile)*p.density_scale,
         projected_sheet_cm2=sum(record.projected for record in records)*p.density_scale,
         r_number=abs(sum(profile)/p.target_dimless-1),
         r_K=_thermal_rK(p,occ,new,total,constant,μ,kT,eta,hartree),
@@ -526,7 +532,10 @@ _thermal_gauss_passed(r) = r.r_P ≤ 1e-9 && r.neutrality ≤ 1e-10 && abs(r.mea
 функциями заполнения до сдвига LO. Дополнительная опция `packed_vertices=true`
 заранее строит точные операторы LO и примесей на эрмитовых матрицах для
 симметричных по k ковариаций. Для их хранения нужно `8r⁴ nk(nk+1)` байт.
-Свободные шаги используют полный расчёт в координатах.
+При `packed_kinetics=true` начальное состояние и промежуточные свободные
+шаги используют эти же пространственные операторы для двух независимых
+компонент заполнения. Опция несовместима с неупругой LA. Последний шаг
+всегда выполняется в координатах.
 
 Для периодического Пуассона задайте `electrostatics=(;profiles,grids,scales)`
 и положительное число `poisson_steps`. Базис окна фиксирован.
@@ -550,7 +559,8 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
         tolerance,max_dress::Int,free_steps::Int,mix=0.5,eta=0.,
         electrostatics=nothing,poisson_steps::Int=0,poisson_tolerance=1e-7,
         poisson_mix=0.5,fft=false,observe=_->nothing,mode_sink=nothing,
-        spectral_scatter::Bool=false,poisson_interval::Int=0,packed_vertices::Bool=false)
+        spectral_scatter::Bool=false,poisson_interval::Int=0,packed_vertices::Bool=false,
+        packed_kinetics::Bool=false)
     stride = _thermal_stride(p,thermal_energy,phonon_energy)
     (poisson_interval == 0 || (0 < poisson_interval < max_dress && poisson_steps ≥ 2)) ||
         throw(ArgumentError("early Poisson updates require an interior interval and multiple cycles"))
@@ -563,6 +573,10 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
         throw(ArgumentError("supply Poisson profiles, grid and scales iff requested"))
     packed_vertices && !spectral_scatter &&
         throw(ArgumentError("packed vertices require spectral construction"))
+    packed_kinetics && !isnothing(p.v.la) &&
+        throw(ArgumentError("kinetic batching does not support inelastic LA"))
+    packed_kinetics && !packed_vertices &&
+        throw(ArgumentError("kinetic batching requires packed vertices"))
     vertices = packed_vertices ? _packed_spatial_kernels(p.v) : nothing
     pv = _thermal_pv(p;fft)
     constant = dropdims(sum(p.const_by_channel;dims=4);dims=4)
@@ -574,7 +588,11 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
     density = Array{Float64}(undef,p.nz,p.ne,p.nk)
     total = _thermal_total(src,pv)
     initial = _dress!(occ,p,total,constant,thermal_energy,seed_broadening,hartree;density)
-    _thermal_scatter!(src,occ,p.v)
+    if packed_kinetics
+        _scatter_kinetic_pair!(src,occ,p.v,vertices,stride)
+    else
+        _thermal_scatter!(src,occ,p.v)
+    end
     observe((;stage=:seed, μ=initial.μ, number=initial.number))
     history = NamedTuple[]
     outer = NamedTuple[]
@@ -646,7 +664,8 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
     free = NamedTuple[]
     for iteration in 1:free_steps
         report = _thermal_free!(occ,new,p,src,pv,constant,last_dressed.μ,
-            thermal_energy,eta,hartree;mode_sink=iteration==free_steps ? mode_sink : nothing)
+            thermal_energy,eta,hartree;mode_sink=iteration==free_steps ? mode_sink : nothing,
+            vertices=packed_kinetics && iteration<free_steps ? vertices : nothing,stride)
         if !isnothing(electrostatics)
             gauss = _thermal_gauss(electrostatics,potential,report.profile)
             poisson_converged &= _thermal_gauss_passed(gauss)

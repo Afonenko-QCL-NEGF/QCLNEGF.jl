@@ -223,28 +223,81 @@ function _packed_spatial_kernels(ker)
     return (;lo=first(projected),impurity=last(projected))
 end
 
-function _apply_spatial_kernels!(out,occ,wk,vertices)
-    # Split output rings and energy tiles. Each reduction over incoming
-    # rings is private to one task, with exactly one radial weight per input.
-    n = size(occ,3)
-    nk = length(wk)
-    parts = min(n,cld(Threads.nthreads(:default),nk))
-    count = nk*parts
+function _apply_spatial_columns!(phonon,impurity,source,wk,vertices,parts)
+    # Each worker owns a contiguous set of columns. Keep the existing
+    # ring partition for spectra. Kinetic batches can split between L and U.
+    n = size(source,2)
+    count = parts*length(wk)
     N._production_worker_ranges!(count,min(count,Threads.nthreads(:default));nested=true) do _,lo,hi
-        @views for m in lo:hi
-            j,part = mod1(m,nk),cld(m,nk)
-            E = (fld((part-1)*n,parts)+1):fld(part*n,parts)
-            phonon = occ[:,2,E,j]
-            impurity = out[:,1,E,j,3]
-            for i in 1:nk
-                A = occ[:,1,E,i]
+        @views for j in cld(lo,parts):cld(hi,parts)
+            offset = (j-1)*parts
+            first = fld(max(lo-1-offset,0)*n,parts)+1
+            last = fld(min(hi-offset,parts)*n,parts)
+            E = first:last
+            for i in eachindex(wk)
+                A = source[:,E,i]
                 β = i==1 ? 0. : 1.
-                mul!(phonon,vertices.lo[i,j],A,wk[i],β)
-                mul!(impurity,vertices.impurity[i,j],A,wk[i],β)
+                mul!(phonon[:,E,j],vertices.lo[i,j],A,wk[i],β)
+                mul!(impurity[:,E,j],vertices.impurity[i,j],A,wk[i],β)
             end
         end
     end
     return nothing
+end
+
+function _apply_spatial_kernels!(out,occ,wk,vertices)
+    parts = min(size(occ,3),cld(Threads.nthreads(:default),length(wk)))
+    @views _apply_spatial_columns!(occ[:,2,:,:],out[:,1,:,:,3],occ[:,1,:,:],wk,vertices,parts)
+end
+
+# Exact reciprocal integer shifts only. Visit each energy ladder along +m.
+# The predecessor has been overwritten, so preserve one packed vector.
+# The successor is still unshifted. The two tails are zero outside the band.
+function _shift_kinetic_ladders!(phonon,bose,stride)
+    d,_,ne,nk = size(phonon)
+    0 < stride < ne || throw(ArgumentError("kinetic LO shift must be inside the energy band"))
+    count = 2nk
+    N._production_worker_ranges!(count,min(count,Threads.nthreads(:default));nested=true) do _,lo,hi
+        previous = Vector{Float64}(undef,d)
+        for group in lo:hi
+            c,k = mod1(group,2),cld(group,2)
+            plus,minus = c==1 ? (1+bose,bose) : (bose,1+bose)
+            for first in 1:stride
+                fill!(previous,0)
+                for e in first:stride:ne
+                    @inbounds @simd for i in 1:d
+                        current = phonon[i,c,e,k]
+                        next = e+stride≤ne ? phonon[i,c,e+stride,k] : 0.
+                        phonon[i,c,e,k] = plus*next + minus*previous[i]
+                        previous[i] = current
+                    end
+                end
+            end
+        end
+    end
+    return phonon
+end
+
+# L and U are independent inputs. Their columns share one spatial operator
+# even away from FDT. Compute both at the incoming energy before translating.
+function _scatter_kinetic_pair!(out,occ,ker,vertices,stride)
+    isnothing(ker.la) || throw(ArgumentError("kinetic batching does not support inelastic LA"))
+    d,_,ne,nk = size(occ)
+    size(out)==(d,2,ne,nk,length(COLLISION_CHANNELS)) ||
+        throw(DimensionMismatch("invalid paired kinetic destination"))
+    phonon = view(out,:,:,:,:,1)
+    impurity = view(out,:,:,:,:,3)
+    _apply_spatial_columns!(reshape(phonon,d,2ne,nk),reshape(impurity,d,2ne,nk),
+        reshape(occ,d,2ne,nk),ker.weights_k,vertices,2ne)
+    _shift_kinetic_ladders!(phonon,ker.bose,stride)
+    count = 2ne
+    N._production_worker_ranges!(count,min(count,Threads.nthreads(:default));nested=true) do _,lo,hi
+        ws = _collision_workspace(ker;spatial=false)
+        for i in lo:hi
+            _scatter_elastic!(out,occ,ker,ws,mod1(i,2),cld(i,2);spatial=false)
+        end
+    end
+    return out
 end
 
 """Recompute all five local scattering mechanisms in bounded energy tiles.
