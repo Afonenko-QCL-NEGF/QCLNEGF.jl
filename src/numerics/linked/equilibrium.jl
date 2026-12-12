@@ -86,14 +86,73 @@ function _thermal_scatter!(out, occupation, v)
     return scatter_packed!(out,occupation,v; workers,tile=size(occupation,3))
 end
 
+# Construction only, after validating reciprocal integer shifts. A(E,k) is
+# stored in the first occupation slot. Reuse its coordinate projection for
+# all five channels, with K_LO[A] temporarily in the second slot. Neither
+# L nor U is reconstructed from the sum of the two collision sources.
+function _thermal_spectral_scatter!(out,occ,p,μ,kT,stride,vertices=nothing)
+    ker = p.v
+    n = p.ne
+    factors = [_thermal_pair(E,μ,kT) for E in p.en]
+    workers = min(n,Threads.nthreads(:default))
+    spatial = isnothing(vertices)
+    spatial || _apply_spatial_kernels!(out,occ,ker.weights_k,vertices)
+    N._production_worker_ranges!(n,workers;nested=true) do _,lo,hi
+        ws = _collision_workspace(ker;spatial)
+        @views for e in lo:hi
+            _scatter_elastic!(out,occ,ker,ws,1,e;spatial)
+            spatial && _scatter_lo!(occ[:,2,e,:],ker,ws)
+            f,g = factors[e]
+            for c in 2:length(COLLISION_CHANNELS), k in 1:p.nk
+                out[:,2,e,k,c] .= g .* out[:,1,e,k,c]
+                out[:,1,e,k,c] .*= f
+            end
+        end
+    end
+    # The energy translation acts on the incoming occupations. All rings
+    # at a given energy have the same f, g. Missing neighbours contribute zero.
+    b = ker.bose
+    N._production_worker_ranges!(n,workers;nested=true) do _,lo,hi
+        @views for e in lo:hi, k in 1:p.nk
+            L,U = out[:,1,e,k,1],out[:,2,e,k,1]
+            if e+stride ≤ n
+                f,g = factors[e+stride]
+                L .= ((1+b)*f) .* occ[:,2,e+stride,k]
+                U .= (b*g) .* occ[:,2,e+stride,k]
+            else
+                fill!(L,0)
+                fill!(U,0)
+            end
+            if e > stride
+                f,g = factors[e-stride]
+                L .+= (b*f) .* occ[:,2,e-stride,k]
+                U .+= ((1+b)*g) .* occ[:,2,e-stride,k]
+            end
+        end
+    end
+    return out
+end
+
+function _thermal_occupations!(occ,p,μ,kT)
+    Threads.@threads for k in 1:p.nk
+        @views for e in 1:p.ne
+            f,g = _thermal_pair(p.en[e],μ,kT)
+            occ[:,2,e,k] .= g .* occ[:,1,e,k]
+            occ[:,1,e,k] .*= f
+        end
+    end
+    return occ
+end
+
 _thermal_pv(p; fft=false) = packed_pv(p.en,p.support;fft)
 
-function _thermal_total(src, pv)
-    r2,_,ne,nk,nc = size(src)
-    total = zeros(r2,3,ne,nk)
-    Threads.@threads for k in 1:nk
+_thermal_total(src,pv) = _thermal_total!(similar(src,size(src,1),3,size(src,3),size(src,4)),src,pv)
+
+function _thermal_total!(total,src,pv)
+    Threads.@threads for k in axes(src,4)
         @views begin
-            for c in 1:nc
+            total[:,1:2,:,k] .= src[:,:,:,k,1]
+            for c in 2:size(src,5)
                 total[:,1:2,:,k] .+= src[:,:,:,k,c]
             end
             mul_packed_pv!(total[:,3,:,k],total[:,1,:,k]+total[:,2,:,k],pv)
@@ -148,8 +207,8 @@ end
 
 # Construction only. Solve N(μ)=N_D on each new retarded spectrum, using
 # the actual coordinate trace in the central period, not the total mode count.
-function _dress!(occ,p,total,constant,kT,eta,hartree)
-    density = zeros(p.nz,p.ne,p.nk)
+function _dress!(occ,p,total,constant,kT,eta,hartree;spectral=false,
+        density=Array{Float64}(undef,p.nz,p.ne,p.nk))
     count = p.ne*p.nk
     N._production_worker_ranges!(count,min(count,Threads.nthreads(:default));nested=true) do _,lo,hi
         ws = TailWorkspace(p.geo)
@@ -174,18 +233,30 @@ function _dress!(occ,p,total,constant,kT,eta,hartree)
     projected = 0.
     @views for e in 1:p.ne
         f,g = _thermal_pair(p.en[e],μ,kT)
-        occ[:,2,e,:] .= g.*occ[:,1,e,:]
-        occ[:,1,e,:] .*= f
+        if !spectral
+            occ[:,2,e,:] .= g.*occ[:,1,e,:]
+            occ[:,1,e,:] .*= f
+        end
         for k in 1:p.nk
             profile .+= f.*density[:,e,k]
-            projected += p.weights[e,k]*sum(occ[1:p.r,1,e,k])
+            projected += p.weights[e,k]*(spectral ? f : 1.)*sum(occ[1:p.r,1,e,k])
         end
     end
     return (; μ,number,projected,profile)
 end
 
-_thermal_weighted_residual(old,new,p,pv) =
-    packed_source_residual(old,new,p,pv; workers=Threads.nthreads(:default))
+_thermal_weighted_residual(old,new,p,pv;collapse_local=false) =
+    packed_source_residual(old,new,p,pv;workers=Threads.nthreads(:default),collapse_local)
+
+function _thermal_mix!(source,new,mix)
+    workers = min(length(source),Threads.nthreads(:default))
+    N._production_worker_ranges!(length(source),workers;nested=true) do _,lo,hi
+        @inbounds @simd for i in lo:hi
+            source[i] = (1-mix)*source[i] + mix*new[i]
+        end
+    end
+    return source
+end
 
 # L = -iG<, U = iG>. The sign and orientation match observe_profile!,
 # which uses G< = iL on the (z+1,z) bond.
@@ -435,12 +506,22 @@ _thermal_gauss_passed(r) = r.r_P ≤ 1e-9 && r.neutrality ≤ 1e-10 && abs(r.mea
 На каждом новом спектре решатель находит общий химпотенциал из уравнения
 числа и смешивает только источники рассеяния. Для `dressed_converged` нужны
 три последовательные итерации с несмешанными невязками всех компонент
-и всех каналов в пределах `tolerance`.
+и всех каналов в пределах `tolerance`. При `spectral_scatter=true` на этапе
+построения ядра применяются один раз к спектру, затем взвешиваются обеими
+функциями заполнения до сдвига LO. Дополнительная опция `packed_vertices=true`
+заранее строит точные операторы LO и примесей на эрмитовых матрицах для
+симметричных по k ковариаций. Для их хранения нужно `8r⁴ nk(nk+1)` байт.
+Свободные шаги используют полный расчёт в координатах.
 
 Для периодического Пуассона задайте `electrostatics=(;profiles,grids,scales)`
 и положительное число `poisson_steps`. Базис окна фиксирован.
 `poisson_tolerance` ограничивает абсолютное изменение энергии Хартри в
 единицах решателя. Закон Гаусса проверяется на использованном потенциале.
+При `poisson_interval>0` первые две трети бюджета циклов допускают
+обновление потенциала через указанное число внутренних итераций. Эта
+фаза прерывается при росте невязки источников или приращения Хартри более
+чем в четыре раза между циклами. Итоговое условие по всем трём
+внутренним итерациям всегда проверяется при фиксированном потенциале.
 Затем `free_steps` шагов с последним источником проверяют равновесие без
 смешивания, подстановки функции Ферми и подбора химпотенциала.
 Сходимость построения и точность дискретизации оцениваются отдельно.
@@ -453,8 +534,11 @@ _thermal_gauss_passed(r) = r.r_P ≤ 1e-9 && r.neutrality ≤ 1e-10 && abs(r.mea
 function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_broadening,
         tolerance,max_dress::Int,free_steps::Int,mix=0.5,eta=0.,
         electrostatics=nothing,poisson_steps::Int=0,poisson_tolerance=1e-7,
-        poisson_mix=0.5,fft=false,observe=_->nothing,mode_sink=nothing)
-    _thermal_stride(p,thermal_energy,phonon_energy)
+        poisson_mix=0.5,fft=false,observe=_->nothing,mode_sink=nothing,
+        spectral_scatter::Bool=false,poisson_interval::Int=0,packed_vertices::Bool=false)
+    stride = _thermal_stride(p,thermal_energy,phonon_energy)
+    (poisson_interval == 0 || (0 < poisson_interval < max_dress && poisson_steps ≥ 2)) ||
+        throw(ArgumentError("early Poisson updates require an interior interval and multiple cycles"))
     all(isfinite,(eta,mix,tolerance,seed_broadening,poisson_tolerance,poisson_mix)) &&
         0 < mix ≤ 1 && 0 < tolerance < 1 && seed_broadening > 0 && eta ≥ 0 &&
         max_dress > 0 && free_steps > 0 && poisson_steps ≥ 0 &&
@@ -462,6 +546,9 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
         throw(ArgumentError("invalid dressing, regulator or iteration controls"))
     iszero(poisson_steps) == isnothing(electrostatics) ||
         throw(ArgumentError("supply Poisson profiles, grid and scales iff requested"))
+    packed_vertices && !spectral_scatter &&
+        throw(ArgumentError("packed vertices require spectral construction"))
+    vertices = packed_vertices ? _packed_spatial_kernels(p.v) : nothing
     pv = _thermal_pv(p;fft)
     constant = dropdims(sum(p.const_by_channel;dims=4);dims=4)
     src = zeros(p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS))
@@ -469,7 +556,9 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
     occ = zeros(p.r^2,2,p.ne,p.nk)
     hartree = zeros(ComplexF64,size(p.geo.metric))
     potential = zeros(p.nz)
-    initial = _dress!(occ,p,_thermal_total(src,pv),constant,thermal_energy,seed_broadening,hartree)
+    density = Array{Float64}(undef,p.nz,p.ne,p.nk)
+    total = _thermal_total(src,pv)
+    initial = _dress!(occ,p,total,constant,thermal_energy,seed_broadening,hartree;density)
     _thermal_scatter!(src,occ,p.v)
     observe((;stage=:seed, μ=initial.μ, number=initial.number))
     history = NamedTuple[]
@@ -477,16 +566,25 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
     last_dressed = initial
     dressed_converged = false
     poisson_converged = false
+    warm_cycles = iszero(poisson_interval) ? 0 : (2poisson_steps)÷3
+    previous_r = previous_change = Inf
     for cycle in 1:max(poisson_steps,1)
         passes = 0
+        early = false
         dressed_converged = false
         for iteration in 1:max_dress
             start = time_ns()
-            last_dressed = _dress!(occ,p,_thermal_total(src,pv),constant,thermal_energy,eta,hartree)
+            _thermal_total!(total,src,pv)
+            last_dressed = _dress!(occ,p,total,constant,thermal_energy,eta,hartree;
+                spectral=spectral_scatter,density)
             t1 = time_ns()
-            _thermal_scatter!(new,occ,p.v)
+            if spectral_scatter
+                _thermal_spectral_scatter!(new,occ,p,last_dressed.μ,thermal_energy,stride,vertices)
+            else
+                _thermal_scatter!(new,occ,p.v)
+            end
             t2 = time_ns()
-            residual = _thermal_weighted_residual(src,new,p,pv)
+            residual = _thermal_weighted_residual(src,new,p,pv;collapse_local=spectral_scatter)
             r = maximum(residual)
             isfinite(r) || error("nonfinite collision residual")
             record = (;cycle,iteration,μ=last_dressed.μ,number=last_dressed.number,
@@ -501,24 +599,34 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
                 src,new = new,src
                 break
             end
-            src .= (1-mix).*src .+ mix.*new
+            _thermal_mix!(src,new,mix)
+            if cycle ≤ warm_cycles && iteration == poisson_interval
+                early = true
+                break
+            end
         end
-        (isnothing(electrostatics) || !dressed_converged) && break
+        (isnothing(electrostatics) || !(dressed_converged || early)) && break
         (;profiles,grids,scales) = electrostatics
         used = _thermal_gauss(electrostatics,potential,last_dressed.profile)
         trial,ζ,linear_residual,neutrality = RefOps.solve_periodic_poisson(
             profiles,grids,scales,last_dressed.profile ./ grids.wˣ)
         change = maximum(abs,trial-potential)
-        record = (;cycle,change,ζ,linear_residual,used...)
+        r_sigma = last(history).r_sigma
+        if r_sigma > 4previous_r || change > 4previous_change || !early
+            warm_cycles = 0
+        end
+        previous_r,previous_change = r_sigma,change
+        record = (;cycle,change,ζ,linear_residual,used...,early,r_sigma)
         push!(outer,record)
         observe((;stage=:poisson,record...))
-        poisson_converged = change ≤ poisson_tolerance && linear_residual ≤ 1e-9 &&
+        poisson_converged = dressed_converged && change ≤ poisson_tolerance && linear_residual ≤ 1e-9 &&
             neutrality ≤ 1e-10 && _thermal_gauss_passed(used)
         (poisson_converged || cycle == poisson_steps) && break
         potential .+= poisson_mix.*(trial.-potential)
         sites = repeat(potential,length(p.geo.offsets))
         mul!(hartree,p.geo.modes',sites.*p.geo.modes)
     end
+    spectral_scatter && _thermal_occupations!(occ,p,last_dressed.μ,thermal_energy)
     construction = _thermal_moments(p,src,occ,last_dressed.μ,thermal_energy)
     free = NamedTuple[]
     for iteration in 1:free_steps
@@ -527,7 +635,9 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
         if !isnothing(electrostatics)
             gauss = _thermal_gauss(electrostatics,potential,report.profile)
             poisson_converged &= _thermal_gauss_passed(gauss)
-            report = (;report...,gauss)
+            (;profiles,grids,scales) = electrostatics
+            trial = first(RefOps.solve_periodic_poisson(profiles,grids,scales,report.profile ./ grids.wˣ))
+            report = (;report...,gauss=(;gauss...,change=maximum(abs,trial-potential)))
         end
         push!(free,report)
         observe((;stage=:free,iteration,raw_sheet_cm2=report.raw_sheet_cm2,

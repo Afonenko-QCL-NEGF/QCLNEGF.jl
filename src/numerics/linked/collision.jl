@@ -61,13 +61,14 @@ function contract_spatial!(dest, fields, cov, weights, k_out)
     return dest
 end
 
-function _collision_workspace(ker)
+function _collision_workspace(ker;spatial=true)
     nz,r = size(ker.coordinate_frame)
     nk = length(ker.weights_k)
     faces = size(ker.interface_probes,1)
-    return (;zbuf=zeros(ComplexF64,nz,nz),reduced=zeros(ComplexF64,r,r),
+    block = spatial ? nz : 0
+    return (;zbuf=zeros(ComplexF64,block,block),reduced=zeros(ComplexF64,r,r),
         qtemp=zeros(ComplexF64,nz,r),site_temp=zeros(ComplexF64,faces,r),
-        fields=Array{ComplexF64}(undef,nz,nz,nk),
+        fields=Array{ComplexF64}(undef,block,block,nk),
         occupation=zeros(ComplexF64,r,r),z_charge=zeros(Float64,nz),
         face_charge=zeros(Float64,faces,nk),charge=zeros(Float64,faces),
         shifted=zeros(Float64,r^2),reverse=zeros(Float64,r^2))
@@ -85,16 +86,22 @@ function _transfer_column!(out,green,c,e,k,transfer)
     return out
 end
 
-function _scatter_energy!(dest,green,ker,ws,c,e,forward,backward,bose)
-    (;zbuf,reduced,qtemp,site_temp,fields,occupation,z_charge,face_charge,charge,shifted,reverse) = ws
+function _scatter_elastic!(dest,green,ker,ws,c,e;spatial=true)
+    (;zbuf,reduced,qtemp,site_temp,fields,occupation,z_charge,face_charge,charge) = ws
     q,site,wk = ker.coordinate_frame,ker.interface_probes,ker.weights_k
     fill!(z_charge,0)
     @views for kin in eachindex(wk)
         unpack_hermitian!(occupation,green[:,c,e,kin])
         mul!(qtemp,q,occupation)
-        mul!(fields[:,:,kin],qtemp,q')
-        for z in eachindex(z_charge)
-            z_charge[z] += wk[kin]*real(fields[z,z,kin])
+        if spatial
+            mul!(fields[:,:,kin],qtemp,q')
+            for z in eachindex(z_charge)
+                z_charge[z] += wk[kin]*real(fields[z,z,kin])
+            end
+        else
+            for z in eachindex(z_charge)
+                z_charge[z] += wk[kin]*real(dot(q[z,:],qtemp[z,:]))
+            end
         end
         mul!(site_temp,site,occupation)
         for f in eachindex(charge)
@@ -116,11 +123,31 @@ function _scatter_energy!(dest,green,ker,ws,c,e,forward,backward,bose)
         site_temp .= charge.*site
         mul!(reduced,site',site_temp)
         pack_hermitian!(dest[:,c,e,kout,4],reduced)
+        spatial || continue
         contract_spatial!(zbuf,fields,ker.impurity_covariance,wk,kout)
         mul!(qtemp,zbuf,q)
         mul!(reduced,q',qtemp)
         pack_hermitian!(dest[:,c,e,kout,3],reduced)
     end
+    return nothing
+end
+
+function _scatter_lo!(out,ker,ws)
+    (;zbuf,reduced,qtemp,fields) = ws
+    q,wk = ker.coordinate_frame,ker.weights_k
+    @views for kout in eachindex(wk)
+        contract_spatial!(zbuf,fields,ker.lo_covariance,wk,kout)
+        mul!(qtemp,zbuf,q)
+        mul!(reduced,q',qtemp)
+        pack_hermitian!(out[:,kout],reduced)
+    end
+    return nothing
+end
+
+function _scatter_energy!(dest,green,ker,ws,c,e,forward,backward,bose)
+    _scatter_elastic!(dest,green,ker,ws,c,e)
+    (;qtemp,fields,occupation,shifted,reverse) = ws
+    q,wk = ker.coordinate_frame,ker.weights_k
     # The elastic site block is now dead. Reuse it for the shifted LO field.
     @views for kin in eachindex(wk)
         _transfer_column!(shifted,green,c,e,kin,forward)
@@ -132,11 +159,88 @@ function _scatter_energy!(dest,green,ker,ws,c,e,forward,backward,bose)
         mul!(qtemp,q,occupation)
         mul!(fields[:,:,kin],qtemp,q')
     end
-    @views for kout in eachindex(wk)
-        contract_spatial!(zbuf,fields,ker.lo_covariance,wk,kout)
-        mul!(qtemp,zbuf,q)
-        mul!(reduced,q',qtemp)
-        pack_hermitian!(dest[:,c,e,kout,1],reduced)
+    return _scatter_lo!(view(dest,:,c,e,:,1),ker,ws)
+end
+
+# Let B[z,i,a] = Q[z,i] * conj(Q[z,a]). With a spatial covariance C the
+# outgoing (i,j) element equals sum_ab (B' C B)[i,a,j,b] X[a,b]. A real
+# matrix on packed Hermitian inputs retains both real and imaginary parts.
+function _packed_vertex!(T,G,r)
+    row = 1
+    @inbounds for j in 1:r, i in 1:j
+        idx = i==j ? i : r + row
+        for a in 1:r
+            z = G[i,a,j,a]
+            T[idx,a] = real(z)
+            i==j || (T[idx+1,a] = imag(z))
+        end
+        col = r+1
+        for b in 2:r, a in 1:b-1
+            u,v = G[i,a,j,b],G[i,b,j,a]
+            T[idx,col] = real(u+v)
+            T[idx,col+1] = -imag(u-v)
+            if i!=j
+                T[idx+1,col] = imag(u+v)
+                T[idx+1,col+1] = real(u-v)
+            end
+            col += 2
+        end
+        i==j || (row += 2)
+    end
+    return T
+end
+
+function _packed_spatial_kernels(ker)
+    q = ker.coordinate_frame
+    nz,r = size(q)
+    nk = length(ker.weights_k)
+    pairs = [(i,j) for j in 1:nk for i in 1:j]
+    B = reshape([q[z,i]*conj(q[z,a]) for z in 1:nz,i in 1:r,a in 1:r],nz,r^2)
+    projected = map((ker.lo_covariance,ker.impurity_covariance)) do covariance
+        # The physical vertices are reciprocal in k. Reject asymmetric input
+        # to keep both the model and the memory reservation intact.
+        @views all(covariance[:,:,i,j]==covariance[:,:,j,i] for (i,j) in pairs if i!=j) ||
+            throw(ArgumentError("packed vertices require reciprocal radial covariances"))
+        blocks = Matrix{Matrix{Float64}}(undef,nk,nk)
+        workers = min(length(pairs),Threads.nthreads(:default))
+        N._production_worker_ranges!(length(pairs),workers;nested=true) do _,lo,hi
+            buffer = Matrix{ComplexF64}(undef,nz,nz)
+            tmp = similar(B)
+            G = Matrix{ComplexF64}(undef,r^2,r^2)
+            @views for index in lo:hi
+                i,j = pairs[index]
+                buffer .= covariance[:,:,i,j]
+                mul!(tmp,buffer,B)
+                mul!(G,B',tmp)
+                T = _packed_vertex!(Matrix{Float64}(undef,r^2,r^2),reshape(G,r,r,r,r),r)
+                blocks[i,j] = blocks[j,i] = T
+            end
+        end
+        blocks
+    end
+    return (;lo=first(projected),impurity=last(projected))
+end
+
+function _apply_spatial_kernels!(out,occ,wk,vertices)
+    # Split output rings and energy tiles. Each reduction over incoming
+    # rings is private to one task, with exactly one radial weight per input.
+    n = size(occ,3)
+    nk = length(wk)
+    parts = min(n,cld(Threads.nthreads(:default),nk))
+    count = nk*parts
+    N._production_worker_ranges!(count,min(count,Threads.nthreads(:default));nested=true) do _,lo,hi
+        @views for m in lo:hi
+            j,part = mod1(m,nk),cld(m,nk)
+            E = (fld((part-1)*n,parts)+1):fld(part*n,parts)
+            phonon = occ[:,2,E,j]
+            impurity = out[:,1,E,j,3]
+            for i in 1:nk
+                A = occ[:,1,E,i]
+                β = i==1 ? 0. : 1.
+                mul!(phonon,vertices.lo[i,j],A,wk[i],β)
+                mul!(impurity,vertices.impurity[i,j],A,wk[i],β)
+            end
+        end
     end
     return nothing
 end

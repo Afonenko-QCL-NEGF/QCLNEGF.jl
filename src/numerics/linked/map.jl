@@ -110,22 +110,36 @@ function weighted_packed_norm(matrix,weight,fro)
     return total
 end
 
-function packed_source_residual(source,new,p,pv; workers=1)
+# Only collapse a local channel after checking equal ring data
+# and equal constants. The output norm still integrates every radial weight.
+function _ring_independent(source,new,p,c)
+    @views for k in 2:p.nk
+        p.const_by_channel[:,:,k,c]==p.const_by_channel[:,:,1,c] &&
+            source[:,:,:,k,c]==source[:,:,:,1,c] &&
+            new[:,:,:,k,c]==new[:,:,:,1,c] || return false
+    end
+    return true
+end
+
+function packed_source_residual(source,new,p,pv; workers=1,collapse_local=false)
     channels = length(COLLISION_CHANNELS)
     size(source)==size(new)==(p.r^2,2,p.ne,p.nk,channels) ||
         throw(DimensionMismatch("packed source residual dimensions"))
     workers>0 || throw(ArgumentError("positive worker count required"))
     d = pack_fro_weights(p.r)
     sums = zeros(3,2,p.nk,channels)
-    count = p.nk*channels
+    shared = ntuple(c->collapse_local && c in (2,5) && _ring_independent(source,new,p,c),channels)
+    jobs = [(k,c) for c in 1:channels for k in 1:(shared[c] ? 1 : p.nk)]
+    weights = vec(sum(p.weights;dims=2))
+    count = length(jobs)
     # Fixed (k,channel) slots make the reduction independent of completion order.
     N._production_worker_ranges!(count,min(count,workers,Threads.nthreads(:default));nested=true) do _,lo,hi
         constant = zeros(p.r^2)
         gamma = Matrix{Float64}(undef,p.r^2,p.ne)
         re = similar(gamma)
         @views for j in lo:hi
-            k,c = mod1(j,p.nk),cld(j,p.nk)
-            measure = p.weights[:,k]
+            k,c = jobs[j]
+            measure = shared[c] ? weights : p.weights[:,k]
             old_lg = source[:,:,:,k,c]
             new_lg = new[:,:,:,k,c]
             for component in 1:2

@@ -51,6 +51,18 @@ end
     @test fixed.free[end].r_K < 1e-8
     @test fixed.free[end].r_number < 1e-8
     @test fixed.free[end].r_lesser < 1e-12
+    fast = LT.linked_equilibrium(p;args...,controls...,max_dress=100,eta=0.05,spectral_scatter=true)
+    packed = LT.linked_equilibrium(p;args...,controls...,max_dress=100,eta=0.05,
+        spectral_scatter=true,packed_vertices=true)
+    @test packed.dressed_converged
+    @test packed.source ≈ fixed.source rtol=1e-12
+    @test packed.occupation ≈ fixed.occupation rtol=1e-12
+    @test_throws ArgumentError LT.linked_equilibrium(p;args...,controls...,packed_vertices=true)
+    @test fast.dressed_converged
+    @test fast.source ≈ fixed.source rtol=1e-12
+    @test fast.occupation ≈ fixed.occupation rtol=1e-12
+    @test fast.last_dressed.μ ≈ fixed.last_dressed.μ atol=1e-13
+    @test_throws ArgumentError LT.linked_equilibrium(p;args...,controls...,poisson_interval=3)
     src = copy(fixed.source)
     # Transfer a fraction of holes to electrons, leaving Γ and R unchanged.
     @views src[:,1,:,:,1] .+= 0.01.*src[:,2,:,:,1]
@@ -61,5 +73,93 @@ end
     @test maximum(bad.report.used.kms_relative[2:end]) < 1e-10
     @test bad.report.r_identity < 1e-12
     @test bad.report.closure_A_cm2 < 1e-12
+end
+
+@testset "Fermi factors and reciprocal LO translation on complex spectra" begin
+    ne,nk,r,nz = 17,3,2,4
+    E = collect(-1.:0.125:1.)
+    pair = LT._thermal_transfers(E,0.375)
+    q = ComplexF64[1 1;1 -1;im im;im -im]/2
+    probes = [0.2 0.8 0. 0.;0. 0. 0.25 0.75]
+    wk = [0.5,0.1,0.3]
+    cov = [cis((i-j)/(a+b)) for i in 1:nz,j in 1:nz,a in 1:nk,b in 1:nk]
+    for b in (0.,0.015)
+        v = LT.LocalCollisionKernels(q,wk,fill(0.2,nz),fill(0.07,nz),probes,wk*wk',
+            cov,real.(cov),pair.plus,pair.minus,b)
+        p = (;ne,nk,en=E,v)
+        occ = fill(NaN,r^2,2,ne,nk)
+        for k in 1:nk, e in 1:ne
+            x = [cis(e*k),0.5+im*k]
+            LT.pack_hermitian!(view(occ,:,1,e,k),x*x')
+        end
+        a = fill(NaN,r^2,2,ne,nk,5)
+        LT._thermal_spectral_scatter!(a,occ,p,0.125,0.02,pair.n)
+        vertices = LT._packed_spatial_kernels(v)
+        packed = fill(NaN,size(a))
+        LT._thermal_spectral_scatter!(packed,occ,p,0.125,0.02,pair.n,vertices)
+        LT._thermal_occupations!(occ,p,0.125,0.02)
+        ref = LT._thermal_scatter!(similar(a),occ,v)
+        @views for c in 1:5, e in 1:ne, part in 1:2
+            @test packed[:,part,e,:,c] ≈ ref[:,part,e,:,c] rtol=2e-14
+            @test a[:,part,e,:,c] ≈ ref[:,part,e,:,c] rtol=2e-14
+        end
+        p = (;p...,r,weights=pair.weights*wk',const_by_channel=zeros(ComplexF64,r,r,nk,5))
+        old = copy(ref)
+        @views old[:,:,:,:,:] .*= 0.9
+        LT._thermal_mix!(old,ref,0.2)
+        @test old ≈ 0.92 .* ref
+        for pv in (LT.packed_pv(E),LT.packed_pv(E;fft=true))
+            @test LT._ring_independent(old,packed,p,2)
+            @test LT._ring_independent(old,packed,p,5)
+            full = LT._thermal_weighted_residual(old,packed,p,pv)
+            shared = LT._thermal_weighted_residual(old,packed,p,pv;collapse_local=true)
+            @test full ≈ shared rtol=2e-14
+            old[1,2,1,nk,2] += 1
+            p.const_by_channel[1,1,2,5] = 2.
+            @test !LT._ring_independent(old,packed,p,2)
+            @test !LT._ring_independent(old,packed,p,5)
+            @test LT._thermal_weighted_residual(old,packed,p,pv) ==
+                LT._thermal_weighted_residual(old,packed,p,pv;collapse_local=true)
+            p.const_by_channel[1,1,2,5] = 0.
+            old[1,2,1,nk,2] = old[1,2,1,1,2]
+        end
+        v.impurity_covariance[1,2,1,2] += 1.
+        @test_throws ArgumentError LT._packed_spatial_kernels(v)
+    end
+end
+
+@testset "A small Poisson increment cannot certify an unfinished spectrum" begin
+    # Uniform orbital on each three-site period. The induced profile is
+    # uniform even with an unconverged source. A nonuniform donor creates a
+    # nonzero trial U whose mean vanishes in this one-mode projection.
+    t = thermal_chain()
+    q = fill(1/sqrt(3)+0im,3,1)
+    k = LT.LocalCollisionKernels(q,t.wk,fill(0.06,3),fill(0.015,3),q',fill(0.005,1,1),
+        fill(0.01+0im,3,3,1,1),fill(0.005,3,3,1,1),t.v.lo_plus,t.v.lo_minus,t.v.bose)
+    p = LT.LinkedProblem(t.en,t.we,t.wk,kron(Matrix(I,3,3),q),1,[-1,0,1],0.,1,
+        t.h,fill(-0.07,4,1),t.const_by_channel,k;spin_degeneracy=2,
+        current_scale=1.,density_scale=1.,target_dimless=0.05)
+    profiles = QCLNEGF.MaterialProfiles(zeros(3),ones(3),ones(3),fill(12.,3),
+        [0.02,0.01,0.02],zeros(3),ones(Int,3))
+    grids = QCLNEGF.QCLDomain.ModelGrids([0.5,1.5,2.5],ones(3),p.en,p.we,trues(p.ne),
+        [0.1],p.wk,[0.],[1.],[0.])
+    controls = (;thermal_energy=0.1,phonon_energy=0.2,seed_broadening=0.05,eta=0.05,
+        tolerance=1e-11,max_dress=180,free_steps=3,poisson_steps=8,
+        electrostatics=(;profiles,grids,scales=ScaleSystem()),
+        poisson_mix=1.,poisson_tolerance=1e-11)
+    fast = LT.linked_equilibrium(p;controls...,poisson_interval=1,
+        spectral_scatter=true,packed_vertices=true)
+    @test fast.outer[2].early
+    @test fast.outer[2].change ≤ controls.poisson_tolerance
+    @test fast.outer[2].r_sigma > controls.tolerance
+    @test !last(fast.outer).early
+    @test fast.dressed_converged && fast.poisson_converged
+    @test all(r->r.cycle==length(fast.outer) && r.r_sigma ≤ controls.tolerance,
+        last(fast.history,3))
+    @test all(r->LT._thermal_gauss_passed(r.gauss) && r.gauss.change<1e-11,fast.free)
+    strict = LT.linked_equilibrium(p;controls...)
+    @test strict.poisson_converged && strict.dressed_converged
+    @test strict.potential ≈ fast.potential atol=1e-11
+    @test strict.source ≈ fast.source rtol=1e-10
 end
 end
