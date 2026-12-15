@@ -77,6 +77,7 @@ LinkedTransport.linked_fermi_seed
 ```@docs
 LinkedTransport.InelasticLA
 LinkedTransport.la_storage
+LinkedTransport.la_guard_storage
 LinkedTransport.linked_inelastic_la
 LinkedTransport.with_inelastic_la
 LinkedTransport.scatter_la_packed!

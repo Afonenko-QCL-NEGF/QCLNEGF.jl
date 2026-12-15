@@ -105,7 +105,8 @@ end
 # stored in the first occupation slot. Reuse its coordinate projection for
 # all five channels, with K_LO[A] temporarily in the second slot. Neither
 # L nor U is reconstructed from the sum of the two collision sources.
-function _thermal_spectral_scatter!(out,occ,p,μ,kT,stride,vertices=nothing)
+function _thermal_spectral_scatter!(out,occ,p,μ,kT,stride,vertices=nothing;
+        apply_la! = _scatter_la_packed!)
     ker = p.v
     n = p.ne
     factors = [_thermal_pair(E,μ,kT) for E in p.en]
@@ -149,7 +150,7 @@ function _thermal_spectral_scatter!(out,occ,p,μ,kT,stride,vertices=nothing)
     if !isnothing(ker.la)
         # The spectrum is in slot 1. Both Fermi factors act on the incoming
         # energy, including the thermal construction with packed vertices.
-        _scatter_la_packed!(view(out,:,:,:,:,2),occ,ker.la,workers,factors)
+        apply_la!(view(out,:,:,:,:,2),occ,ker.la,workers,factors)
     end
     return out
 end
@@ -534,6 +535,19 @@ end
 
 _thermal_gauss_passed(r) = r.r_P ≤ 1e-9 && r.neutrality ≤ 1e-10 && abs(r.mean) ≤ 1e-10
 
+function _thermal_la_guard(p,options,spectral)
+    isnothing(options) && return nothing
+    spectral && !isnothing(p.v.la) ||
+        throw(ArgumentError("guarded LA needs spectral construction and inelastic LA"))
+    options isa NamedTuple && keys(options) ⊆ (:max_bytes,:nfft,:audit_period) &&
+        haskey(options,:max_bytes) && options.max_bytes isa Integer &&
+        !(options.max_bytes isa Bool) && options.max_bytes>0 &&
+        get(options,:audit_period,24) isa Int ||
+        throw(ArgumentError("expected la_guard=(;max_bytes, nfft=nothing, audit_period=24)"))
+    _check_la_cells(p.v,p.en,p.we,p.wk,p.geo.voltage,p.support,p.energy_scale_eV)
+    return _guarded_la_plan(p;options...)
+end
+
 """
     linked_equilibrium(p; thermal_energy, phonon_energy, seed_broadening,
                        tolerance, max_dress, free_steps, ...)
@@ -557,6 +571,29 @@ _thermal_gauss_passed(r) = r.r_P ≤ 1e-9 && r.neutrality ≤ 1e-10 && abs(r.mea
 компонент заполнения. Неупругая LA применяется напрямую к исходным
 компонентам, без добавления упругой акустики. Последний свободный шаг
 всегда выполняется в координатах.
+
+При неупругой LA и `spectral_scatter=true` можно задать
+`la_guard=(;max_bytes, nfft=nothing, audit_period=24)` для локальной БПФ
+на одетом спектре. Нужен вещественный базис ранга > 1 и явный бюджет
+дополнительных массивов по [`la_guard_storage`](@ref). По умолчанию LA
+считается прямым методом. Флаг `fft` для дисперсии независим.
+
+Два разбиения по энергии сравниваются в каждой ячейке. При расхождении
+или нарушении KMS выше `5e-13` подозрительные участки заменяются прямым
+расчётом. На первом и каждом `audit_period`-м шаге (от 1 до 24), при
+неразрешимом сравнении и на первом кандидате на сходимость применяется
+полный прямой ответ. Ошибка выше `2e-12`, нарушение KMS выше `1e-10` или
+неразрешимое сравнение с прямым ответом отключают ускорение. С первого
+кандидата до конца LA вычисляется напрямую. Все три зачётные итерации,
+затравка и свободные шаги используют прямую LA.
+
+Только в этом режиме результат содержит `la_guard` со счётчиками и
+признаком отказа `shutdown`. В `history[i].la_check` поля `relative`,
+`kms` и `weighted` показывают локальную ошибку двух компонент, локальную
+и интегральную невязки KMS. Для `:fft` это сравнение разбиений до замен,
+для `:audit` и `:freeze` сравнение после замен с прямой суммой. В режиме
+`:direct` сравнения нет. `unresolved>0` означает неопределённую оценку.
+Счётчики относятся только к одеванию, `audits` включает `:freeze`.
 
 Для периодического Пуассона задайте `electrostatics=(;profiles,grids,scales)`
 и положительное число `poisson_steps`. Базис окна фиксирован.
@@ -594,7 +631,7 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
         poisson_mix=0.5,fft=false,observe=_->nothing,mode_sink=nothing,
         spectral_sink=nothing,used_sink=nothing,
         spectral_scatter::Bool=false,poisson_interval::Int=0,packed_vertices::Bool=false,
-        packed_kinetics::Bool=false)
+        packed_kinetics::Bool=false,la_guard=nothing)
     stride = _thermal_stride(p,thermal_energy,phonon_energy)
     (poisson_interval == 0 || (0 < poisson_interval < max_dress && poisson_steps ≥ 2)) ||
         throw(ArgumentError("early Poisson updates require an interior interval and multiple cycles"))
@@ -609,6 +646,8 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
         throw(ArgumentError("packed vertices require spectral construction"))
     packed_kinetics && !packed_vertices &&
         throw(ArgumentError("kinetic batching requires packed vertices"))
+    guard = _thermal_la_guard(p,la_guard,spectral_scatter)
+    apply_la! = isnothing(guard) ? _scatter_la_packed! : guard
     vertices = packed_vertices ? _packed_spatial_kernels(p.v) : nothing
     pv = _thermal_pv(p;fft)
     constant = dropdims(sum(p.const_by_channel;dims=4);dims=4)
@@ -644,18 +683,32 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
                 spectral=spectral_scatter,density)
             t1 = time_ns()
             if spectral_scatter
-                _thermal_spectral_scatter!(new,occ,p,last_dressed.μ,thermal_energy,stride,vertices)
+                _thermal_spectral_scatter!(new,occ,p,last_dressed.μ,thermal_energy,stride,vertices;apply_la!)
             else
                 _thermal_scatter!(new,occ,p.v)
             end
             t2 = time_ns()
             residual = _thermal_weighted_residual(src,new,p,pv;collapse_local=spectral_scatter)
             r = maximum(residual)
+            recheck = UInt64(0)
+            if !isnothing(guard) && r ≤ tolerance
+                # После замены LA пересчитываем все 15 невязок до счётчика сходимости.
+                t3 = time_ns()
+                replaced = _guarded_la_commit!(guard,view(new,:,:,:,:,2),occ,last_dressed.μ,thermal_energy)
+                recheck = time_ns()-t3
+                if replaced
+                    residual = _thermal_weighted_residual(src,new,p,pv;collapse_local=spectral_scatter)
+                    r = maximum(residual)
+                end
+            end
             isfinite(r) || error("nonfinite collision residual")
             record = (;cycle,iteration,μ=last_dressed.μ,number=last_dressed.number,
                 projected=last_dressed.projected,r_sigma=r,
-                dyson_seconds=(t1-start)*1e-9,collision_seconds=(t2-t1)*1e-9,
-                residual_seconds=(time_ns()-t2)*1e-9)
+                dyson_seconds=(t1-start)*1e-9,collision_seconds=(t2-t1+recheck)*1e-9,
+                residual_seconds=(time_ns()-t2-recheck)*1e-9)
+            if !isnothing(guard)
+                record = (;record...,la_check=guard.stats.last)
+            end
             push!(history,record)
             observe((;stage=:dress,record...))
             passes = r ≤ tolerance ? passes+1 : 0
@@ -713,6 +766,7 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
         iteration==free_steps && !isnothing(used_sink) && used_sink(src,pv,density)
         src,new=new,src
     end
-    return (;initial,history,outer,potential,construction,last_dressed,dressed_converged,
+    result = (;initial,history,outer,potential,construction,last_dressed,dressed_converged,
         poisson_converged,free,source=src,occupation=occ)
+    return isnothing(guard) ? result : (;result...,la_guard=_guarded_la_info(guard))
 end

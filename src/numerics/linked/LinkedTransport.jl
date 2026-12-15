@@ -28,6 +28,7 @@ include("sheet_profiles.jl")
 include("radial_gauss.jl")
 
 # Одна мера по центрам ячеек. Свободные шаги сохраняют независимость L и U.
+include("guarded_la.jl")
 include("equilibrium.jl")
 include("kinetic_plan.jl")
 include("field_step.jl")
