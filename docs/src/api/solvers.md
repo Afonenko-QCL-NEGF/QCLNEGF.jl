@@ -95,6 +95,8 @@ LinkedTransport.linked_free_step
 
 ```@docs
 LinkedTransport.linked_field_problem
+LinkedTransport.LinkedKineticPlan
+LinkedTransport.scatter_linked_kinetics!
 LinkedTransport.linked_field_step
 ```
 

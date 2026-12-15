@@ -219,14 +219,15 @@ function _split_vertex(T,even,odd)
     return _SplitVertex(T[even,even],T[odd,odd])
 end
 
-function _packed_spatial_kernels(ker; split=true)
+function _packed_spatial_kernels(ker; split=true,workers::Int=Threads.nthreads(:default))
+    workers>0 || throw(ArgumentError("positive worker count required"))
     q = ker.coordinate_frame
     exact = split && size(q,2)>1 && all(isreal,q) &&
         all(isreal,ker.lo_covariance) && all(isreal,ker.impurity_covariance)
-    return _spatial_vertices(ker,Val(exact))
+    return _spatial_vertices(ker,Val(exact),min(workers,Threads.nthreads(:default)))
 end
 
-function _spatial_vertices(ker,::Val{split}) where split
+function _spatial_vertices(ker,::Val{split},workers) where split
     q = ker.coordinate_frame
     nz,r = size(q)
     nk = length(ker.weights_k)
@@ -239,8 +240,7 @@ function _spatial_vertices(ker,::Val{split}) where split
             throw(ArgumentError("packed vertices require reciprocal radial covariances"))
         vertex = split ? _SplitVertex : Matrix{Float64}
         blocks = Matrix{vertex}(undef,nk,nk)
-        workers = min(length(pairs),Threads.nthreads(:default))
-        N._production_worker_ranges!(length(pairs),workers;nested=true) do _,lo,hi
+        N._production_worker_ranges!(length(pairs),min(length(pairs),workers);nested=true) do _,lo,hi
             buffer = Matrix{ComplexF64}(undef,nz,nz)
             tmp = similar(B)
             G = Matrix{ComplexF64}(undef,r^2,r^2)
@@ -287,7 +287,7 @@ end
     end
 end
 
-function _apply_spatial_columns!(phonon,impurity,source,wk,vertices::_SplitVertices,parts,work)
+function _apply_spatial_columns!(phonon,impurity,source,wk,vertices::_SplitVertices,parts,work,workers)
     d,n,nk = size(source)
     r = vertices.rank
     m = r*(r+1)÷2
@@ -295,13 +295,13 @@ function _apply_spatial_columns!(phonon,impurity,source,wk,vertices::_SplitVerti
     # Канал IFR перезаписывается целиком позднее, до этого он доступен
     # под временную перестановку компонент входного массива.
     total = n*nk
-    N._production_worker_ranges!(total,min(total,Threads.nthreads(:default));nested=true) do _,lo,hi
+    N._production_worker_ranges!(total,min(total,workers);nested=true) do _,lo,hi
         for j in lo:hi
             _split_source_column!(work,source,r,m,mod1(j,n),cld(j,n))
         end
     end
     count = parts*nk
-    N._production_worker_ranges!(count,min(count,Threads.nthreads(:default));nested=true) do _,lo,hi
+    N._production_worker_ranges!(count,min(count,workers);nested=true) do _,lo,hi
         tmp = Vector{Float64}(undef,d)
         @views for j in cld(lo,parts):cld(hi,parts)
             offset = (j-1)*parts
@@ -325,12 +325,12 @@ function _apply_spatial_columns!(phonon,impurity,source,wk,vertices::_SplitVerti
     return nothing
 end
 
-function _apply_spatial_columns!(phonon,impurity,source,wk,vertices,parts,work)
+function _apply_spatial_columns!(phonon,impurity,source,wk,vertices,parts,work,workers)
     # Each worker owns a contiguous set of columns. Keep the existing
     # ring partition for spectra. Kinetic batches can split between L and U.
     n = size(source,2)
     count = parts*length(wk)
-    N._production_worker_ranges!(count,min(count,Threads.nthreads(:default));nested=true) do _,lo,hi
+    N._production_worker_ranges!(count,min(count,workers);nested=true) do _,lo,hi
         @views for j in cld(lo,parts):cld(hi,parts)
             offset = (j-1)*parts
             first = fld(max(lo-1-offset,0)*n,parts)+1
@@ -348,18 +348,19 @@ function _apply_spatial_columns!(phonon,impurity,source,wk,vertices,parts,work)
 end
 
 function _apply_spatial_kernels!(out,occ,wk,vertices)
-    parts = min(size(occ,3),cld(Threads.nthreads(:default),length(wk)))
-    @views _apply_spatial_columns!(occ[:,2,:,:],out[:,1,:,:,3],occ[:,1,:,:],wk,vertices,parts,out[:,1,:,:,4])
+    workers = Threads.nthreads(:default)
+    parts = min(size(occ,3),cld(workers,length(wk)))
+    @views _apply_spatial_columns!(occ[:,2,:,:],out[:,1,:,:,3],occ[:,1,:,:],wk,vertices,parts,out[:,1,:,:,4],workers)
 end
 
 # Exact reciprocal integer shifts only. Visit each energy ladder along +m.
 # The predecessor has been overwritten, so preserve one packed vector.
 # The successor is still unshifted. The two tails are zero outside the band.
-function _shift_kinetic_ladders!(phonon,bose,stride)
+function _shift_kinetic_ladders!(phonon,bose,stride,workers)
     d,_,ne,nk = size(phonon)
     0 < stride < ne || throw(ArgumentError("kinetic LO shift must be inside the energy band"))
     count = 2nk
-    N._production_worker_ranges!(count,min(count,Threads.nthreads(:default));nested=true) do _,lo,hi
+    N._production_worker_ranges!(count,min(count,workers);nested=true) do _,lo,hi
         previous = Vector{Float64}(undef,d)
         for group in lo:hi
             c,k = mod1(group,2),cld(group,2)
@@ -382,18 +383,32 @@ end
 
 # L and U are independent inputs. Their columns share one spatial operator
 # even away from FDT. Compute both at the incoming energy before translating.
-function _scatter_kinetic_pair!(out,occ,ker,vertices,stride)
-    isnothing(ker.la) || throw(ArgumentError("kinetic batching does not support inelastic LA"))
+function _scatter_kinetic_pair!(out,occ,ker,vertices,stride;workers::Int=Threads.nthreads(:default))
+    Base.require_one_based_indexing(out,occ)
+    workers>0 && !Base.mightalias(out,occ) ||
+        throw(ArgumentError("paired scattering requires distinct arrays and positive workers"))
     d,_,ne,nk = size(occ)
+    size(occ)==(size(ker.coordinate_frame,2)^2,2,size(ker.lo_plus,1),length(ker.weights_k)) ||
+        throw(DimensionMismatch("invalid paired kinetic occupation"))
     size(out)==(d,2,ne,nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("invalid paired kinetic destination"))
+    slots = min(workers,Threads.nthreads(:default))
+    la = ker.la
+    if !isnothing(la)
+        stride==la.stride && all(iszero,ker.acoustic) && ker.weights_k==la.weights_k &&
+            ker.coordinate_frame==la.frame ||
+            throw(ArgumentError("incompatible LA grid, frame or duplicate elastic channel"))
+        # Смещения LA действуют на исходные L и U. В _scatter_elastic!
+        # канал 2 пропускается, а канал 4 остаётся рабочей памятью LO.
+        scatter_la_packed!(view(out,:,:,:,:,2),occ,la;workers=slots)
+    end
     phonon = view(out,:,:,:,:,1)
     impurity = view(out,:,:,:,:,3)
     _apply_spatial_columns!(reshape(phonon,d,2ne,nk),reshape(impurity,d,2ne,nk),
-        reshape(occ,d,2ne,nk),ker.weights_k,vertices,2ne,reshape(view(out,:,:,:,:,4),d,2ne,nk))
-    _shift_kinetic_ladders!(phonon,ker.bose,stride)
+        reshape(occ,d,2ne,nk),ker.weights_k,vertices,2ne,reshape(view(out,:,:,:,:,4),d,2ne,nk),slots)
+    _shift_kinetic_ladders!(phonon,ker.bose,stride,slots)
     count = 2ne
-    N._production_worker_ranges!(count,min(count,Threads.nthreads(:default));nested=true) do _,lo,hi
+    N._production_worker_ranges!(count,min(count,slots);nested=true) do _,lo,hi
         ws = _collision_workspace(ker;spatial=false)
         for i in lo:hi
             _scatter_elastic!(out,occ,ker,ws,mod1(i,2),cld(i,2);spatial=false)

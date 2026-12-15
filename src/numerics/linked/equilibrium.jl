@@ -554,7 +554,8 @@ _thermal_gauss_passed(r) = r.r_P ≤ 1e-9 && r.neutrality ≤ 1e-10 && abs(r.mea
 Обе части входа сохраняются. Оператор неупругой LA не изменяется.
 При `packed_kinetics=true` начальное состояние и промежуточные свободные
 шаги используют эти же пространственные операторы для двух независимых
-компонент заполнения. Опция несовместима с неупругой LA. Последний шаг
+компонент заполнения. Неупругая LA применяется напрямую к исходным
+компонентам, без добавления упругой акустики. Последний свободный шаг
 всегда выполняется в координатах.
 
 Для периодического Пуассона задайте `electrostatics=(;profiles,grids,scales)`
@@ -606,8 +607,6 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
         throw(ArgumentError("supply Poisson profiles, grid and scales iff requested"))
     packed_vertices && !spectral_scatter &&
         throw(ArgumentError("packed vertices require spectral construction"))
-    packed_kinetics && !isnothing(p.v.la) &&
-        throw(ArgumentError("kinetic batching does not support inelastic LA"))
     packed_kinetics && !packed_vertices &&
         throw(ArgumentError("kinetic batching requires packed vertices"))
     vertices = packed_vertices ? _packed_spatial_kernels(p.v) : nothing

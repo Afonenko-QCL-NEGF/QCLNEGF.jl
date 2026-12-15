@@ -1,5 +1,7 @@
 export linked_field_problem, linked_field_step
 
+include("kinetic_plan.jl")
+
 # При v>0 энергия электрона убывает вправо на vE₀ за период.
 # Наклон уже включён в H при построении опорной геометрии.
 function _field_voltage_stride(energy,v)
@@ -35,15 +37,7 @@ end
 # За окном исчезает лишь кинетическая часть. Дисперсионный интеграл
 # и эрмитова константа действуют и на смещённых ячейках.
 function _field_plan(p,phonon)
-    t = _thermal_transfers(p.en,phonon)
-    isnothing(p.v.la) || _check_la_cells(p.v,p.en,p.we,p.wk,p.geo.voltage,p.support,p.energy_scale_eV)
-    size(p.weights)==(p.ne,p.nk) && all(k->all(e->isapprox(p.weights[e,k],
-        t.weights[e]*p.wk[k]*(p.spin_degeneracy/(2π));rtol=64eps(Float64)),1:p.ne),1:p.nk) ||
-        throw(ArgumentError("transport and collision measures differ"))
-    p.v.lo_plus == t.plus && p.v.lo_minus == t.minus &&
-        all(isapprox.(p.we,t.weights;rtol=64eps(Float64))) &&
-        p.support == tapered_support(p.en) ||
-        throw(ArgumentError("expected equal cells, one-cell taper and exact reciprocal LO shifts"))
+    t = _kinetic_transfers(p,phonon)
     all(ishermitian,eachslice(p.const_by_channel;dims=(3,4))) ||
         throw(ArgumentError("a Hermitian causal constant is required"))
     stride = _field_voltage_stride(p.en,p.geo.voltage)
@@ -204,13 +198,18 @@ end
 _field_ratio(records) = sqrt(sum(r.num for r in records)/max(sum(r.den for r in records),floatmin(Float64)))
 
 """
-    linked_field_step(p, src; phonon_energy, potential=nothing, workers=Threads.nthreads(:default), mode_sink=nothing,cell_balance=false)
+    linked_field_step(p, src; phonon_energy, potential=nothing, workers=Threads.nthreads(:default),
+                      mode_sink=nothing, cell_balance=false, kinetic_plan=nothing)
 
 Один несмешанный шаг на конечной цепи. Принимает независимые источники
 Sⁿ и Sᵖ в формате rank² × 2 × E × k × канал. Нет резервуара η, подстановки
 Ферми и коррекции числа. Опциональный `potential` задаёт только периодическую
 добавку Хартри в единицах E₀ на координатах центрального периода. Падение
 энергии v уже входит в H. В периоде j источники читаются при ε+jv.
+
+По умолчанию рассеяние считается в координатах. Для пакетного применения
+проекций LO и примесей к обеим компонентам передайте `LinkedKineticPlan`
+через `kinetic_plan`. Входной источник и расчёт L и U остаются прежними.
 
 Возвращает `source` следующего шага, `occupation` и `report`. В отчёте
 `used` относится к входному источнику, `fresh` к новому на прежних L и U.
@@ -234,7 +233,7 @@ Sⁿ и Sᵖ в формате rank² × 2 × E × k × канал. Нет ре�
 """
 function linked_field_step(p::LinkedProblem,src::AbstractArray{Float64,5};
         phonon_energy,potential=nothing,workers::Int=Threads.nthreads(:default),mode_sink=nothing,
-        cell_balance::Bool=false)
+        cell_balance::Bool=false,kinetic_plan::Union{Nothing,LinkedKineticPlan}=nothing)
     workers>0 || throw(ArgumentError("positive worker count required"))
     size(src)==(p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("source must be rank² × LG × E × k × channel"))
@@ -247,6 +246,7 @@ function linked_field_step(p::LinkedProblem,src::AbstractArray{Float64,5};
         throw(ArgumentError("the central spectral metric must be finite and nonzero"))
     hartree = _field_hartree(p.geo,p.nz,potential)
     (;plan,central,stride,lo) = _field_plan(p,phonon_energy)
+    isnothing(kinetic_plan) || _check_kinetic_plan(kinetic_plan,p,lo)
     total = dropdims(sum(src;dims=5);dims=5)
     anchor = dropdims(sum(p.const_by_channel;dims=4);dims=4)
     cell_plan = cell_balance ? _cell_plan(p.geo) : nothing
@@ -261,7 +261,11 @@ function linked_field_step(p::LinkedProblem,src::AbstractArray{Float64,5};
         end
     end
     new = similar(src)
-    scatter_packed!(new,occ,p.v;workers,tile=p.ne)
+    if isnothing(kinetic_plan)
+        scatter_packed!(new,occ,p.v;workers,tile=p.ne)
+    else
+        _scatter_kinetic_pair!(new,occ,p.v,kinetic_plan.vertices,lo;workers)
+    end
     new_in = dropdims(sum(view(new,:,1,:,:,:);dims=4);dims=4)
     N._production_worker_ranges!(p.nk,slots;nested=true) do _,first_k,last_k
         @views for k in first_k:last_k
