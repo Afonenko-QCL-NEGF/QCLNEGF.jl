@@ -157,6 +157,8 @@ function packed_source_residual(source,new,p,pv; workers=1,collapse_local=false)
         constant = zeros(p.r^2)
         gamma = Matrix{Float64}(undef,p.r^2,p.ne)
         re = similar(gamma)
+        # План БПФ общий, буфер принадлежит одному исполнителю на весь его диапазон.
+        buffer = _pv_workspace(pv)
         @views for j in lo:hi
             k,c = jobs[j]
             measure = shared[c] ? weights : p.weights[:,k]
@@ -169,11 +171,11 @@ function packed_source_residual(source,new,p,pv; workers=1,collapse_local=false)
             end
             gamma .= new_lg[:,1,:] .+ new_lg[:,2,:]
             pack_hermitian!(constant,p.const_by_channel[:,:,k,c])
-            mul_packed_pv!(re,gamma,pv)
+            mul_packed_pv!(re,gamma,pv,buffer)
             re .+= constant
             sums[1,2,k,c] = weighted_packed_norm(re,measure,d)+weighted_packed_norm(gamma,measure,d)/4
             gamma .-= old_lg[:,1,:] .+ old_lg[:,2,:]
-            mul_packed_pv!(re,gamma,pv)
+            mul_packed_pv!(re,gamma,pv,buffer)
             sums[1,1,k,c] = weighted_packed_norm(re,measure,d)+weighted_packed_norm(gamma,measure,d)/4
         end
     end

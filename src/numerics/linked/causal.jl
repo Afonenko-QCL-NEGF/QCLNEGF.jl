@@ -70,14 +70,19 @@ function packed_pv(energy,support=tapered_support(energy); fft=false, batch=8)
     return _UniformHatPV(n,kernel,forward,backward,batch,corner)
 end
 
-mul_packed_pv!(out,gamma,pv::AbstractMatrix) = mul!(out,gamma,transpose(pv))
+_pv_workspace(pv) = nothing
+_pv_workspace(pv::_UniformHatPV) = _pv_workspace(length(pv.kernel),pv.batch)
 
-function mul_packed_pv!(out,gamma,pv::_UniformHatPV)
+mul_packed_pv!(out,gamma,pv::AbstractMatrix) = mul!(out,gamma,transpose(pv))
+mul_packed_pv!(out,gamma,pv,::Nothing) = mul_packed_pv!(out,gamma,pv)
+
+function mul_packed_pv!(out,gamma,pv::_UniformHatPV,
+        buffer::AbstractMatrix{ComplexF64}=_pv_workspace(pv))
     size(out)==size(gamma) && size(gamma,2)==pv.nodes ||
         throw(DimensionMismatch("packed causal product must span the energy axis"))
-    # Independent workspaces let distinct rings share read-only FFT plans.
+    axes(buffer)==(axes(pv.kernel,1),Base.OneTo(pv.batch)) ||
+        throw(DimensionMismatch("FFT workspace must match the transform and batch lengths"))
     rows = size(gamma,1)
-    buffer = _pv_workspace(length(pv.kernel),pv.batch)
     for start in 1:2pv.batch:rows
         fill!(buffer,0)
         pairs = min(pv.batch,cld(rows-start+1,2))
