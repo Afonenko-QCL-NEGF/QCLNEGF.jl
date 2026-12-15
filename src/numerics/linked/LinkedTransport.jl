@@ -14,6 +14,9 @@ export LinkedDysonCounter, linked_dyson_count, LinkedProblem, LocalCollisionKern
     linked_energy_transfers, linked_reference_geometry, linked_reference_problem,
     linked_reference_kernels, COLLISION_CHANNELS
 
+# Вспомогательные операции для наблюдения за входом свободного шага.
+public pack_hermitian!, unpack_hermitian!, mul_packed_pv!
+
 include("tail.jl")
 include("gauss.jl")
 include("causal.jl")

@@ -73,6 +73,15 @@ end
 _pv_workspace(pv) = nothing
 _pv_workspace(pv::_UniformHatPV) = _pv_workspace(length(pv.kernel),pv.batch)
 
+"""
+    mul_packed_pv!(out, gamma, pv)
+
+Применяет дисперсионный оператор `pv` из обработчика `used_sink` к
+упакованному уширению `gamma` с энергиями по столбцам. Записывает
+эрмитову часть в отдельную действительную матрицу `out` тех же размеров.
+Причинная константа и регулятор сюда не входят. Оператор можно использовать
+параллельно для разных колец с раздельными выходными буферами.
+"""
 mul_packed_pv!(out,gamma,pv::AbstractMatrix) = mul!(out,gamma,transpose(pv))
 mul_packed_pv!(out,gamma,pv,::Nothing) = mul_packed_pv!(out,gamma,pv)
 

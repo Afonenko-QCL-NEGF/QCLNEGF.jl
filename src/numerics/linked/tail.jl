@@ -228,7 +228,13 @@ function sample_operator!(ws::TailWorkspace, geo::TailGeometry, energy, h, hoppi
     return (; gr=result[1],gl=result[2],gg=result[3],seams,seam_lesser)
 end
 
-"""Exactly n² real scalars encode a Hermitian matrix; all diagonals come first."""
+"""
+    pack_hermitian!(dest, mat)
+
+Записывает эрмитову матрицу размера `r × r` в `r²` действительных чисел.
+Сначала идёт диагональ, затем действительная и мнимая части элементов
+над диагональю по столбцам. Эрмитовость входа гарантирует вызывающий код.
+"""
 function pack_hermitian!(dest, mat)
     n = size(mat,1)
     size(mat,2) == n && length(dest) == n*n || throw(DimensionMismatch("Hermitian pack shape"))
@@ -243,6 +249,13 @@ function pack_hermitian!(dest, mat)
     return dest
 end
 
+"""
+    unpack_hermitian!(mat, src)
+
+Восстанавливает эрмитову матрицу в комплексном буфере `mat` по
+упаковке [`pack_hermitian!`](@ref). Используйте отдельный буфер для
+каждой одновременно обрабатываемой пары энергии и кольца.
+"""
 function unpack_hermitian!(mat, src)
     n = size(mat,1)
     size(mat,2) == n && length(src) == n*n || throw(DimensionMismatch("Hermitian unpack shape"))

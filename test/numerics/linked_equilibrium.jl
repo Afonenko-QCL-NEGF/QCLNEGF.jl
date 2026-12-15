@@ -86,6 +86,9 @@ end
     p = thermal_chain()
     args = (;thermal_energy=0.1,phonon_energy=0.2,eta=0.05)
     controls = (;seed_broadening=0.05,tolerance=1e-8,max_dress=1,free_steps=2)
+    for name in (:pack_hermitian!,:unpack_hermitian!,:mul_packed_pv!)
+        @test Base.ispublic(LT,name)
+    end
     for fft in (false,true)
         hits = zeros(Int,p.ne,p.nk)
         plain = similar(hits,Float64)
