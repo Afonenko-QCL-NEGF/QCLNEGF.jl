@@ -1,7 +1,5 @@
 export linked_field_problem, linked_field_step
 
-include("kinetic_plan.jl")
-
 # При v>0 энергия электрона убывает вправо на vE₀ за период.
 # Наклон уже включён в H при построении опорной геометрии.
 function _field_voltage_stride(energy,v)
