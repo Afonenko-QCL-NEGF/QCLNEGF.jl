@@ -343,7 +343,7 @@ function _thermal_kinetic!(dest,ws,geo,R,source,regulator)
     return dest
 end
 
-function _thermal_audit_ring!(occ,p,src,total,constant,μ,kT,eta,hartree,k,metric,mode_sink)
+function _thermal_audit_ring!(occ,p,src,total,constant,μ,kT,eta,hartree,k,metric,mode_sink,spectral_sink=nothing)
     ws = TailWorkspace(p.geo)
     profile = zeros(p.nz)
     density = similar(profile)
@@ -374,6 +374,7 @@ function _thermal_audit_ring!(occ,p,src,total,constant,μ,kT,eta,hartree,k,metri
         gamma .= ws.local_green[:,:,1] .+ ws.local_green[:,:,2]
         _thermal_kinetic!(spectral_mode,ws,p.geo,R,gamma,2eta)
         isnothing(mode_sink) || mode_sink(e,k,R,L,U,spectral_mode)
+        isnothing(spectral_sink) || spectral_sink(e,k,R,L,U,spectral_mode,gamma)
         tmp .= im.*(R.-R')
         jump = _thermal_local!(field,ws,p.geo,tmp)
         ev_jump = eigvals(Hermitian(jump))
@@ -455,12 +456,12 @@ function _thermal_rK(p,occ,new,total,constant,μ,kT,eta,hartree)
 end
 
 function _thermal_free!(occ,new,p,src,pv,constant,μ,kT,eta,hartree;mode_sink=nothing,
-        vertices=nothing,stride=0)
+        spectral_sink=nothing,vertices=nothing,stride=0)
     total = _thermal_total(src,pv)
     metric = spectral_completeness(p.geo)
     records = Vector{NamedTuple}(undef,p.nk)
     Threads.@threads for k in 1:p.nk
-        records[k] = _thermal_audit_ring!(occ,p,src,total,constant,μ,kT,eta,hartree,k,metric,mode_sink)
+        records[k] = _thermal_audit_ring!(occ,p,src,total,constant,μ,kT,eta,hartree,k,metric,mode_sink,spectral_sink)
     end
     if isnothing(vertices)
         _thermal_scatter!(new,occ,p.v)
@@ -570,14 +571,27 @@ _thermal_gauss_passed(r) = r.r_P ≤ 1e-9 && r.neutrality ≤ 1e-10 && abs(r.mea
 Сходимость построения и точность дискретизации оцениваются отдельно.
 
 Обработчик `mode_sink(e,k,R,L,U,A)` получает индексы энергии и кольца
-и матрицы последнего свободного шага. Их можно читать только до возврата
-из вызова. Для хранения сделайте копии. Вызовы для разных колец могут
-выполняться параллельно.
+и матрицы последнего свободного шага в базисе мод. Дополнительный
+`spectral_sink(e,k,R,L,U,A,Γ)` получает также локальную эрмитову матрицу
+`Γ = Sn + Sp` размера `r × r` из входного источника этого шага, без
+регулятора. В `A` регулятор учтён. Для каждого узла вызываются оба
+заданных обработчика. Вызовы для разных колец могут идти параллельно.
+
+После обработки всех колец `used_sink(src,pv,density)` вызывается один раз
+в вызывающей задаче. `src` содержит вход последнего свободного шага в осях
+`r² × (n,p) × E × k × канал`, а возвращаемое `source` содержит выход.
+`mul_packed_pv!(out,γ,pv)` применяет тот же оператор главного значения к
+упакованной матрице `γ` с энергией по столбцам. `density[z,e,k]` относится
+к последнему **одетому** спектру. В неё включены веса `p.weights[e,k]`,
+включая спин. Сумма по E и k с множителем Ферми даёт
+`last_dressed.profile`. Все данные обработчиков доступны только для чтения
+до возврата из вызова. Для хранения сделайте копии.
 """
 function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_broadening,
         tolerance,max_dress::Int,free_steps::Int,mix=0.5,eta=0.,
         electrostatics=nothing,poisson_steps::Int=0,poisson_tolerance=1e-7,
         poisson_mix=0.5,fft=false,observe=_->nothing,mode_sink=nothing,
+        spectral_sink=nothing,used_sink=nothing,
         spectral_scatter::Bool=false,poisson_interval::Int=0,packed_vertices::Bool=false,
         packed_kinetics::Bool=false)
     stride = _thermal_stride(p,thermal_energy,phonon_energy)
@@ -684,6 +698,7 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
     for iteration in 1:free_steps
         report = _thermal_free!(occ,new,p,src,pv,constant,last_dressed.μ,
             thermal_energy,eta,hartree;mode_sink=iteration==free_steps ? mode_sink : nothing,
+            spectral_sink=iteration==free_steps ? spectral_sink : nothing,
             vertices=packed_kinetics && iteration<free_steps ? vertices : nothing,stride)
         if !isnothing(electrostatics)
             gauss = _thermal_gauss(electrostatics,potential,report.profile)
@@ -696,6 +711,7 @@ function linked_equilibrium(p::LinkedProblem; thermal_energy,phonon_energy,seed_
         observe((;stage=:free,iteration,raw_sheet_cm2=report.raw_sheet_cm2,
             r_lesser=report.r_lesser,r_sigma=maximum(report.r_sigma_R_L_U),
             max_current_A_cm2=maximum(abs,report.current_A_cm2)))
+        iteration==free_steps && !isnothing(used_sink) && used_sink(src,pv,density)
         src,new=new,src
     end
     return (;initial,history,outer,potential,construction,last_dressed,dressed_converged,

@@ -82,6 +82,46 @@ end
     @test bad.report.closure_A_cm2 < 1e-12
 end
 
+@testset "Наблюдение входа последнего свободного шага" begin
+    p = thermal_chain()
+    args = (;thermal_energy=0.1,phonon_energy=0.2,eta=0.05)
+    controls = (;seed_broadening=0.05,tolerance=1e-8,max_dress=1,free_steps=2)
+    for fft in (false,true)
+        hits = zeros(Int,p.ne,p.nk)
+        plain = similar(hits,Float64)
+        gamma = similar(plain)
+        expected = similar(plain)
+        captured = Ref{Any}()
+        mode_sink = (e,k,R,L,U,A) -> (plain[e,k] = real(A[2,2]))
+        function spectral_sink(e,k,R,L,U,A,Γ)
+            hits[e,k] += 1
+            expected[e,k] = real(A[2,2])
+            gamma[e,k] = real(only(Γ))
+        end
+        function used_sink(src,pv,density)
+            @test all(==(1),hits) && !isassigned(captured)
+            shifted = zeros(1,p.ne)
+            LT.mul_packed_pv!(shifted,transpose(gamma),pv)
+            captured[] = (;input=copy(src),density=copy(density),shifted)
+        end
+        result = LT.linked_equilibrium(p;args...,controls...,fft,mode_sink,spectral_sink,used_sink)
+        (;input,density,shifted) = captured[]
+        @test plain == expected
+        @test gamma ≈ dropdims(sum(input;dims=(1,2,5));dims=(1,2,5)) rtol=5e-15
+        @test shifted ≈ transpose(gamma)*transpose(LT.packed_pv(p.en)) rtol=5e-13
+        μ = result.last_dressed.μ
+        f = 1 ./ (1 .+ exp.((p.en .- μ) ./ args.thermal_energy))
+        @test density[:,:,1]*f ≈ result.last_dressed.profile rtol=1e-13
+        first = LT.linked_equilibrium(p;args...,controls...,fft,free_steps=1)
+        @test input == first.source && input != result.source
+        step = LT.linked_free_step(p,input;args...,chemical_potential=μ)
+        @test step.source ≈ result.source rtol=5e-13
+        @test step.occupation ≈ result.occupation rtol=5e-13
+    end
+    @test_throws ErrorException LT.linked_equilibrium(p;args...,controls...,
+        used_sink=(src,pv,density)->error("Ошибка обработчика"))
+end
+
 @testset "Fermi factors and reciprocal LO translation on complex spectra" begin
     ne,nk,r,nz = 17,3,2,4
     E = collect(-1.:0.125:1.)
