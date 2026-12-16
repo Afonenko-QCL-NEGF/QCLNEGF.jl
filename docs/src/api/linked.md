@@ -94,6 +94,8 @@ b = LT.linked_field_step(p, src; phonon_energy=ω, workers=2, kinetic_plan=plan)
 ```@docs
 LinkedTransport.linked_field_problem
 LinkedTransport.LinkedKineticPlan
+LinkedTransport.field_la_storage
+LinkedTransport.field_la_workspace
 LinkedTransport.scatter_linked_kinetics!
 LinkedTransport.linked_field_step
 ```

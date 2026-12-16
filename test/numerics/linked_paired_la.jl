@@ -95,4 +95,82 @@ end
         end
     end
 end
+
+@testset "Два независимых заполнения и контроль прямой LA" begin
+    sample = prepare()
+    x = synthetic(sample, ComplexF64[1 0 0;0 .6 .8;0 -.8 .6])
+    p = x.field.problem
+    plan = LT.LinkedKineticPlan(p;phonon_energy=.2,workers=1)
+    src = packed(x,injection(x))
+    occupation = copy(src[:,:,:,:,1])
+    occupation[:,2,:,:] .= reverse(src[:,2,:,:,2];dims=2)
+    workers = min(2,Threads.nthreads(:default))
+    limit = LT.field_la_storage(p;nfft=18).total
+    @test_throws ArgumentError LT.field_la_workspace(p;nfft=18,max_bytes=limit-1)
+    @test_throws ArgumentError LT.field_la_workspace(p;nfft=18,max_bytes=limit,audit_period=25)
+    @test_throws ArgumentError LT.field_la_workspace(sample.field.problem;max_bytes=2^23)
+    @test_throws ArgumentError LT.field_la_storage(sample.field.problem)
+    @test_throws ArgumentError LT.field_la_storage(p;nfft=9)
+    guard = LT.field_la_workspace(p;nfft=18,max_bytes=limit,audit_period=3)
+    @test guard.bytes==limit
+    answer,reference = similar(src),similar(src)
+    function check!(;freeze=false)
+        saved = copy(occupation)
+        LT.scatter_linked_kinetics!(reference,occupation,p,plan;workers)
+        @test LT.scatter_linked_kinetics!(answer,occupation,p,plan,guard;workers,audit=freeze) === answer
+        @test isequal(saved,occupation)
+        for k in (1,3,4,5)
+            @test answer[:,:,:,:,k]==reference[:,:,:,:,k]
+        end
+        for c in 1:2, e in 1:p.ne, k in 1:p.nk
+            a = view(answer,:,c,e,k,2)
+            r = view(reference,:,c,e,k,2)
+            scale = maximum(abs,r)
+            if iszero(scale)
+                @test all(iszero,a)
+            else
+                weights = LT.pack_fro_weights(p.r)
+                @test norm(sqrt.(weights).*((a.-r)./scale)) ≤ 2e-12*norm(sqrt.(weights).*(r./scale))
+            end
+        end
+    end
+    check!()
+    @test guard.last.mode==:audit && !guard.disabled
+    @test answer==reference
+    occupation[:,1,:,:] .*= 1e-175
+    check!()
+    @test guard.last.mode==:fft && !guard.disabled
+    check!()
+    @test guard.last.mode==:audit && answer==reference
+    fill!(occupation,0.)
+    occupation[1,1,1,2],occupation[1,2,end,1] = 0.3,0.2
+    check!()
+    # При точном нуле в одном покрытии расхождение до замены может быть
+    # бесконечным. В таком случае обязателен внеплановый прямой аудит.
+    @test !guard.disabled && 0<guard.last.suspect<=guard.last.repaired<=p.ne*p.nk
+    if isfinite(guard.last.raw)
+        @test guard.last.mode==:fft && guard.audits==2
+    else
+        @test guard.last.raw==Inf && guard.last.mode==:audit && guard.audits==3
+        @test answer==reference && guard.last.audit<=2e-12
+    end
+    check!(;freeze=true)
+    @test guard.last.mode==:freeze && answer==reference
+    saved = copy(answer)
+    @test_throws ArgumentError LT.scatter_linked_kinetics!(answer,occupation,sample.field.problem,plan,guard;workers)
+    @test_throws ArgumentError LT.scatter_linked_kinetics!(answer,view(answer,:,:,:,:,1),p,plan,guard;workers)
+    @test_throws ArgumentError LT.scatter_linked_kinetics!(answer,occupation,p,plan,guard;workers=0)
+    value = p.v.la.covariance[1]
+    p.v.la.covariance[1] = nextfloat(value)
+    @test_throws ArgumentError LT.scatter_linked_kinetics!(answer,occupation,p,plan,guard;workers)
+    p.v.la.covariance[1] = value
+    @test guard.calls==5 && answer==saved
+    # В согласованных, но повреждённых покрытиях прямой аудит должен отключить FFT.
+    occupation .= src[:,:,:,:,1]
+    guard.g.cache.even .*= 1.1
+    check!()
+    @test guard.disabled && guard.last.mode==:audit && answer==reference
+    check!()
+    @test guard.last.mode==:direct && answer==reference
+end
 end

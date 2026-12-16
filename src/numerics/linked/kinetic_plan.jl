@@ -56,17 +56,26 @@ end
 
 """
     scatter_linked_kinetics!(dest, occupation, p, plan; workers=Threads.nthreads(:default))
+    scatter_linked_kinetics!(dest, occupation, p, plan, workspace; workers=Threads.nthreads(:default), audit=false)
 
 Записать в `dest` все пять источников в порядке `COLLISION_CHANNELS`.
 Вход `occupation` размера rank² × 2 × E × k содержит независимые эрмитовы
 L и U. У выхода добавлена пятая ось каналов, память с входом не разделяется.
 Мера по кольцам равна κ dκ/(2π). За окном энергии вклад сдвига равен нулю.
 При наличии неупругой LA её сдвиги действуют отдельно от сдвига LO.
+По умолчанию LA вычисляется прямой суммой. Пятый аргумент из
+[`field_la_workspace`](@ref) включает проверяемую БПФ только для LA.
+Для итогового шага укажите `audit=true` и проверьте `workspace.last`
+(режим `:freeze` или `:direct`).
 """
 function scatter_linked_kinetics!(dest::AbstractArray{Float64,5},occupation::AbstractArray{Float64,4},
         p::LinkedProblem,plan::LinkedKineticPlan;workers::Int=Threads.nthreads(:default))
+    return _apply_kinetics!(dest,occupation,p,plan,scatter_la_packed!,workers)
+end
+
+function _apply_kinetics!(dest,occupation,p,plan,acoustic!,workers)
     t = _kinetic_transfers(p,plan.phonon_energy)
     _check_kinetic_plan(plan,p,t.n)
     all(isfinite,occupation) || throw(ArgumentError("nonfinite kinetic occupation"))
-    return _scatter_kinetic_pair!(dest,occupation,p.v,plan.vertices,t.n;workers)
+    return _scatter_kinetic_pair!(dest,occupation,p.v,plan.vertices,t.n,acoustic!;workers)
 end

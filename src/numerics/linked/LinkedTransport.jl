@@ -34,6 +34,7 @@ include("radial_gauss.jl")
 include("guarded_la.jl")
 include("equilibrium.jl")
 include("kinetic_plan.jl")
+include("field_la_guard.jl")
 include("field_step.jl")
 
 # Совместимость с проектируемым отображением и переносом состояния.

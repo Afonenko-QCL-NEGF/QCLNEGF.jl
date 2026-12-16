@@ -383,7 +383,8 @@ end
 
 # L and U are independent inputs. Their columns share one spatial operator
 # even away from FDT. Compute both at the incoming energy before translating.
-function _scatter_kinetic_pair!(out,occ,ker,vertices,stride;workers::Int=Threads.nthreads(:default))
+function _scatter_kinetic_pair!(out,occ,ker,vertices,stride,acoustic! = scatter_la_packed!;
+        workers::Int=Threads.nthreads(:default))
     Base.require_one_based_indexing(out,occ)
     workers>0 && !Base.mightalias(out,occ) ||
         throw(ArgumentError("paired scattering requires distinct arrays and positive workers"))
@@ -400,7 +401,7 @@ function _scatter_kinetic_pair!(out,occ,ker,vertices,stride;workers::Int=Threads
             throw(ArgumentError("incompatible LA grid, frame or duplicate elastic channel"))
         # Смещения LA действуют на исходные L и U. В _scatter_elastic!
         # канал 2 пропускается, а канал 4 остаётся рабочей памятью LO.
-        scatter_la_packed!(view(out,:,:,:,:,2),occ,la;workers=slots)
+        acoustic!(view(out,:,:,:,:,2),occ,la;workers=slots)
     end
     phonon = view(out,:,:,:,:,1)
     impurity = view(out,:,:,:,:,3)

@@ -155,6 +155,10 @@ function _guarded_la_plan(p;max_bytes::Integer,nfft=nothing,audit_period::Int=24
         other,Matrix{Bool}(undef,ne,nk),storage.peak,audit_period,_GuardedLAStats())
 end
 
+# У равновесного спектра заданы множители Ферми. В поле обе матрицы независимы.
+@inline _la_input(g, factors, i, c, e, k) = g[i,1,e,k]*factors[e][c]
+@inline _la_input(g, ::Nothing, i, c, e, k) = g[i,c,e,k]
+
 # Реальная и мнимая части БПФ, L и U — четыре столбца каждого блока.
 # Шаг по t непрерывен в буфере, а в X и Y непрерывен индекс матрицы.
 function _guarded_la_forward!(cache,green,factors,offset)
@@ -166,7 +170,7 @@ function _guarded_la_forward!(cache,green,factors,offset)
             shift = (block-1)*width-M-offset
             for c in 1:2,tile in 1:8:nfft,i in 1:d,t in tile:min(nfft,tile+7)
                 e = shift+t
-                x = 1≤e≤ne ? green[packed[i],1,e,k]*factors[e][c] : 0.
+                x = 1≤e≤ne ? _la_input(green,factors,packed[i],c,e,k) : 0.
                 tmp[t,i,c] = complex(x*scale[t,c],0.)
             end
             forward*tmp
