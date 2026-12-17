@@ -91,8 +91,35 @@ b = LT.linked_field_step(p, src; phonon_energy=ω, workers=2, kinetic_plan=plan)
 и токи. Для одиночного шага учитывайте время построения и память плана.
 Проверяйте сходимость по тем же критериям, что и при прямом расчёте.
 
+Если уже известен тепловой результат `zero` на задаче `p0`, для первого
+шага поля можно сохранить тот же базис и полный выход последней свободной
+итерации. Здесь `x` содержит координаты центров относительно исходного
+нуля, делённые на длину периода. Знак `m` задаёт направление поля.
+Энергия LO и потенциал заданы в единицах E₀.
+
+```julia
+p = LT.linked_field_from_equilibrium(p0, x, m; phonon_energy=ω)
+direct = LT.linked_field_step(p, zero.source; phonon_energy=ω, potential=zero.potential)
+```
+
+Для вещественной локальной проекции и неупругой LA после проверки
+бюджета памяти можно явно выбрать локальную БПФ для двух заполнений.
+На первом и контрольных шагах LA пересчитывается напрямую. Каждый раз
+проверяйте `la_guard.disabled` и фактический режим из `la_guard.last.mode`.
+Для итоговой проверки всех пяти операторов используйте прямой вызов выше.
+
+```julia
+plan = LT.LinkedKineticPlan(p; phonon_energy=ω)
+budget = LT.field_la_storage(p).total
+ws = LT.field_la_workspace(p; max_bytes=budget, audit_period=12)
+trial = LT.linked_field_step(p, zero.source; phonon_energy=ω, potential=zero.potential,
+    kinetic_plan=plan, la_workspace=ws, la_audit=true)
+trial.report.la_guard
+```
+
 ```@docs
 LinkedTransport.linked_field_problem
+LinkedTransport.linked_field_from_equilibrium
 LinkedTransport.LinkedKineticPlan
 LinkedTransport.field_la_storage
 LinkedTransport.field_la_workspace

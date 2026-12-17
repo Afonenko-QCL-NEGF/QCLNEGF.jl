@@ -1,4 +1,4 @@
-export linked_field_problem, linked_field_step
+export linked_field_problem, linked_field_from_equilibrium, linked_field_step
 
 # При v>0 энергия электрона убывает вправо на vE₀ за период.
 # Наклон уже включён в H при построении опорной геометрии.
@@ -29,6 +29,44 @@ function linked_field_problem(geometry, physical, scales, grids, kernels, anchor
     all(isfinite,b) && !all(iszero,b) ||
         throw(ArgumentError("the central coordinate projection must be finite and nonzero"))
     return base
+end
+
+"""
+    linked_field_from_equilibrium(p, position_fractions, stride; phonon_energy)
+
+Приложить поле к задаче нулевого смещения в её исходном базисе мод.
+Для каждого центра ячейки передать `position_fractions = (z-z₀)/L`,
+где L — длина периода. В периоде j к энергии электрона добавляется
+`-stride * ΔE * (j + position_fractions)` в единицах E₀. Сдвиг задаётся
+целым числом ячеек со знаком. Сохраняются шкалы, сетки, локальная
+проекция и все пять операторов. Возвращается `LinkedProblem`.
+
+Передайте `source` последнего свободного шага и `potential` Хартри
+отдельно в [`linked_field_step`](@ref). Здесь нет подстановки заполнений
+по Ферми или повторного добавления периодического потенциала.
+"""
+function linked_field_from_equilibrium(p::LinkedProblem, position_fractions, stride; phonon_energy)
+    iszero(p.geo.voltage) || throw(ArgumentError("expected a zero-field problem"))
+    stride isa Integer && !(stride isa Bool) && -p.ne < stride < p.ne && !iszero(stride) ||
+        throw(ArgumentError("expected a nonzero signed stride with overlapping windows"))
+    position_fractions isa AbstractVector{<:Real} && length(position_fractions)==p.nz ||
+        throw(ArgumentError("one position per physical cell is required"))
+    x = collect(Float64,position_fractions)
+    all(isfinite,x) && all(>(0),diff(x)) && last(x)-first(x)<1 ||
+        throw(ArgumentError("cell centers must increase within one period"))
+    t = _kinetic_transfers(p,phonon_energy)
+    v = Int(stride)*first(t.weights)
+    _field_voltage_stride(p.en,v)==stride || throw(ArgumentError("field stride changed"))
+    g = p.geo
+    z = vec(x .+ transpose(g.offsets))
+    bias = g.modes' * (z .* g.modes)
+    h = p.h .- v .* bias
+    field = _linked_problem(Val(:centers),p.en,p.we,p.wk,g.modes,p.nb,g.offsets,v,
+        g.reach,h,p.hops,p.const_by_channel,p.v;
+        p.spin_degeneracy,p.current_scale,p.density_scale,p.target_dimless,p.energy_scale_eV)
+    all(isfinite,centered_basis(field.geo)) && !all(iszero,centered_basis(field.geo)) ||
+        throw(ArgumentError("the central coordinate projection must be finite and nonzero"))
+    return field
 end
 
 # Целый сдвиг исключает интерполяцию у первого пропущенного центра.
@@ -197,7 +235,8 @@ _field_ratio(records) = sqrt(sum(r.num for r in records)/max(sum(r.den for r in 
 
 """
     linked_field_step(p, src; phonon_energy, potential=nothing, workers=Threads.nthreads(:default),
-                      mode_sink=nothing, cell_balance=false, kinetic_plan=nothing)
+                      mode_sink=nothing, cell_balance=false, kinetic_plan=nothing,
+                      la_workspace=nothing, la_audit=false)
 
 Один несмешанный шаг на конечной цепи. Принимает независимые источники
 Sⁿ и Sᵖ в формате rank² × 2 × E × k × канал. Нет резервуара η, подстановки
@@ -208,6 +247,11 @@ Sⁿ и Sᵖ в формате rank² × 2 × E × k × канал. Нет ре�
 По умолчанию рассеяние считается в координатах. Для пакетного применения
 проекций LO и примесей к обеим компонентам передайте `LinkedKineticPlan`
 через `kinetic_plan`. Входной источник и расчёт L и U остаются прежними.
+Вместе с планом можно передать `la_workspace` из [`field_la_workspace`](@ref)
+для проверяемой локальной БПФ неупругой LA. Тогда `report.la_guard`
+записывает состояние проверки этого вызова. Для полной прямой сверки
+LA задайте `la_audit=true`. Вызов без плана и рабочего места остаётся
+прямым контролем всех каналов.
 
 Возвращает `source` следующего шага, `occupation` и `report`. В отчёте
 `used` относится к входному источнику, `fresh` к новому на прежних L и U.
@@ -231,8 +275,16 @@ Sⁿ и Sᵖ в формате rank² × 2 × E × k × канал. Нет ре�
 """
 function linked_field_step(p::LinkedProblem,src::AbstractArray{Float64,5};
         phonon_energy,potential=nothing,workers::Int=Threads.nthreads(:default),mode_sink=nothing,
-        cell_balance::Bool=false,kinetic_plan::Union{Nothing,LinkedKineticPlan}=nothing)
+        cell_balance::Bool=false,kinetic_plan::Union{Nothing,LinkedKineticPlan}=nothing,
+        la_workspace::Union{Nothing,_FieldLAWorkspace}=nothing,la_audit::Bool=false)
     workers>0 || throw(ArgumentError("positive worker count required"))
+    if isnothing(la_workspace)
+        la_audit && throw(ArgumentError("la_audit requires a field LA workspace"))
+    else
+        isnothing(kinetic_plan) && throw(ArgumentError("field LA workspace requires a kinetic plan"))
+        la_workspace.g.la === p.v.la && workers>=la_workspace.g.cache.workers ||
+            throw(ArgumentError("incompatible field LA workspace or worker count"))
+    end
     size(src)==(p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||
         throw(DimensionMismatch("source must be rank² × LG × E × k × channel"))
     all(isfinite,src) || throw(ArgumentError("nonfinite collision source"))
@@ -261,6 +313,8 @@ function linked_field_step(p::LinkedProblem,src::AbstractArray{Float64,5};
     new = similar(src)
     if isnothing(kinetic_plan)
         scatter_packed!(new,occ,p.v;workers,tile=p.ne)
+    elseif !isnothing(la_workspace)
+        scatter_linked_kinetics!(new,occ,p,kinetic_plan,la_workspace;workers,audit=la_audit)
     else
         _scatter_kinetic_pair!(new,occ,p.v,kinetic_plan.vertices,lo;workers)
     end
@@ -288,6 +342,10 @@ function linked_field_step(p::LinkedProblem,src::AbstractArray{Float64,5};
         current_A_cm2=current,energy_flux_W_cm2=flux,seam_bins_A_cm2=seam,
         used,fresh,balance,edge=lo_edge_kinetic(p,occ),la=_field_la_report(p,occ))
     cell_balance && (report = merge(report,(;cell_balance=_cell_report(records))))
+    if !isnothing(la_workspace)
+        (;calls,audits,disabled,last) = la_workspace
+        report = merge(report,(;la_guard=(;calls,audits,disabled,last)))
+    end
     return (;source=new,occupation=occ,report)
 end
 

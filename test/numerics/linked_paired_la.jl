@@ -96,6 +96,71 @@ end
     end
 end
 
+@testset "Поле из одного нуля, два знака и проверяемая LA в свободном шаге" begin
+    z = prepare(;bias=0.)
+    x = synthetic(z,ComplexF64[1 0 0;0 .6 .8;0 -.8 .6])
+    p = x.field.problem
+    centers = [-1.,0.,1.]./3
+    launch(pos,m;ω=.2) = LT.linked_field_from_equilibrium(p,pos,m;phonon_energy=ω)
+    original = copy(p.h)
+    for bad in (0,true,1.5,p.ne,-p.ne,typemin(Int))
+        @test_throws ArgumentError launch(centers,bad)
+    end
+    for bad in (reverse(centers),zeros(2),[0.,NaN,.7],[0.,0.,.9],[0.,.1,1.])
+        @test_throws ArgumentError launch(bad,2)
+    end
+    @test_throws ArgumentError launch(centers,2;ω=.21)
+    plus = launch(centers,2)
+    @test_throws ArgumentError LT.linked_field_from_equilibrium(plus,centers,2;phonon_energy=.2)
+    plan = LT.LinkedKineticPlan(p;phonon_energy=.2,workers=1)
+    workers = min(2,Threads.nthreads(:default))
+    bytes = LT.field_la_storage(p;nfft=18).total
+    src = packed(x,injection(x))
+    for m in (-2,2)
+        field = launch(centers,m)
+        @test field.weights == p.weights && field.geo.modes == p.geo.modes && field.v === p.v
+        @test field.const_by_channel == p.const_by_channel && field.hops == p.hops
+        for k in 1:2
+            H,_ = hamiltonian(m*ΔE,k)
+            @test field.h[:,:,k] ≈ x.W'*H*x.W rtol=1e-12
+            mirror,_ = hamiltonian(-m*ΔE,k)
+            @test norm(field.h[:,:,k]-x.W'*mirror*x.W)>1e-3
+        end
+        guard = LT.field_la_workspace(field;nfft=18,max_bytes=bytes,audit_period=3)
+        advance(X;kw...) = LT.linked_field_step(field,X;phonon_energy=.2,workers,kw...)
+        @test_throws ArgumentError advance(src;la_workspace=guard)
+        @test_throws ArgumentError advance(src;kinetic_plan=plan,la_audit=true)
+        @test guard.calls==0
+        current = copy(src)
+        first_guard = nothing
+        for j in 1:4
+            ref = advance(current)
+            result = advance(current;kinetic_plan=plan,la_workspace=guard,la_audit=j==4)
+            @test !haskey(ref.report,:la_guard)
+            @test result.occupation == ref.occupation
+            @test result.report.current_A_cm2 == ref.report.current_A_cm2
+            @test result.report.r_K ≈ ref.report.r_K rtol=2e-12
+            for c in 1:5, side in 1:2
+                @test result.source[:,side,:,:,c] ≈ ref.source[:,side,:,:,c] rtol=2e-12
+            end
+            audit = result.report.la_guard
+            @test audit.calls==j && !audit.disabled
+            @test audit.last.mode==(:audit,:fft,:audit,:freeze)[j]
+            j==1 && (first_guard=audit)
+            current = result.source
+        end
+        @test first_guard.calls==1 && first_guard.last.mode==:audit
+        @test guard.audits==3
+        guard.g.cache.even .*= 1.1
+        test = advance(src;kinetic_plan=plan,la_workspace=guard,la_audit=true)
+        @test test.report.la_guard.disabled
+        fallback = advance(src;kinetic_plan=plan,la_workspace=guard)
+        @test fallback.report.la_guard.last.mode==:direct
+        @test fallback.source==advance(src;kinetic_plan=plan).source
+    end
+    @test p.h == original && iszero(p.geo.voltage)
+end
+
 @testset "Два независимых заполнения и контроль прямой LA" begin
     sample = prepare()
     x = synthetic(sample, ComplexF64[1 0 0;0 .6 .8;0 -.8 .6])
