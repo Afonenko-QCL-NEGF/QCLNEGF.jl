@@ -1,0 +1,159 @@
+export linked_bdd_chain
+
+# Радиальная сетка бывает исходной или составной в t = (κ/κmax)².
+# У каждого интервала Гаусса сумма его весов задаёт длину в t.
+function _bdd_radial_measure(g, original)
+    κ, w = g.κ, g.wᵏ
+    length(κ) == length(w) == length(original.κ) ||
+        throw(DimensionMismatch("Число колец и весов не соответствует сетке"))
+    all(isfinite,κ) && all(>(0),diff(κ)) && all(v -> isfinite(v) && v > 0,w) ||
+        throw(ArgumentError("Нужны возрастающие радиусы и положительные веса колец"))
+    κ == original.κ && w == original.wᵏ && return
+    cutoff = last(original.κ)
+    0 < first(κ) < last(κ) < cutoff ||
+        throw(ArgumentError("Изменены узлы или веса радиальной сетки"))
+    t = (κ ./ cutoff).^2
+    mass = w ./ (cutoff^2/(4π))
+    edges = [0.; cumsum(mass)]
+    tol = 128eps(Float64)
+    abs(last(edges)-1) <= tol || throw(ArgumentError("Нарушена мера κ dκ/(2π)"))
+    i = 1
+    while i <= length(κ)
+        a = edges[i]
+        found = false
+        width = mass[i]
+        moment = mass[i]*t[i]
+        for j in i+1:length(κ)
+            width += mass[j]
+            moment += mass[j]*t[j]
+            abs(moment/width - (a+width/2)) <= tol || continue
+            rule = gauss_rule(j-i+1)
+            maximum(abs, t[i:j] .- (a .+ width .* ((rule.nodes .+ 1) ./ 2))) <= tol &&
+                maximum(abs, mass[i:j] ./ width .- rule.weights ./ 2) <= tol || continue
+            i = j+1
+            found = true
+            break
+        end
+        found || throw(ArgumentError("Кольца не совпадают с составной квадратурой Гаусса"))
+    end
+end
+
+function _check_bdd_inputs(p, n, s, g, profiles, geo, phys)
+    nz, nk, window = n.N_z, n.N_k, 2n.P_basis+1
+    nm = n.N_b*window
+    iszero(phys.F) && iszero(geo.voltage) ||
+        throw(ArgumentError("Для равновесной цепи БДД нужно нулевое поле"))
+    _check_linked_period(p,s,g,nz)
+    original = RefOps.build_grids(p,n,s)
+    tol = 16eps(Float64)*phys.Lp
+    maximum(abs, g.x-original.x) <= tol && maximum(abs, g.wˣ-original.wˣ) <= tol ||
+        throw(ArgumentError("Центры или ширины ячеек расходятся с разбиением слоёв"))
+    _bdd_radial_measure(g, original)
+    declared = RefOps.build_profiles(p,n,s,g)
+    all(k -> getproperty(profiles,k) == getproperty(declared,k),
+        (:Eᶜ, :mᶻᵣ, :m_parallelᵣ, :εᵣ, :x_Al, :layer_index)) ||
+        throw(ArgumentError("Материальные профили не соответствуют слоям"))
+    # Допускаются и объёмный профиль, и заданный внутри слоя донорный лист.
+    length(profiles.Nᴰ) == nz && all(>=(0), profiles.Nᴰ) &&
+        all(i -> iszero(profiles.Nᴰ[i]) || p.layers[declared.layer_index[i]].doped, 1:nz) &&
+        isapprox(dot(g.wˣ,profiles.Nᴰ), phys.Nᴰ²ᴰ; rtol=64eps(Float64)) ||
+        throw(ArgumentError("Доза или слой доноров не соответствует входу"))
+    size(geo.modes) == (nz*window,nm) && size(geo.hamiltonian) == (nm,nm,nk) &&
+        size(geo.hops) == (nz+1,nk) && size(geo.local_frame,1) == nz &&
+        n.N_b <= size(geo.local_frame,2) <= nz ||
+        throw(DimensionMismatch("Размеры исходного модального окна не согласованы"))
+    geo.block_width == n.N_b && geo.offsets == -n.P_basis:n.P_basis && geo.reach == window-1 ||
+        throw(ArgumentError("Нарушен порядок периодов модального окна"))
+    all(A -> isreal(A) && all(isfinite,A), (geo.modes,geo.local_frame,geo.hamiltonian,geo.hops)) &&
+        norm(geo.modes' * geo.modes - I) <= 1e-10 &&
+        maximum(abs,geo.local_frame' * geo.local_frame - I) <= 1e-12 ||
+        throw(ArgumentError("Нужны вещественные матрицы и ортонормированные моды и Q"))
+    return window
+end
+
+function _bdd_frame(p, s, g, geo, window, interface_count)
+    nz, rank = size(geo.local_frame)
+    restrictions = reshape(geo.modes,nz,:)
+    frame = real.(geo.local_frame)
+    modes = svd(restrictions)
+    # Оптимальная ошибка исходной SVD инвариантна к знакам векторов
+    # и ориентации вырожденных подпространств.
+    defect = norm(restrictions - frame*(frame' * restrictions))
+    best = norm(modes.S[min(rank,end)+1:end])
+    defect <= best + 128eps(Float64)*max(size(restrictions)...)*norm(restrictions) ||
+        throw(ArgumentError("Исходная Q не сохраняет старшее подпространство мод"))
+    if interface_count > 0
+        retained = rank-interface_count
+        interface_count == length(p.interfaces) && count(iszero,p.interfaces) == 1 &&
+            1 <= retained <= min(size(restrictions)...) ||
+            throw(ArgumentError("Для расширения Q нужны старшие моды и все интерфейсы с швом в нуле"))
+        base = real.(modes.U[:,1:retained])
+        sites = Matrix(transpose(first(_linked_interface_probes(p,s,g))))
+        lengths = sqrt.(sum(abs2,sites;dims=1))
+        all(v -> isfinite(v) && v > 0, lengths) ||
+            throw(ArgumentError("Нулевой или неконечный зонд шероховатости"))
+        sites ./= lengths
+        minimum(svdvals(sites - base*(base' * sites))) > 1e-9 ||
+            throw(ArgumentError("Зонды шероховатости не дают независимого дополнения Q"))
+        # QR одновременно вычитает старшие моды и ортогонализует зонды.
+        extension = Matrix(qr(hcat(base,sites)).Q)
+        frame = hcat(base,extension[:,retained+1:rank])
+        maximum(abs,frame' * frame - I) <= 1e-12 && norm(sites-frame*(frame' * sites)) <= 1e-10 ||
+            throw(ArgumentError("Потеря ортогональности или направлений IFR в дополненной Q"))
+    end
+    residual = restrictions - frame*(frame' * restrictions)
+    projection_loss = norm(residual)/norm(restrictions)
+    maximum_mode_loss = maximum(axes(geo.modes,2)) do m
+        norm(view(residual,:,(m-1)*window+1:m*window))/norm(view(geo.modes,:,m))
+    end
+    return (;frame,projection_loss,maximum_mode_loss)
+end
+
+"""
+    linked_bdd_chain(p, n, s, g, profiles, geo; periods, interface_count=0)
+
+Собрать открытую цепь БенДэниела — Дьюка при нулевом поле. `geo` — первый
+результат [`linked_reference_geometry`](@ref). Нечётное число периодов цепи
+выбирается независимо от размера модального окна. К диагоналям каждого
+периода уже добавлена поперечная энергия. Знаковые связи `links` и `hop`
+входят в H, добавки `left` и `right` относятся только к двум внешним
+торцам всей цепи. Все энергии безразмерны, `x = (z−z₀)/Lₚ`. Радиальные
+узлы и веса берутся из `build_grids` или [`linked_gauss_radial`](@ref).
+
+В координатах с множителем √w используется евклидова метрика. При нулевом
+`interface_count` сохраняется локальная Q. Иначе при том же полном ранге
+заменяются последние направления на ортогональное дополнение по всем
+физическим зондам IFR, включая шов в нуле. Используйте `frame` во всех
+ядрах рассеяния. `projection_loss` — относительная норма Фробениуса потери
+всех мод. Заново сравните `maximum_mode_loss` с допуском для отдельной моды.
+"""
+function linked_bdd_chain(p, n, s, g, profiles, geo; periods::Int, interface_count::Int=0)
+    periods > 0 && isodd(periods) && interface_count >= 0 ||
+        throw(ArgumentError("Нужны положительное нечётное число периодов и неотрицательное число зондов"))
+    phys = N._scaled_physics(p,s)
+    window = _check_bdd_inputs(p,n,s,g,profiles,geo,phys)
+    nz, C = n.N_z, _C̄(s)
+    H = RefOps._open_bdd_operator(repeat(profiles.Eᶜ,window),repeat(profiles.mᶻᵣ,window),
+        repeat(g.wˣ,window),C)
+    masses = 1 ./ profiles.m_parallelᵣ
+    h0 = geo.modes' * H * geo.modes
+    parallel = geo.modes' * (repeat(masses,window) .* geo.modes)
+    # Берём внутренний блок и два соседних шва. На крайних ячейках
+    # фактические условия Дирихле заменяют диагональный вклад одного шва.
+    rows = nz+1:2nz
+    links = H.ev[nz+1:2nz-1]
+    hop = H.ev[nz]
+    left = first(H.dv)-H.dv[first(rows)]
+    right = last(H.dv)-H.dv[last(rows)]
+    diagonal = Matrix{Float64}(undef,nz,length(g.κ))
+    for k in eachindex(g.κ)
+        gk = C*g.κ[k]^2
+        diagonal[:,k] .= view(H.dv,rows) .+ gk .* masses
+        view(geo.hops,:,k) == view(H.ev,nz:2nz) &&
+            isapprox(view(geo.hamiltonian,:,:,k), h0+gk*parallel; rtol=64eps(Float64)*nz*window) ||
+            throw(ArgumentError("Связи или гамильтониан расходятся с открытым окном БДД"))
+    end
+    basis = _bdd_frame(p,s,g,geo,window,interface_count)
+    x = (g.x .- phys.z₀) ./ phys.Lp
+    return (;diagonal,links,hop,left,right,periods,x,basis...)
+end

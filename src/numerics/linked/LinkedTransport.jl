@@ -38,6 +38,13 @@ include("field_la_guard.jl")
 include("field_step.jl")
 include("field_phase.jl")
 
+# Равновесие на мнимой оси в открытой цепи БДД.
+include("bdd_geometry.jl")
+include("matsubara_transfer.jl")
+include("matsubara_scattering.jl")
+include("matsubara_resolvent.jl")
+include("matsubara_equilibrium.jl")
+
 # Совместимость с проектируемым отображением и переносом состояния.
 export linked_fermi_seed, linked_fresh_map, project_linked, project_linked_uniform,
     project_linked_economical, LinkedEnergyRefinement, LinkedEnergyQuadrature,
