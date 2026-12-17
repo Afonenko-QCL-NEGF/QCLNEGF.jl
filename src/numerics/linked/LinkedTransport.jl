@@ -36,6 +36,7 @@ include("equilibrium.jl")
 include("kinetic_plan.jl")
 include("field_la_guard.jl")
 include("field_step.jl")
+include("field_phase.jl")
 
 # Совместимость с проектируемым отображением и переносом состояния.
 export linked_fermi_seed, linked_fresh_map, project_linked, project_linked_uniform,

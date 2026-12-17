@@ -295,15 +295,17 @@ _thermal_moments(p,src,occ,μ,kT) = _linked_moments(p,src,occ,(μ,kT),Threads.nt
 
 # Моменты заряда и энергии не требуют опорной функции Ферми.
 # Только проверка равновесия задаёт её и запрашивает отклонения KMS.
-function _linked_moments(p,src,occ,reference,workers)
+function _linked_moments(p,src,occ,reference,workers,energy=p.en)
     fro = pack_fro_weights(p.r)
-    data = zeros(7,length(COLLISION_CHANNELS),p.nk)
+    # При переносе нормированных заполнений между узлами приложенный
+    # источник имеет только общую пару. Свежая подстановка сохраняет каналы.
+    data = zeros(7,size(src,5),p.nk)
     N._production_worker_ranges!(p.nk,min(workers,p.nk,Threads.nthreads(:default));nested=true) do _,lo,hi
         @inbounds for k in lo:hi, e in 1:p.ne
             if !isnothing(reference)
-                f,g = _thermal_pair(p.en[e],reference...)
+                f,g = _thermal_pair(energy[e],reference...)
             end
-            for c in eachindex(COLLISION_CHANNELS)
+            for c in axes(src,5)
                 gain,loss = 0.,0.
                 for i in eachindex(fro)
                     sn,sp = src[i,1,e,k,c],src[i,2,e,k,c]
@@ -317,8 +319,8 @@ function _linked_moments(p,src,occ,reference,workers)
                 end
                 data[3,c,k] += gain-loss
                 data[4,c,k] += abs(gain)+abs(loss)
-                data[5,c,k] += p.en[e]*(gain-loss)
-                data[6,c,k] += abs(p.en[e]*(gain-loss))
+                data[5,c,k] += energy[e]*(gain-loss)
+                data[6,c,k] += abs(energy[e]*(gain-loss))
                 data[7,c,k] += abs(gain-loss)
             end
         end

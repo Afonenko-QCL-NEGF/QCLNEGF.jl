@@ -72,7 +72,7 @@ end
 # Целый сдвиг исключает интерполяцию у первого пропущенного центра.
 # За окном исчезает лишь кинетическая часть. Дисперсионный интеграл
 # и эрмитова константа действуют и на смещённых ячейках.
-function _field_plan(p,phonon)
+function _field_plan(p,phonon,phase=0.)
     t = _kinetic_transfers(p,phonon)
     all(ishermitian,eachslice(p.const_by_channel;dims=(3,4))) ||
         throw(ArgumentError("a Hermitian causal constant is required"))
@@ -85,6 +85,15 @@ function _field_plan(p,phonon)
         i>p.ne ? last(p.support)+(i-p.ne-1)*step : p.en[i] for i in indices]
     rows = [i+stride*offset for i in central, offset in p.geo.offsets]
     kinetic = sparse(central,1:p.ne,ones(p.ne),length(points),p.ne)
+    if !iszero(phase)
+        # Сдвигаются только аргументы. Оба крайних треугольника, вся
+        # исходная опора главного значения и абсолютная константа остаются.
+        points .+= phase*step
+        adjacent = central .- Int(sign(phase))
+        keep = findall(i->i in eachindex(points),adjacent)
+        kinetic = (1-abs(phase))*kinetic +
+            sparse(adjacent[keep],keep,fill(abs(phase),length(keep)),length(points),p.ne)
+    end
     s = p.support
     pv = [nodal_hat_pv(x,s[j],s[j+1],s[j+2]) for x in points,j in 1:p.ne]
     plan = CausalRows(points[rows],rows,kinetic,pv)
@@ -106,7 +115,7 @@ end
 
 include("field_continuity.jl")
 
-function _field_ring!(occ,p,k,H,translated,rows,metric,mode_sink,cell_plan)
+function _field_ring!(occ,p,k,H,translated,rows,metric,mode_sink,cell_plan,energy=p.en)
     cells = isnothing(cell_plan) ? nothing : _cell_accumulator(p.nz)
     geo = p.geo
     ws = TailWorkspace(geo)
@@ -126,7 +135,7 @@ function _field_ring!(occ,p,k,H,translated,rows,metric,mode_sink,cell_plan)
         for j in eachindex(geo.offsets)
             ws.triplets[:,:,:,j] .= translated[:,:,:,rows[e,j]]
         end
-        sample_node!(ws,geo,p.en[e],H,p.hops[:,k],ws.triplets)
+        sample_node!(ws,geo,energy[e],H,p.hops[:,k],ws.triplets)
         R,L,U = (ws.mode_green[:,:,c] for c in 1:3)
         mul!(tmp,ws.d,R)
         tmp .-= id
@@ -163,7 +172,7 @@ function _field_ring!(occ,p,k,H,translated,rows,metric,mode_sink,cell_plan)
         for z in eachindex(current)
             J = weight*p.current_scale*ws.bond_profile[z,1]
             current[z] += J
-            energy_flux[z] += p.energy_scale_eV*p.en[e]*J
+            energy_flux[z] += p.energy_scale_eV*energy[e]*J
             z==1 && (seam[e,1] = J)
             z==length(current) && (seam[e,2] = J)
         end

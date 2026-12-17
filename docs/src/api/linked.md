@@ -12,6 +12,7 @@ CurrentModule = QCLNEGF
 | Тепловое равновесие при нулевом поле | [`LinkedTransport.linked_equilibrium`](@ref) |
 | Проверка при фиксированном химпотенциале | [`LinkedTransport.linked_free_step`](@ref) |
 | Транспорт с независимыми заполнениями L и U | [`LinkedTransport.linked_field_step`](@ref) |
+| Чувствительность к положению узлов энергии | [`LinkedTransport.linked_field_phase`](@ref) |
 | Отображение с проекцией заполнения | [`LinkedTransport.linked_fresh_map`](@ref) |
 | Уточнение и перенос состояния | [`LinkedTransport.advance_linked`](@ref) |
 
@@ -117,6 +118,30 @@ trial = LT.linked_field_step(p, zero.source; phonon_energy=ω, potential=zero.po
 trial.report.la_guard
 ```
 
+### Проверка между узлами энергии
+
+Подайте тот же источник, который **вошёл** в последний прямой шаг. В примере
+выше это `zero.source`. Источник `direct.source` приготовлен уже для следующей
+итерации. Сохраните тот же потенциал и задайте тепловую энергию общей ванны
+фононов `kT` в единицах E₀.
+
+```julia
+for t in (-0.25, 0.25)
+    sample = LT.linked_field_phase(p, zero.source, t; phonon_energy=ω, kT,
+        potential=zero.potential)
+    if sample.status == :ok
+        @show t sample.report.current_A_cm2 sample.report.r_source_n_p_gamma
+    else
+        @show t sample.reason sample.ring sample.index
+    end
+end
+```
+
+Сравните со значениями на исходной сетке весь профиль, каждый ток и баланс
+мощности. Равномерный сдвиг на четверть ячейки сохраняет относительные
+сдвиги, веса и число точек. Эта проверка выявляет чувствительность к
+положению узлов. Для оценки ошибки интеграла нужна независимая квадратура.
+
 ```@docs
 LinkedTransport.linked_field_problem
 LinkedTransport.linked_field_from_equilibrium
@@ -125,6 +150,7 @@ LinkedTransport.field_la_storage
 LinkedTransport.field_la_workspace
 LinkedTransport.scatter_linked_kinetics!
 LinkedTransport.linked_field_step
+LinkedTransport.linked_field_phase
 ```
 
 ## Отображение и проекция
