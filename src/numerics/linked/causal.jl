@@ -15,6 +15,14 @@ function nodal_hat_pv(q,a,b,c)
     dl,dr = b-a,c-b
     z = q-b
     iszero(z) && return log(dl/dr)/(2π)
+    # При сдвиге намного меньше шага dl/z и dr/z могут переполниться.
+    # Выделяем общий log|z| до вычитания двух больших слагаемых.
+    if abs(z)<floatmin(Float64)*max(dl,dr) && abs(z)<min(dl,dr)
+        u,v = z/dl,z/dr
+        l,r = log1p(u),log1p(-v)
+        t = log(abs(z))
+        return (log(dl/dr)+l-r+u*(log(dl)-t+l)+v*(log(dr)-t+r))/(2π)
+    end
     left,right = q-a,q-c
     return (left/dl*stable_local_log(left,z,dl)+right/dr*stable_local_log(right,z,-dr))/(2π)
 end

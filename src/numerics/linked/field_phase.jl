@@ -1,4 +1,4 @@
-export linked_field_phase
+export linked_field_phase, linked_field_rule, linked_field_quadrature
 
 _phase_unresolved(reason,ring,index) = (;status=:unresolved,reason,ring,index)
 
@@ -44,19 +44,22 @@ end
     return δ>0 ? f*a/(f*a+(1-f)) : f/(f+(1-f)*a)
 end
 
-@views function _phase_pair!(A,B,work,pair,knots,left,x,step_kT,ne)
+@views function _phase_pair!(A,B,work,pair,knots,left,phase,step_kT,ne)
     fill!(A,0.)
     fill!(B,0.)
     cubic = 1<left<ne-1
     offsets = cubic ? (-1:2) : (0:1)
+    m = Int(phase<0)
     for j in offsets
         i = left+j
         1<=i<=ne || continue
-        w = prod((x-z)/(j-z) for z in offsets if z!=j)
+        # При t≈0 сохраняем малый остаток в (1+t)−1. На внешнем
+        # скосе единственный вклад уже масштабирован шапкой в Γ.
+        w = left in (0,ne) ? 1. : prod((phase+(m-z))/(j-z) for z in offsets if z!=j)
         fill!(pair,0.)
         for (c,dst) in enumerate((A,B))
             U = knots.V[:,:,c,i]
-            δ = (c==1 ? x-j : j-x)*step_kT
+            δ = (c==1 ? 1 : -1)*(phase+(m-j))*step_kT
             for b in axes(U,2)
                 u = _phase_odds(knots.f[b,c,i],δ)
                 t = cubic ? sqrt(u) : u
@@ -84,7 +87,6 @@ end
 @views function _phase_transport!(trip,knots,phase,step_kT,central,k)
     r,ne = size(trip,1),length(central)
     A,B,work,pair = ntuple(_->zeros(ComplexF64,r,r),4)
-    x = phase<0 ? 1+phase : phase
     peak = 0.
     for row in axes(trip,4)
         e = row-first(central)+1
@@ -94,7 +96,7 @@ end
         Γ = im.*(trip[:,:,3,row].-trip[:,:,2,row])
         root = _phase_root(Γ,false)
         isnothing(root) && return _phase_unresolved(:singular_gamma,k,index)
-        cubic = _phase_pair!(A,B,work,pair,knots,left,x,step_kT,ne)
+        cubic = _phase_pair!(A,B,work,pair,knots,left,phase,step_kT,ne)
         isnothing(cubic) && return _phase_unresolved(:invalid_fraction,k,index)
         normalizer = _phase_root(cubic ? A*A'+B*B' : A+B,true)
         isnothing(normalizer) && return _phase_unresolved(:singular_normalizer,k,index)
@@ -147,7 +149,7 @@ end
     return (;status=:ok,ring...,min_gamma_ratio=ratio,max_gamma_error=peak)
 end
 
-function _phase_residual(p,used,fresh)
+function _phase_residual(p,used,fresh,integral,weight)
     fro = pack_fro_weights(p.r)
     old_trace,new_trace = zeros(3),zeros(3)
     residual = zeros(3)
@@ -169,6 +171,17 @@ function _phase_residual(p,used,fresh)
             new += w*fro[i]*abs2(b/scale)
         end
         residual[c] = iszero(num) ? 0. : sqrt(num/max(old,new))
+        if !isnothing(integral)
+            # Общий масштаб для трёх квадратов каждой компоненты.
+            # Никакая физическая норма не возводится в квадрат до деления.
+            peak = max(integral[1,c],scale)
+            prior = abs2(integral[1,c]/peak)
+            factor = weight*abs2(scale/peak)
+            integral[1,c] = peak
+            for (i,u) in enumerate((num,old,new))
+                integral[i+1,c] = prior*integral[i+1,c]+factor*u
+            end
+        end
     end
     return (;r_source_n_p_gamma=residual,used_trace_n_p_gamma=old_trace,fresh_trace_n_p_gamma=new_trace)
 end
@@ -178,8 +191,8 @@ end
                        workers=Threads.nthreads(:default), mode_sink=nothing)
 
 Проверить последний **применённый** источник свободного шага в точках
-`p.en .+ phase*h`, где h — шаг ячейки. Допустимы фазы −1/4 и +1/4,
-а также 0 для узловой сверки. Все энергии, включая kT и удержанный
+`p.en .+ phase*h`, где h — шаг ячейки. Допустимы все фазы строго внутри
+(−1/2, 1/2), включая 0 для узловой сверки. Все энергии, включая kT и удержанный
 потенциал Хартри, даны в единицах E₀. Мера по центрам ячеек, сдвиги
 LO и LA и базис совпадают с [`linked_field_step`](@ref). Используется
 общая температура активных фононных ванн.
@@ -213,8 +226,13 @@ rank² × 2 × E × k (суммарные Sⁿ/Sᵖ и локальные L/U) �
 """
 function linked_field_phase(p::LinkedProblem,src::AbstractArray{Float64,5},phase;
         phonon_energy,kT,potential=nothing,workers::Int=Threads.nthreads(:default),mode_sink=nothing)
-    phase isa Real && !(phase isa Bool) && phase in (-.25,0.,.25) ||
-        throw(ArgumentError("expected phase -1/4, 0 or +1/4"))
+    phase isa Real && !(phase isa Bool) && -.5<Float64(phase)<.5 &&
+        iszero(phase)==iszero(Float64(phase)*first(p.we)) ||
+        throw(ArgumentError("expected a representable energy shift strictly inside (-1/2,1/2) cells"))
+    return _field_phase(p,src,Float64(phase),phonon_energy,kT,potential,workers,mode_sink,nothing,1.)
+end
+
+function _field_phase(p,src,phase,phonon_energy,kT,potential,workers,mode_sink,integral,weight)
     kT isa Real && !(kT isa Bool) && isfinite(kT) && kT>0 ||
         throw(ArgumentError("expected a positive thermal energy"))
     workers>0 || throw(ArgumentError("positive worker count required"))
@@ -225,7 +243,6 @@ function linked_field_phase(p::LinkedProblem,src::AbstractArray{Float64,5},phase
         all(iszero,p.v.lo_covariance) || throw(ArgumentError("inconsistent optical temperature"))
     isnothing(p.v.la) || isapprox(p.v.la.kT,kT;rtol=64eps(Float64)) ||
         throw(ArgumentError("inconsistent acoustic temperature"))
-    phase = Float64(phase)
     metric = spectral_completeness(p.geo)
     scale = norm(metric)
     isfinite(scale) && scale>0 || throw(ArgumentError("invalid spectral metric"))
@@ -264,6 +281,126 @@ function linked_field_phase(p::LinkedProblem,src::AbstractArray{Float64,5},phase
         current_A_cm2=current,energy_flux_W_cm2=flux,seam_bins_A_cm2=seam,used,fresh=moments,balance,
         min_gamma_ratio=minimum(r.min_gamma_ratio for r in records),
         max_gamma_error=maximum(r.max_gamma_error for r in records),
-        _phase_residual(p,applied,fresh)...)
+        _phase_residual(p,applied,fresh,integral,weight)...)
     return (;status=:ok,applied,fresh,occupation=occ,report)
+end
+
+"""
+    linked_field_rule(order, power)
+
+Пары `(phase, weight)` для интегрирования по единичной ячейке энергии.
+На каждой половине используется правило Гаусса — Лежандра порядка
+от 2 до 32 на (0,1) с заменой t = ±xᵖ/2 при p = 3 или 4.
+Сначала идут отрицательные фазы, затем положительные, в обеих
+половинах по возрастанию x. Веса положительны, в сумме дают единицу.
+"""
+function linked_field_rule(order,power)
+    order isa Integer && 2<=order<=32 && power isa Integer && power in (3,4) ||
+        throw(ArgumentError("expected order 2:32 and power 3 or 4"))
+    n,d = Int(order),Int(power)
+    rule = gauss_rule(n)
+    pairs = Tuple{Float64,Float64}[]
+    for side in (-1,1), i in 1:n
+        x = (rule.nodes[i]+1)/2
+        push!(pairs,(side*x^d/2, rule.weights[i]*d*x^(d-1)/4))
+    end
+    abs(sum(last,pairs)-1)<1e-12 && all(q->0<abs(q[1])<.5 && q[2]>0,pairs) ||
+        error("invalid transformed Gauss rule")
+    return pairs
+end
+
+# Те же B, A = R Γ R† и dE/(2π), что в _field_ring!. Кольца независимы.
+function _phase_spectral_sink(p,spectrum,tmp,weight)
+    b = centered_basis(p.geo)
+    return function(e,k,R,L,U,A)
+        @views mul!(tmp[:,:,k],b,A)
+        @views mul!(spectrum[:,:,k],tmp[:,:,k],b',weight*(p.we[e]/(2π)),1.)
+        return nothing
+    end
+end
+
+_phase_moments(n) = (;collision_A_cm2=zeros(n),power_to_electrons_W_cm2=zeros(n),
+    absolute_power_integral_W_cm2=zeros(n),absolute_collision_integral_A_cm2=zeros(n))
+
+function _phase_add!(dst,src,w)
+    for name in keys(dst)
+        a,b = getproperty(dst,name),getproperty(src,name)
+        a .+= w.*b
+    end
+end
+
+"""
+    linked_field_quadrature(p,src,order,power;phonon_energy,kT,potential=nothing,
+                            workers=Threads.nthreads(:default),sink=nothing)
+
+Интегрировать [`linked_field_phase`](@ref) по правилу
+[`linked_field_rule`](@ref). Аргументы, единицы, базис и полный
+применённый источник неизменны. Каждая фаза получает свою прямую
+подстановку рассеяния. Результат служит проверкой интегралов при
+фиксированном состоянии. Итерация самосогласования здесь не выполняется.
+
+Необязательный наблюдатель `sink(j,phase,weight,probe)` вызывается
+последовательно один раз после каждой фазы, включая отказ. Индекс j
+начинается с единицы. Вход и временные массивы результата доступны
+только для чтения. При отказе возвращается
+`(;status=:unresolved,reason,ring,index,j,phase,weight)` без интеграла.
+Все наблюдения до отказа относятся к неполному правилу.
+
+Успех даёт `(;status=:ok,report,spectrum)`. В `spectrum[:,:,k]` записан
+интеграл локальной матрицы A по dE/(2π). Спектральная невязка каждого
+кольца измеряется в норме Фробениуса относительно B S⁻¹ B† после
+интегрирования. Невязки Sⁿ, Sᵖ, Γ используют интегралы квадратов норм
+разности и обоих источников с весами `p.weights` и весами фаз.
+`max_r_identity` и `max_r_dyson` дают худшую фазу. Размах тока вычислен
+по интегралам на гранях, а L¹ на швах учитывает модуль до суммирования
+по фазам, в том числе в непарных краевых ячейках.
+"""
+function linked_field_quadrature(p::LinkedProblem,src::AbstractArray{Float64,5},order,power;
+        phonon_energy,kT,potential=nothing,workers::Int=Threads.nthreads(:default),sink=nothing)
+    rule = linked_field_rule(order,power)
+    spectrum = zeros(ComplexF64,p.r,p.r,p.nk)
+    tmp = zeros(ComplexF64,size(centered_basis(p.geo))...,p.nk)
+    integrals = (;profile=zeros(p.nz),current_A_cm2=zeros(p.nz+1),energy_flux_W_cm2=zeros(p.nz+1),
+        seam_bins_A_cm2=zeros(p.ne,2),used_trace_n_p_gamma=zeros(3),fresh_trace_n_p_gamma=zeros(3))
+    used,fresh = _phase_moments(1),_phase_moments(length(COLLISION_CHANNELS))
+    squares = zeros(4,3)
+    minimum_psd = fill(Inf,3)
+    projected = seam = unpaired = identity = dyson = closure = 0.
+    ratio = 1.
+    voltage_cells = lo_cells = 0
+    for (j,(phase,weight)) in enumerate(rule)
+        observe = _phase_spectral_sink(p,spectrum,tmp,weight)
+        probe = _field_phase(p,src,phase,phonon_energy,kT,potential,workers,observe,squares,weight)
+        if probe.status===:unresolved
+            isnothing(sink) || sink(j,phase,weight,probe)
+            return (;probe...,j,phase,weight)
+        end
+        a = probe.report
+        voltage_cells,lo_cells = a.voltage_cells,a.lo_cells
+        _phase_add!(integrals,a,weight)
+        _phase_add!(used,a.used,weight)
+        _phase_add!(fresh,a.fresh,weight)
+        projected += weight*a.projected_sheet_cm2
+        seam += weight*a.balance.seam_L1_A_cm2
+        unpaired += weight*a.balance.seam_unpaired_L1_A_cm2
+        minimum_psd .= min.(minimum_psd,a.min_psd_relative_L_U_A)
+        identity,dyson = max(identity,a.r_identity),max(dyson,a.r_dyson)
+        ratio,closure = min(ratio,a.min_gamma_ratio),max(closure,a.max_gamma_error)
+        isnothing(sink) || sink(j,phase,weight,probe)
+    end
+    b = _field_balance(p,integrals.current_A_cm2,integrals.energy_flux_W_cm2,
+        integrals.seam_bins_A_cm2,voltage_cells,used,fresh)
+    balance = merge(b,(;seam_L1_A_cm2=seam,seam_unpaired_L1_A_cm2=unpaired))
+    residual = [iszero(squares[2,c]) ? 0. :
+        sqrt(squares[2,c]/max(squares[3,c],squares[4,c])) for c in 1:3]
+    metric = spectral_completeness(p.geo)
+    spectral_error_by_ring = [norm(a-metric)/norm(metric) for a in eachslice(spectrum;dims=3)]
+    number = sum(integrals.profile)
+    report = (;order=Int(order),power=Int(power),count=length(rule),weight_sum=sum(last,rule),
+        voltage_cells,lo_cells,integrals...,used,fresh,balance,spectral_error_by_ring,
+        raw_sheet_cm2=number*p.density_scale,projected_sheet_cm2=projected,
+        r_number=abs(number/p.target_dimless-1),r_source_n_p_gamma=residual,
+        max_r_identity=identity,max_r_dyson=dyson,min_psd_relative_L_U_A=minimum_psd,
+        min_gamma_ratio=ratio,max_gamma_error=closure)
+    return (;status=:ok,report,spectrum)
 end

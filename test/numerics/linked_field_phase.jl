@@ -187,10 +187,22 @@ end
     @test phase(cold,pair,-.25;kT)==(;status=:unresolved,reason=:invalid_fraction,ring=1,index=2)
 end
 
+@testset "Главное значение при субнормальном сдвиге вблизи узла" begin
+    setprecision(BigFloat,1200) do
+        for dr in (.025,.026), q in (-1e-310*.025,1e-310*.025)
+            a,b,z = BigFloat(.025),BigFloat(dr),BigFloat(q)
+            ref = ((z+a)/a*log(abs((z+a)/z))+(z-b)/b*log(abs((z-b)/z)))/(2big(π))
+            val = LT.nodal_hat_pv(q,-.025,0.,dr)
+            @test isfinite(val)
+            @test val ≈ Float64(ref) rtol=1e-12 atol=16nextfloat(0.)
+        end
+    end
+end
+
 @testset "Ошибочный вход" begin
     p = field_chain(.05)
     src = field_input(p)
-    for t in (true,.5,Inf,NaN)
+    for t in (true,-.5,.5,.75,Inf,NaN,nextfloat(0.))
         @test_throws ArgumentError phase(p,src,t)
     end
     for kT in (0.,NaN,.12)
@@ -203,5 +215,98 @@ end
     @test_throws DimensionMismatch phase(p,src[:,:,:,:,1:4],-.25)
     src[1] = NaN
     @test_throws ArgumentError phase(p,src,.25)
+end
+
+@testset "Положительные правила на двух половинах ячейки" begin
+    for (n,d) in ((12,4),(18,3),(32,4))
+        rule = LT.linked_field_rule(n,d)
+        @test length(rule)==2n
+        @test all(q->-.5<q[1]<0 && q[2]>0,rule[1:n])
+        @test issorted(abs.(first.(rule[1:n])))
+        @test rule[n+1:end]==[(-t,w) for (t,w) in rule[1:n]]
+        @test abs(sum(last,rule)-1)<1e-12
+        @test abs(sum(w*t^2 for (t,w) in rule)-1/12)<1e-13
+    end
+    for (n,d) in ((1,4),(33,3),(3,2),(4,5),(2.,3),(3,4.),(true,3))
+        @test_throws ArgumentError LT.linked_field_rule(n,d)
+    end
+    p = field_chain(.05)
+    src = field_input(p)
+    for t in (1e-19,-1e-19,1e-310,-1e-310)
+        x = phase(p,src,t)
+        @test x.status==:ok
+        @test all(isfinite,x.report.profile)
+        @test x.applied ≈ total(src) rtol=TOL
+    end
+end
+
+@testset "Потоковое суммирование по фазам на неортогональном базисе" begin
+    p = field_chain(-.05;sites=2,transformed=true)
+    src = field_input(p)
+    src[3,1,:,1,1] .= .3src[1,1,:,1,1]
+    src[4,2,:,1,1] .= .2src[1,2,:,1,1]
+    saved = copy(src)
+    callbacks = Tuple{Float64,Float64}[]
+    reports = NamedTuple[]
+    # Независимая матричная сумма через локальные L+U.
+    spectral = zeros(ComplexF64,2,2)
+    unpack(y) = Hermitian(ComplexF64[y[1] y[3]+im*y[4]; 0 y[2]])
+    components(y) = (y[:,1],y[:,2],y[:,1]+y[:,2])
+    squares = zeros(3,3)
+    function sink(j,t,w,x)
+        @test x.status==:ok && x.report.phase==t && j==length(callbacks)+1
+        push!(callbacks,(t,w))
+        push!(reports,x.report)
+        for e in 1:p.ne
+            spectral .+= (w*p.we[e]/(2π)).*unpack(sum(x.occupation[:,:,e,1];dims=2))
+            old,new = components(x.applied[:,:,e,1]),components(x.fresh[:,:,e,1])
+            for c in 1:3
+                a,b = unpack(old[c]),unpack(new[c])
+                squares[:,c] .+= (w*p.weights[e,1]).*[norm(a-b)^2,norm(a)^2,norm(b)^2]
+            end
+        end
+    end
+    result = LT.linked_field_quadrature(p,src,2,4;phonon_energy=.2,kT=.1,workers=1,sink)
+    @test src==saved && result.status==:ok
+    @test callbacks==LT.linked_field_rule(2,4)
+    q = result.report
+    @test (q.order,q.power,q.count)==(2,4,4)
+    @test q.weight_sum ≈ 1
+    avg(f) = sum(w*f(a) for ((_,w),a) in zip(callbacks,reports))
+    @test q.profile ≈ avg(a->a.profile) rtol=TOL
+    @test q.r_number ≈ abs(sum(q.profile)/p.target_dimless-1) rtol=TOL
+    @test q.current_A_cm2 ≈ avg(a->a.current_A_cm2) rtol=TOL
+    @test q.energy_flux_W_cm2 ≈ avg(a->a.energy_flux_W_cm2) rtol=TOL
+    @test q.used.power_to_electrons_W_cm2 ≈ avg(a->a.used.power_to_electrons_W_cm2) rtol=TOL
+    @test q.fresh.power_to_electrons_W_cm2 ≈ avg(a->a.fresh.power_to_electrons_W_cm2) rtol=TOL
+    @test q.balance.current_spread_A_cm2 ≈ maximum(q.current_A_cm2)-minimum(q.current_A_cm2)
+    @test q.balance.seam_L1_A_cm2 ≈ avg(a->a.balance.seam_L1_A_cm2)
+    seam = q.seam_bins_A_cm2
+    after = sum(abs,[seam[:,2];0.;0.]-[0.;0.;seam[:,1]])
+    @test q.balance.seam_L1_A_cm2>after+1
+    @test q.balance.seam_unpaired_L1_A_cm2 ≈ avg(a->a.balance.seam_unpaired_L1_A_cm2)
+    @test q.balance.field_plus_fresh_W_cm2 ≈ avg(a->a.balance.field_plus_fresh_W_cm2) rtol=TOL
+    @test result.spectrum[:,:,1] ≈ spectral rtol=TOL
+    W = p.geo.modes
+    B = W[3:4,:]
+    reference = B*((W'*W)\B')
+    @test only(q.spectral_error_by_ring) ≈ norm(spectral-reference)/norm(reference) rtol=TOL
+    @test norm(q.spectral_error_by_ring-avg(a->a.spectral_error_by_ring))>1e-8
+    @test q.r_source_n_p_gamma ≈ sqrt.(squares[1,:]./max.(squares[2,:],squares[3,:])) rtol=TOL
+    @test norm(q.r_source_n_p_gamma-avg(a->a.r_source_n_p_gamma))>1e-8
+end
+
+@testset "Остановка на первой неразрешимой фазе" begin
+    kT = .025/16
+    p = field_chain(;bose=inv(expm1(.2/kT)))
+    src = zeros(1,2,p.ne,1,5)
+    src[1,1,:,1,1] .= exp(-45.)
+    src[1,2,:,1,1] .= 1.
+    seen = Symbol[]
+    sink(j,t,w,x) = push!(seen,x.status)
+    q = LT.linked_field_quadrature(p,src,2,4;phonon_energy=.2,kT,workers=1,sink)
+    @test seen==[:ok,:ok,:unresolved]
+    t,w = LT.linked_field_rule(2,4)[3]
+    @test q==(;status=:unresolved,reason=:invalid_fraction,ring=1,index=2,j=3,phase=t,weight=w)
 end
 end
