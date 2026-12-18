@@ -130,7 +130,51 @@ end
         first_free = first(free.history)
         @test all(k->getproperty(first_free,k)==getproperty(actual.errors,k),keys(actual.errors))
         @test first_free.integrals.I==actual.charge.zero_measure.I
-        @test first_free.zero_audit==LT._field_zero_audit(ctx,actual)
+        spectrum,optical = LT._field_zero_optical(ctx,actual)
+        @test first_free.zero_audit==LT._field_zero_audit(ctx,actual;spectrum)
+        @test optical==first_free.optical && optical.passed
+        @test free.numerical_passed && free.free_count==5
+        @test all(q->q.optical.passed && q.zero_audit.passed,free.history)
+        @test direct.bridge.optical==free.initial.optical
+        @test optical.jump.rcond<eps() && optical.identity<=1e-8
+        @test optical.width.backward<=1e-10 && optical.jump.backward<=1e-10
+        wrong = (;ctx...,w=(;ctx.w...,stride=1))
+        @test_throws ArgumentError LT._field_zero_optical(wrong,actual)
+        # Спектральная сумма в полосе вычисляется прежним прямым способом.
+        @test first_free.check.spectral_error_by_ring==actual.check.spectral_error_by_ring
+        # Один испорченный G нарушает прямой скачок даже при сохранённых L,P.
+        g = copy(actual.data.G)
+        g[1,1,1,1] += .02im
+        broken = (;actual.data...,G=g)
+        suspect = LT._zero_optical_report(broken,spectrum.A,spectrum.gamma,
+            actual.data.G,actual.data.P)
+        @test !suspect.passed && suspect.identity<=1e-8
+        @test :optical_jump in LT._zero_optical_failures(suspect)
+        @test :optical_replay in LT._zero_optical_failures(suspect)
+        # Относительный дефект малейшей ненулевой ширины не скрывается
+        # за малой абсолютной ошибкой обращения.
+        lost = copy(spectrum.A)
+        weight(j) = norm(view(lost,:,:,j))
+        index = argmin(j->iszero(weight(j)) ? Inf : weight(j),
+            CartesianIndices(size(lost)[3:4]))
+        @test 0<weight(index)<eps()
+        view(lost,:,:,index) .*= 1.01
+        weak = LT._zero_optical_report(actual.data,lost,spectrum.gamma,
+            actual.data.G,actual.data.P)
+        @test weak.jump.backward<=1e-10 && weak.jump.residual<=1e-8
+        @test !weak.passed && weak.identity>1e-3
+        @test :optical_identity in LT._zero_optical_failures(weak)
+        # Настоящий перенос между n,p нарушает KMS, сохраняя ширину и PSD.
+        x = base.fresh
+        change = 1e-4 .* x.p
+        shifted = (;x...,n=x.n+change,p=x.p-change)
+        @test shifted.n+shifted.p≈x.n+x.p
+        bad = LT._field_map(ctx,shifted,electrostatics;previous=base.data)
+        control = LT._field_bridge_measure(ctx,check,bad)
+        @test control.optical.passed && !control.passed
+        @test control.kms>1e-10 && control.minimum_psd>=-1e-10
+        @test maximum(control.zero_audit.channel_kms)>1e-10
+        @test control.zero_audit.fA>1e-8
         # Тёплая подмена возвращает ту же ширину, но иные кинетики.
         forced = LT._field_initial(LT._field_full_sigma(base.fresh),base.fresh.h,
             base.fresh.U,ctx.w)
@@ -166,6 +210,7 @@ end
         replay = advance(;steps=2,restart=trial)
         @test replay.resume && replay.status===:drift && replay.free_count==0
         @test replay.bridge.zero_audit==direct.bridge.zero_audit
+        @test replay.bridge.optical==direct.bridge.optical
         @test replay.bridge.free_zero==free
         @test first(replay.history).mode===:replay && last(replay.history).mode===:free
         @test all(x->iszero(x.amount),replay.history)

@@ -25,6 +25,9 @@ function _zero_storage(ctx,data,fresh)
     ng = length(scatter.shifts)
     count = nz*(nz+1)÷2
     inputs = (G,S,L,P,fresh.n,fresh.p)
+    if hasproperty(data,:spectrum) && !isnothing(data.spectrum)
+        inputs = (inputs...,data.spectrum.A,data.spectrum.gamma)
+    end
     w.stride==0 && ctx.workers>0 && n>0 && r>0 && nk>0 ||
         throw(ArgumentError("проверка KMS требует непустого нуля БДД"))
     all(x->size(x)==(r,r,n,nk),inputs) && size(op.frame)==(nz,r) &&
@@ -74,12 +77,15 @@ end
                     y[u,k,j] = .5*(M[a,b]+conj(M[b,a]))
                 end
             end
-            mul!(tmp,Q,data.G[:,:,e,k])
+            direct = isnothing(data.spectrum)
+            X = direct ? data.G : data.spectrum.A
+            mul!(tmp,Q,X[:,:,e,k])
             mul!(M,tmp,transpose(Q))
             u = 0
             for b in 1:nz, a in 1:b
                 u += 1
-                buf.a[u,k,j] = -imag(M[a,b]+M[b,a])
+                buf.a[u,k,j] = direct ? -imag(M[a,b]+M[b,a]) :
+                    .5real(M[a,b]+M[b,a])
             end
         end
     end
@@ -157,7 +163,8 @@ end
         w = op.wk[h]*op.interfaces[h,k]
         x = w*real(dot(v,data.L[:,:,e,h],v))
         y = w*real(dot(v,data.P[:,:,e,h],v))
-        a = -2w*imag(dot(v,data.G[:,:,e,h],v))
+        a = isnothing(data.spectrum) ? -2w*imag(dot(v,data.G[:,:,e,h],v)) :
+            w*real(dot(v,data.spectrum.A[:,:,e,h],v))
         for j in 1:r, i in 1:r
             m = v[i]*v[j]
             parts[i,j,1,4] += x*m
@@ -198,8 +205,9 @@ function _zero_report(v,q)
     return (;passed=isempty(_zero_audit_failures(row)),row...)
 end
 
-@views function _field_zero_audit(ctx,state)
-    (;data,fresh) = state
+@views function _field_zero_audit(ctx,state;spectrum=nothing)
+    data = (;state.data...,spectrum)
+    fresh = state.fresh
     (;op,w,workers) = ctx
     (;G,S,L,P) = data
     buf = _zero_storage(ctx,data,fresh)
@@ -223,11 +231,12 @@ end
             for k in first:last, e in start:stop
                 f,fb = w.f[e+buf.pad],w.fb[e+buf.pad]
                 g,s = G[:,:,e,k],S[:,:,e,k]
-                a = _zero_jump(g)
+                a = isnothing(spectrum) ? _zero_jump(g) : spectrum.A[:,:,e,k]
+                gamma = isnothing(spectrum) ? _zero_jump(s) : spectrum.gamma[:,:,e,k]
                 v[1] = max(v[1],_zero_rel(g,transpose(g)),_zero_rel(s,transpose(s)))
                 v[2] = max(v[2],_zero_rel(L[:,:,e,k],f .* a))
                 v[3] = max(v[3],_zero_rel(P[:,:,e,k],fb .* a))
-                v[4] = min(v[4],_zero_psd(a),_zero_psd(_zero_jump(s)))
+                v[4] = min(v[4],_zero_psd(a),_zero_psd(gamma))
                 _zero_routes!(packed,ctx,buf,e,k,lo)
                 _zero_lower!(parts,packed,op,data,e,k,B,T)
                 for c in 1:5

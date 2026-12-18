@@ -35,6 +35,7 @@ function _zero_reasons(s,step,b,upper,q)
     iszero(transfer.amount) || push!(numerical,:transfer)
     b.kms<=1e-10 || push!(numerical,:kms)
     append!(numerical,_zero_audit_failures(b.zero_audit))
+    append!(numerical,_zero_optical_failures(b.optical))
     b.minimum_psd>=-1e-10 || push!(numerical,:minimum_psd)
     upper.minimum_psd>=-1e-10 || push!(numerical,:upper_psd)
     upper.reciprocity<=1e-10 || push!(numerical,:upper_reciprocity)
@@ -81,7 +82,7 @@ function _zero_row(ctx,thermal,state,electrostatics,step,consecutive=0)
     passed = numerical_passed && charge_passed && spectral_window_passed
     free_count = step>0 && numerical_passed ? consecutive+1 : 0
     row = _field_record(state,step,iszero(step) ? :anchor : :free,free_count,nothing)
-    return b,(;row...,flux=first(state.currents.flux),thermal.mu,b.kms,b.zero_audit,
+    return b,(;row...,flux=first(state.currents.flux),thermal.mu,b.kms,b.zero_audit,b.optical,
         b.maximum_current,upper,integrals=q,
         causes,numerical_passed,charge_passed,spectral_window_passed,passed)
 end
