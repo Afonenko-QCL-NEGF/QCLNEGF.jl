@@ -94,6 +94,10 @@ end
 численная проверка. Поля `prediction.joint` и `prediction.blocks`
 в истории подготовки показывают автоматическое включение местной
 поправки и число локальных решений, прошедших прямой контроль.
+После свободного участка `vertex` содержит независимое от выбора шага
+измерение тока проецированной модели с обоими концами взаимодействия.
+Все профили тока приведены в А/см². Базовый ток БДД и решение
+о прохождении балансов сохраняются отдельно.
 Полная спектральная сумма, хвосты, другие квадратуры и уточнения
 требуют отдельной проверки.
 """
@@ -134,5 +138,7 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     save(x) = checkpoint((;rule,shift,thermal.potential,thermal.mu,lower,prepared=x))
     result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,checkpoint=save,
         observe=q->observe((;stage=:field,q...)))
-    return (;info...,bridge,result...)
+    vertex = result.status in (:stationary,:unbalanced) ?
+        _field_vertex(ctx,result.state) : nothing
+    return (;info...,bridge,result...,vertex)
 end

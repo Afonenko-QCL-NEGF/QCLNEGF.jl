@@ -59,6 +59,7 @@ include("field_mixing.jl")
 include("field_adaptive.jl")
 include("field_iteration.jl")
 include("field_zero.jl")
+include("field_vertex.jl")
 include("field_handoff.jl")
 
 # Совместимость с проектируемым отображением и переносом состояния.
