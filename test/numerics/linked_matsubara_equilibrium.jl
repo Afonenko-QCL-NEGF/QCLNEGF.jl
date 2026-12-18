@@ -95,12 +95,16 @@ end
         direct = advance()
         @test direct.status===:budget && direct.free_count==0 && !direct.resume
         @test direct.lower.passed && direct.bridge.passed && direct.bridge.minimum_psd>=-1e-10
+        @test direct.bridge.zero_audit.passed && direct.bridge.kms<=1e-10
+        @test length(direct.bridge.zero_audit.channel_kms)==5
+        @test maximum(direct.bridge.zero_audit.channel_kms)<=1e-10
         @test !isnothing(direct.history[11].prediction)
         @test all(x->x.mode===:prepare && abs(x.number-1)<1e-10,direct.history)
         trial = (;direct.rule,direct.shift,check.potential,check.mu,direct.lower,
             prepared=direct.state.used)
         replay = advance(;steps=2,restart=trial)
         @test replay.resume && replay.status===:drift && replay.free_count==0
+        @test replay.bridge.zero_audit==direct.bridge.zero_audit
         @test first(replay.history).mode===:replay && last(replay.history).mode===:free
         @test all(x->iszero(x.amount),replay.history)
         @test first(replay.history).current ≈ last(direct.history).current atol=1e-7

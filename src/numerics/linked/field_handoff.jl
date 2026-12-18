@@ -24,10 +24,12 @@ function _field_bridge(ctx,thermal,X,electrostatics)
     residual = max(errors.r_sigma,errors.r_upper,errors.r_n,errors.r_p,errors.r_excess,
         errors.r_width,check.r_identity,check.r_K_n,check.r_K_p,kms)
     minimum_psd = minimum(check.minimum_psd)
-    passed = iszero(transfer.amount) && residual<=1e-8 && minimum_psd>=-1e-10 &&
+    zero_audit = _field_zero_audit(zero,state)
+    passed = zero_audit.passed && kms<=1e-10 && iszero(transfer.amount) &&
+        residual<=1e-8 && minimum_psd>=-1e-10 &&
         abs(charge.number-1)<=1e-10 && profile_L1<=1e-10 && gauss.r_P<=1e-9 &&
         abs(gauss.mean)<=1e-10 && gauss.delta_U<=1e-7 && maximum_current<=.05
-    return (;passed,kms,residual,charge.number,profile_L1,minimum_psd,
+    return (;passed,kms,residual,charge.number,profile_L1,minimum_psd,zero_audit,
         maximum_current,gauss.r_P,gauss.mean,gauss.delta_U)
 end
 
@@ -83,8 +85,11 @@ end
 начальную ширину `seed`, в E₀. В уравнениях нет η. Плотность в долях
 листа, ток в А/см², мощность в Вт/см² за период.
 
-Линия на вещественной оси строится без внешних матриц. В подготовке
-общие коэффициенты для спектра, источников и потенциала. На выходе
+Линия на вещественной оси строится без внешних матриц. В тепловом нуле
+`bridge.zero_audit` проверяет взаимность, обе кинетики, ширины и
+равновесие отдельно для LO, LA, примесей, шероховатостей и сплава,
+включая нулевую передачу LA. В подготовке используются общие
+коэффициенты для спектра, источников и потенциала. На выходе
 из подготовки `checkpoint` получает состояние для последующего
 `restart` на той же сетке. Воспроизведение подготовленного входа
 не засчитывается в свободные шаги. Статус `:stationary` сообщает
