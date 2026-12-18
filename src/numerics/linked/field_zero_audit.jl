@@ -172,17 +172,30 @@ end
     end
 end
 
+function _zero_audit_failures(q)
+    out = Symbol[]
+    q.reciprocity<=1e-10 || push!(out,:reciprocity)
+    q.split_error<=1e-10 || push!(out,:split_error)
+    maximum(q.channel_kms)<=1e-10 || push!(out,:channel_kms)
+    q.fA<=1e-8 || push!(out,:fA)
+    q.fbA<=1e-8 || push!(out,:fbA)
+    maximum(q.channel_fA)<=1e-8 || push!(out,:channel_fA)
+    maximum(q.channel_fbA)<=1e-8 || push!(out,:channel_fbA)
+    maximum(q.channel_identity)<=1e-8 || push!(out,:channel_identity)
+    q.minimum_psd>=-1e-10 || push!(out,:spectral_psd)
+    minimum(q.channel_minimum_psd)>=-1e-10 || push!(out,:channel_psd)
+    return out
+end
+
 function _zero_report(v,q)
     reciprocity,fA,fbA,minimum_psd,split_error = v
     channel_kms,channel_fA,channel_fbA,channel_identity,channel_minimum_psd = collect(eachrow(q))
     all(isfinite,v) && all(isfinite,q) || error("нечисловая проверка KMS")
-    passed = max(reciprocity,split_error,maximum(channel_kms))<=1e-10 &&
-        max(fA,fbA,maximum(channel_fA),maximum(channel_fbA),maximum(channel_identity))<=1e-8 &&
-        min(minimum_psd,minimum(channel_minimum_psd))>=-1e-10
-    return (;passed,reciprocity,fA,fbA,minimum_psd,split_error,
+    row = (;reciprocity,fA,fbA,minimum_psd,split_error,
         channel_kms=collect(channel_kms),channel_fA=collect(channel_fA),
         channel_fbA=collect(channel_fbA),channel_identity=collect(channel_identity),
         channel_minimum_psd=collect(channel_minimum_psd))
+    return (;passed=isempty(_zero_audit_failures(row)),row...)
 end
 
 @views function _field_zero_audit(ctx,state)

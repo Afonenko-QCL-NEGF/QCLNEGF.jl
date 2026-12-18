@@ -34,9 +34,20 @@ function _field_density(p,w,lo,hi)
         end
     end
     by_ring = T+D
-    return (;profile=vec(sum(by_ring;dims=2)),by_ring,number=sum(by_ring),
+    charge = (;profile=vec(sum(by_ring;dims=2)),by_ring,number=sum(by_ring),
         thermal=sum(T),correction=sum(D),direct_number=sum(direct),
         direct_difference=norm(by_ring-direct,1))
+    iszero(w.stride) || return charge
+    # F — действительная доля с той же отсечкой, что и на верхнем контуре.
+    # A получаем из скачка G независимо от обеих кинетических компонент.
+    FA = zeros(p.nz,p.nk)
+    for k in 1:p.nk, e in w.centre
+        a = p.spin_degeneracy*p.wk[k]*w.step/(2π*p.target_dimless)
+        for i in 1:p.nz
+            FA[i,k] -= 2a*w.F[e]*imag(lo.diagonal[i,e,k])
+        end
+    end
+    return (;charge...,zero_measure=(;T=vec(T),D=vec(D),I=vec(direct),FA=vec(FA)))
 end
 
 # Меняем долю между двумя положительными источниками только при подготовке.

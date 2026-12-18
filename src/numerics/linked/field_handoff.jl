@@ -11,10 +11,8 @@ function _field_kms(ctx,n,p)
     return err
 end
 
-function _field_bridge(ctx,thermal,X,electrostatics)
-    w = (;ctx.w...,stride=0,voltage=0.)
-    zero = (;ctx...,w)
-    state = _field_map(zero,X,electrostatics)
+function _field_bridge_measure(zero,thermal,state)
+    X = state.used
     (;transfer,charge,gauss,fresh,data,check,currents,errors) = state
     reference = thermal.contour.rules[1].report.by_ring
     profile_L1 = norm(vec(charge.by_ring)-reference,1)
@@ -88,7 +86,12 @@ end
 Линия на вещественной оси строится без внешних матриц. В тепловом нуле
 `bridge.zero_audit` проверяет взаимность, обе кинетики, ширины и
 равновесие отдельно для LO, LA, примесей, шероховатостей и сплава,
-включая нулевую передачу LA. В подготовке используются общие
+включая нулевую передачу LA. После единственного старта из fΓ
+`bridge.free_zero` сохраняет пять свободных обновлений при одном μ.
+`bridge.passed` разрешает диагностический переход от начального нуля.
+При `bridge.free_zero.diagnostic_only` сохранён исходный старт поля,
+но приёмка точки невозможна. Проверка полного спектра остаётся отдельной.
+В подготовке используются общие
 коэффициенты для спектра, источников и потенциала. На выходе
 из подготовки `checkpoint` получает состояние для последующего
 `restart` на той же сетке. Воспроизведение подготовленного входа
@@ -139,10 +142,11 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     lower.passed || return (;info...,empty...,status=:zero_budget)
     ctx = _field_context(p,chain,thermal,op,rule,kT,shift,lower.used,H,workers)
     start = _field_initial(lower.used,H,thermal.potential,ctx.w)
-    bridge = _field_bridge(ctx,thermal,start,electrostatics)
+    trial = _field_zero_run(ctx,thermal,start,electrostatics)
+    bridge = trial.bridge
     observe((;stage=:bridge,bridge...))
     bridge.passed || return (;info...,empty...,bridge,status=:inconsistent_zero)
-    X = resume ? restart.prepared : start
+    X = resume ? restart.prepared : trial.next
     save(x) = checkpoint((;rule,shift,thermal.potential,thermal.mu,lower,prepared=x))
     window = _FieldWindow()
     result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,window,checkpoint=save,

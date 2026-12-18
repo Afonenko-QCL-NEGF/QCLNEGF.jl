@@ -98,6 +98,67 @@ end
         @test direct.bridge.zero_audit.passed && direct.bridge.kms<=1e-10
         @test length(direct.bridge.zero_audit.channel_kms)==5
         @test maximum(direct.bridge.zero_audit.channel_kms)<=1e-10
+        free = direct.bridge.free_zero
+        @test free.initial.step==0 && free.initial.mode===:anchor
+        @test length(free.history)==free.measured_count==5
+        @test [row.step for row in free.history]==1:5
+        @test free.passed_count==count(q->q.numerical_passed,free.history)
+        @test free.free_count==last(free.history).free_count
+        @test all(q->q.free_count==(q.numerical_passed ? 1+(q.step==1 ? 0 :
+            free.history[q.step-1].free_count) : 0),free.history)
+        @test all(q->isfinite(q.flux),free.history)
+        @test all(q->q.mode===:free && q.mu==check.mu && iszero(q.amount),free.history)
+        @test free.diagnostic_only && !free.passed && free.field_start===:anchor
+        @test free.first_failed_step==0 && free.first_charge_failure.step==0
+        @test free.physical_validation===:pending && !free.charge_passed
+        @test all(q->q.integrals.closure_L1<=1e-10,free.history)
+        @test all(q->abs(q.direct_difference-q.integrals.contour_difference)<=1e-10,free.history)
+        @test all(q->q.direct_number≈sum(q.integrals.I),free.history)
+        @test all(q->q.number≈sum(q.integrals.T+q.integrals.D),free.history)
+        @test all(q->q.r_green<1 && q.r_l<1 && q.r_u<1,free.history)
+        # Повторяем первый переход непосредственно. Измеряем источники,
+        # обе функции Грина и обе кинетики до какой-либо подгонки.
+        (;electrostatics,thermal_energy,phonon_energy) = args
+        op = LT._matsubara_scattering(p,phonon_energy,thermal_energy)
+        centred = LT._field_centres(chain,electrostatics.grids)
+        h = check.contour.rules[1].used
+        ctx = LT._field_context(p,centred,check,op,direct.rule,thermal_energy,0,
+            direct.lower.used,h,2)
+        X = LT._field_initial(direct.lower.used,h,check.potential,ctx.w)
+        base = LT._field_map(ctx,X,electrostatics)
+        actual = LT._field_map(ctx,base.fresh,electrostatics;previous=base.data)
+        first_free = first(free.history)
+        @test all(k->getproperty(first_free,k)==getproperty(actual.errors,k),keys(actual.errors))
+        @test first_free.integrals.I==actual.charge.zero_measure.I
+        @test first_free.zero_audit==LT._field_zero_audit(ctx,actual)
+        # Тёплая подмена возвращает ту же ширину, но иные кинетики.
+        forced = LT._field_initial(LT._field_full_sigma(base.fresh),base.fresh.h,
+            base.fresh.U,ctx.w)
+        @test LT._field_full_sigma(forced)≈LT._field_full_sigma(base.fresh)
+        @test forced.n!=base.fresh.n && forced.p!=base.fresh.p
+        @test free.first_charge_failure.reason===:direct_number
+        @test :profile_difference in free.initial.causes.integrals
+        # Противоположные сдвиги в двух кольцах оставляют тот же лист
+        # и плотность для Пуассона в каждой ячейке. Их видит только L¹.
+        z = base.charge.zero_measure
+        tilt = zeros(length(z.I))
+        tilt[1],tilt[1+p.nz] = 1e-6,-1e-6
+        direct_profile = vec(base.charge.by_ring)+tilt
+        changed = (;z...,I=direct_profile,FA=z.T+tilt)
+        charge = (;base.charge...,zero_measure=changed,direct_number=sum(direct_profile),
+            direct_difference=norm(tilt,1))
+        altered = (;base...,charge)
+        q = LT._zero_integrals(ctx,check,altered,electrostatics)
+        reasons = LT._zero_reasons(altered,0,direct.bridge,free.initial.upper,q)
+        @test reasons.integrals==[:profile_difference] && q.closure_L1<=1e-10
+        # Потеря диссипации одной верхней матрицы недопустима.
+        bad_h = copy(base.fresh.h)
+        bad_h[:,:,1,1] .*= -1
+        high = LT._zero_upper(ctx,(;base...,fresh=(;base.fresh...,h=bad_h)))
+        @test high.minimum_psd < -1e-10
+        @test :upper_psd in LT._zero_reasons(base,0,direct.bridge,high,
+            free.initial.integrals).numerical
+        @test LT._zero_summary(free.initial,free.history[1:4]).status===:incomplete
         @test !isnothing(direct.history[11].prediction)
         @test all(x->x.mode===:prepare && abs(x.number-1)<1e-10,direct.history)
         trial = (;direct.rule,direct.shift,check.potential,check.mu,direct.lower,
@@ -105,6 +166,7 @@ end
         replay = advance(;steps=2,restart=trial)
         @test replay.resume && replay.status===:drift && replay.free_count==0
         @test replay.bridge.zero_audit==direct.bridge.zero_audit
+        @test replay.bridge.free_zero==free
         @test first(replay.history).mode===:replay && last(replay.history).mode===:free
         @test all(x->iszero(x.amount),replay.history)
         @test first(replay.history).current ≈ last(direct.history).current atol=1e-7
