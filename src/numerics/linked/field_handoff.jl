@@ -138,7 +138,7 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     save(x) = checkpoint((;rule,shift,thermal.potential,thermal.mu,lower,prepared=x))
     result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,checkpoint=save,
         observe=q->observe((;stage=:field,q...)))
-    vertex = result.status in (:stationary,:unbalanced) ?
-        _field_vertex(ctx,result.state) : nothing
-    return (;info...,bridge,result...,vertex)
+    measurement = result.status in (:stationary,:unbalanced) ?
+        _field_vertex_power(ctx,result.state) : (;vertex=nothing,power=nothing)
+    return (;info...,bridge,result...,measurement.vertex,vertex_power=measurement.power)
 end

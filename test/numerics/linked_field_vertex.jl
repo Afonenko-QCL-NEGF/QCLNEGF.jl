@@ -14,7 +14,7 @@ import QCLNEGF.LinkedTransport as LT
     for full in (true,false)
         frame=full ? Matrix{Float64}(I,nz,nz) : [1. 0.;0. inv(sqrt(2));0. inv(sqrt(2))]
         r=size(frame,2)
-        p=(;nz,r,nk,wk=[1.],spin_degeneracy=2,current_scale=1.)
+        p=(;nz,r,nk,wk=[1.],spin_degeneracy=2,current_scale=1.,energy_scale_eV=.1)
         chain=(;frame,diagonal=reshape([.2,-.12,.08],nz,1),links=[-.32,-.27],
             periods=3,x=[.15,.42,.8],hop=-.22,left=.07,right=-.06)
         basis=LT._field_frame(chain)
@@ -56,8 +56,8 @@ import QCLNEGF.LinkedTransport as LT
         end
         fresh=(;r=apply(data.G;herm=true),h=apply(data.Y),n=apply(data.L),p=apply(data.P))
         bdd=collect(range(0.,2.;length=nz+1))
-        state=(;used,fresh,data,currents=(;current=copy(bdd)))
-        result=LT._field_vertex(ctx,state)
+        state=(;used,fresh,data,currents=(;current=copy(bdd),flux=zeros(nz+1)))
+        result=LT._field_vertex_power(ctx,state).vertex
         @test result.projection_error<1e-11
         @test result.first_end≈result.second_end atol=1e-11
         @test result.correction[[1,end]]≈zeros(2) atol=1e-11
@@ -69,7 +69,7 @@ import QCLNEGF.LinkedTransport as LT
             @test norm(result.correction)>1e-8
         end
         bad=(;ctx...,thermal=(;thermal...,G=gm.+1.))
-        @test_throws ErrorException LT._field_vertex(bad,state)
+        @test_throws ErrorException LT._field_vertex_power(bad,state)
     end
 end
 
