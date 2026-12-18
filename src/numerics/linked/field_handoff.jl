@@ -112,8 +112,13 @@ end
 `:bounded` означает достаточную верхнюю границу на всех свободных шагах,
 `:direct` означает прямую проверку каждого шага. Признак `passed` учитывает
 запас округления в А/см² и Вт/см². При `:unknown` вывод остаётся открытым.
-Полная спектральная сумма, хвосты, другие квадратуры и уточнения
-требуют отдельной проверки.
+При `:stationary` и `:unbalanced` значение `mass` относится к последнему
+состоянию `used`. Продлеваем верхнюю линию, сохраняя исходные нижнюю
+кинетику и потенциал. В статусе `:conditional` возвращаются матрицы
+расширенной самоэнергии `h` и интеграл верхней линии `Y0` в старом окне.
+При `:unresolved` указывается причина отказа без выдачи матриц.
+Эти величины нужны для независимой проверки общей спектральной меры
+и не ограничивают сами по себе заселённость хвостов.
 """
 function linked_matsubara_field(p::LinkedProblem,chain,thermal;
         thermal_energy,phonon_energy,electrostatics,stride,steps,seed,max_dress=210,
@@ -155,5 +160,9 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,window,checkpoint=save,
         observe=q->observe((;stage=:field,q...)))
     measurement = _field_window_measure(ctx,window,electrostatics,result,free_steps)
-    return (;info...,bridge,result...,measurement...)
+    # Спектральная проверка не меняет ни одну итерацию или точку
+    # рестарта. Сравнение обеих осей выполняется на последнем used.
+    mass = result.status in (:stationary,:unbalanced) ?
+        _field_spectral_mass(ctx,result.state,kT;observe) : nothing
+    return (;info...,bridge,result...,measurement...,mass)
 end

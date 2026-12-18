@@ -69,6 +69,7 @@ include("field_vertex_power.jl")
 include("field_vertex_window.jl")
 include("field_vertex_bound.jl")
 include("field_vertex_audit.jl")
+include("field_mass.jl")
 include("field_handoff.jl")
 
 # Совместимость с проектируемым отображением и переносом состояния.
