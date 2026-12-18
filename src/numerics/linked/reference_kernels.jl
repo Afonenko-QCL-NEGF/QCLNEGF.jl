@@ -34,7 +34,7 @@ end
     linked_reference_kernels(physical, scales, grids, profiles, frame, scattering;
                              angular_tolerance=nothing, angular_depth=14,
                              longitudinal_tolerance=nothing, roughness=:gaussian,
-                             lo_longitudinal=:axis)
+                             lo_longitudinal=:axis, impurity_radial=:node)
 
 Build the five linked collision kernels before projection of the coordinate
 fields. Momentum averaging uses the supplied uniform angular nodes or a
@@ -47,11 +47,22 @@ population and independent interface roughness.
 вместо этой квадратуры берётся аналитическое преобразование Фурье на
 всей прямой при тех же координатах узлов. Возвращаемые ось и веса в
 этом случае пусты. Правило по азимутальному углу задаётся независимо.
+
+Для примесей `impurity_radial=:node` использует узлы исходной сетки.
+При `:cell_pair` ковариация усредняется по двум кольцевым ячейкам.
+Их площади определяются из накопленных радиальных весов. Функции
+Грина остаются в заданных узлах, а вес исходящего кольца входит
+в интеграл столкновений один раз. Остальные каналы не изменяются.
 """
 function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
         angular_tolerance::Union{Nothing,Real}=nothing, angular_depth::Int=14,
         longitudinal_tolerance::Union{Nothing,Real}=nothing,roughness::Symbol=:gaussian,
-        lo_longitudinal::Symbol=:axis)
+        lo_longitudinal::Symbol=:axis,impurity_radial::Symbol=:node)
+    averaged = impurity_radial === :cell_pair
+    impurity_radial === :node || (averaged && scattering.impurity) ||
+        throw(ArgumentError("для усреднения по кольцам нужны примеси и правило :cell_pair"))
+    annuli = averaged ? _annular_faces(grids) : nothing
+    radial_rule = averaged ? gauss_rule(24) : nothing
     continuum = lo_longitudinal === :continuum
     lo_longitudinal === :axis ||
         (continuum && scattering.LO && isnothing(longitudinal_tolerance)) ||
@@ -126,7 +137,8 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
             lo[:,:,kin,kout] .= lo[:,:,kout,kin] .= value
         end
         if scattering.impurity
-            value = average(impurity_at,kin,kout,2)
+            value = averaged ? _annular_impurity(impurity_at,annuli,kin,kout,radial_rule) :
+                average(impurity_at,kin,kout,2)
             impurity[:,:,kin,kout] .= impurity[:,:,kout,kin] .= value
         end
         if scattering.IFR
