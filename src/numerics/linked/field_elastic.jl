@@ -14,22 +14,34 @@ function _field_elastic_kernel(ctx)
     return (;Q,P,weight,probe=W[length(s.pairs)+1:end,:,:,1])
 end
 
+# Временные произведения нужны только до возврата K(X). Буфер принадлежит
+# одной задаче, не зависит от энергии и не хранит векторы Арнольди.
+function _field_elastic_workspace(kernel,n)
+    (;Q,P) = kernel
+    nz,r = size(Q)
+    np = size(P,1)
+    g = similar(Q,nz,nz,n)
+    v = similar(P,np,n)
+    y = similar(Q,nz,nz)
+    u = similar(P,np)
+    return (;g,v,y,u,wide=similar(Q),back=similar(Q,r,nz),
+        probes=similar(P),faces=similar(P,r,r))
+end
+
 # Здесь аргумент произвольный комплексный. Нельзя восстанавливать нижний
 # треугольник из верхнего или симметризовать матрицы при подъёме в БДД.
-@views function _field_elastic_action(kernel,H,ks)
+@views function _field_elastic_action(kernel,H,ks,work=_field_elastic_workspace(kernel,length(ks)))
     (;Q,P,weight,probe) = kernel
     A = similar(H)
-    g = similar(H,size(Q,1),size(Q,1),length(ks))
-    v = similar(H,size(P,1),length(ks))
+    (;g,v,y,u,wide,back,probes,faces) = work
     for a in eachindex(ks)
-        g[:,:,a] .= Q*H[:,:,a]*transpose(Q)
-        y = P*H[:,:,a]
+        mul!(wide,Q,H[:,:,a])
+        mul!(g[:,:,a],wide,transpose(Q))
+        mul!(probes,P,H[:,:,a])
         for j in axes(P,1)
-            v[j,a] = dot(P[j,:],y[j,:])
+            v[j,a] = dot(P[j,:],probes[j,:])
         end
     end
-    y = zeros(ComplexF64,size(Q,1),size(Q,1))
-    u = zeros(ComplexF64,size(P,1))
     for (a,k) in enumerate(ks)
         fill!(y,0)
         fill!(u,0)
@@ -37,7 +49,11 @@ end
             @. y += weight[:,:,l,k]*g[:,:,b]
             @. u += probe[:,l,k]*v[:,b]
         end
-        A[:,:,a] .= transpose(Q)*y*Q + transpose(P)*(u.*P)
+        mul!(back,transpose(Q),y)
+        mul!(A[:,:,a],back,Q)
+        probes .= u.*P
+        mul!(faces,transpose(P),probes)
+        A[:,:,a] .+= faces
     end
     return A
 end
@@ -138,12 +154,13 @@ function _field_local_source(K,G,V,A0,X0,F0,tol,dim)
     return X0+y,norm(M(y)-rhs),count
 end
 
-function _field_local_solution(kernel,state,t,ks;tol=2e-12,budget=16,dim=22)
+function _field_local_solution(kernel,state,t,ks;tol=2e-12,budget=16,dim=22,
+        work=_field_elastic_workspace(kernel,length(ks)))
     (;used,fresh,data) = state
     take(X) = X[:,:,t,ks]
     S0,G0 = take(data.S),take(data.G)
     F = take(fresh.r)-.5im*(take(fresh.n)+take(fresh.p))
-    K(X) = _field_elastic_action(kernel,X,ks)
+    K(X) = _field_elastic_action(kernel,X,ks,work)
     (;S,G,V,gap,steps,inner) = _field_local_dyson(K,G0,S0,F,tol,budget,dim)
     n,en,ni = _field_local_source(K,G,V,take(data.L),take(used.n),take(fresh.n),tol,dim)
     p,ep,pi = _field_local_source(K,G,V,take(data.P),take(used.p),take(fresh.p),tol,dim)

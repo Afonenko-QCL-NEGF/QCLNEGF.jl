@@ -42,10 +42,18 @@ end
     plan = LT._field_scatter_plan(op,grid,z,.013,θ)
     for (a,b,kind,l) in ((G,nothing,:n,1),(G,nothing,:p,-1),(G,Y,:r,0),(X,Z,:upper,0))
         v = reference(a,b,l)
-        for workers in (1,2)
+        fixed = LT._field_scatter(plan,op,a,b,kind,1)
+        for workers in (1,2,3)
             fresh = LT._field_scatter(plan,op,a,b,kind,workers)
+            @test fresh==fixed
             @test isapprox(fresh,v;rtol=3e-13)
         end
+    end
+    fill!(plan.work,NaN)
+    LT._contour_lift!(plan,X,3)
+    for k in axes(X,4), e in axes(X,3)
+        B = frame*X[:,:,e,k]*transpose(frame)
+        @test plan.work[e,k,:] ≈ [(B[i,j]+B[j,i])/2 for (i,j) in plan.pairs] rtol=3e-13
     end
     @test_throws ArgumentError LT._field_scatter(plan,op,X,nothing,:upper,1)
     @test_throws ArgumentError LT._field_scatter(plan,op,G,Y,:n,1)
@@ -66,6 +74,7 @@ end
         ctx = (;p=(;nk=2,r=2),chain=(;periods=5),w=(;centre,stride),scatter=plan,
             disp=LT._field_dispersion_plan(length(z),.75),workers=2)
         dn,dp = LT._field_outer_rates(ctx,L,P,weights)
+        @test LT._field_outer_rates((;ctx...,workers=3),L,P,weights)==(dn,dp)
         full = (;n=reference(L,nothing,1),p=reference(P,nothing,-1),r=zero(dn),h=zero(dp))
         for i in setdiff(1:length(z),centre)
             L[:,:,i,:] .= P[:,:,i,:] .= 0

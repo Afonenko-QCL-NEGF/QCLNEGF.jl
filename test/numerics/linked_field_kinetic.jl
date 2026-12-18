@@ -60,6 +60,12 @@ end
             @test t==LT._field_transfer((;ctx...,workers=1),x)
         end
         m = LT._field_kinetic_matrix(ctx,state,t)
+        if workers>1
+            single = (;ctx...,workers=1)
+            @test LT._field_direction_columns(ctx,t)==LT._field_direction_columns(single,t)
+            @test m==LT._field_kinetic_matrix(single,state,t)
+            @test LT._field_drive(ctx,state)==LT._field_drive(single,state)
+        end
         A = unpack(m)
         for u in ([.016sin(i+j^2) for i in 1:7,j in 1:2],fill(.003,7,2))
             _,plus,b = direct(ctx,u)

@@ -21,13 +21,24 @@ function _field_joint(errors,history)
     return earlier>2e-10 && min(recent,_field_defect(errors))>=.90earlier
 end
 
-@views function _field_candidates(state)
+@views function _field_candidate_norm!(tmp,x,y,i)
+    tmp .= x[:,:,i,:] .- y[:,:,i,:]
+    return norm(tmp)
+end
+
+function _field_candidates(state,workers=1)
     (;fresh,used) = state
     n = size(used.n,3)
     weights = zeros(n)
-    for i in 1:n
-        weights[i] = hypot(norm(fresh.r[:,:,i,:]-used.r[:,:,i,:]),
-            norm(fresh.n[:,:,i,:]-used.n[:,:,i,:]),norm(fresh.p[:,:,i,:]-used.p[:,:,i,:]))
+    slots = _matsubara_resolvent_workers(workers,n)
+    N._production_worker_ranges!(n,slots;nested=true) do _,lo,hi
+        r = size(used.n,1)
+        tmp = similar(used.n,r,r,size(used.n,4))
+        for i in lo:hi
+            weights[i] = hypot(_field_candidate_norm!(tmp,fresh.r,used.r,i),
+                _field_candidate_norm!(tmp,fresh.n,used.n,i),
+                _field_candidate_norm!(tmp,fresh.p,used.p,i))
+        end
     end
     # Ограничиваем только работу над предложением. Во всех нормах, в
     # кинетическом блоке и на следующем шаге сохраняется полное окно.
@@ -35,17 +46,24 @@ end
 end
 
 function _field_blocks!(Y,ctx,state,kernel)
-    indices = _field_candidates(state)
+    indices = _field_candidates(state,ctx.workers)
     ks = 1:ctx.p.nk
     e = state.errors
     tol = clamp(1e-5*max(e.r_sigma,e.r_n,e.r_p),1e-14,1e-8)
     n = length(indices)
     accepted,steps,inner,worst = zeros(Int,n),zeros(Int,n),zeros(Int,n),zeros(n)
-    N._production_worker_ranges!(n,min(ctx.workers,n);nested=true) do _,lo,hi
-        for z in lo:hi
+    # Число шагов Дайсона и GMRES различается по энергиям. Следующий
+    # блок берёт освободившаяся задача. Результаты пишутся по рангу z.
+    slots = _matsubara_resolvent_workers(ctx.workers,n)
+    cursor = Threads.Atomic{Int}(1)
+    N._production_worker_ranges!(slots,slots;nested=true) do _,_,_
+        work = _field_elastic_workspace(kernel,length(ks))
+        while true
+            z = Threads.atomic_add!(cursor,1)
+            z>n && break
             t = indices[z]
             q = try
-                _field_local_solution(kernel,state,t,ks;tol)
+                _field_local_solution(kernel,state,t,ks;tol,work)
             catch err
                 _field_singular(err) || rethrow()
                 continue

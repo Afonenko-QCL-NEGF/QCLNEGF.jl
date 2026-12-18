@@ -12,12 +12,20 @@
     depth==0 && return dn,dp
     # Общий индекс внешней энергии от края. Первая половина слева.
     X,Y = ntuple(_->Array{ComplexF64}(undef,length(pairs),nk,2depth),2)
-    for k in 1:nk, a in 1:2depth
-        e = a<=depth ? pad+1-a : pad+n+(a-depth)
-        for (u,z) in ((L,X),(P,Y))
-            block = Q*u[:,:,e,k]*transpose(Q)
-            for (i,(b,c)) in enumerate(pairs)
-                z[i,k,a] = block[b,c]
+    count = 2depth*nk
+    slots = _matsubara_resolvent_workers(workers,count)
+    N._production_worker_ranges!(count,slots;nested=true) do _,lo,hi
+        tmp = Matrix{ComplexF64}(undef,size(Q))
+        block = Matrix{ComplexF64}(undef,size(Q,1),size(Q,1))
+        for row in lo:hi
+            k,a = mod1(row,nk),cld(row,nk)
+            e = a<=depth ? pad+1-a : pad+n+(a-depth)
+            for (u,z) in ((L,X),(P,Y))
+                mul!(tmp,Q,u[:,:,e,k])
+                mul!(block,tmp,transpose(Q))
+                for (i,(b,c)) in enumerate(pairs)
+                    z[i,k,a] = block[b,c]
+                end
             end
         end
     end

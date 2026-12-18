@@ -11,10 +11,14 @@ end
     (;Q,pairs) = p
     nz,r = size(Q)
     ne,nk = size(Y,1),size(Y,2)
-    N._production_worker_ranges!(nk,min(nk,workers);nested=true) do _,lo,hi
-        tmp = zeros(ComplexF64,nz,r)
-        block = zeros(ComplexF64,nz,nz)
-        for k in lo:hi, e in 1:ne
+    # Каждая пара (кольцо, энергия) записывает только свою строку.
+    # Внутри диапазона энергии смежны, рабочие матрицы общие для диапазона.
+    slots = _matsubara_resolvent_workers(workers,nk*ne)
+    N._production_worker_ranges!(nk*ne,slots;nested=true) do _,lo,hi
+        tmp = Matrix{ComplexF64}(undef,nz,r)
+        block = Matrix{ComplexF64}(undef,nz,nz)
+        for row in lo:hi
+            k,e = cld(row,ne),mod1(row,ne)
             mul!(tmp,Q,G[:,:,e,k])
             mul!(block,tmp,transpose(Q))
             @inbounds for l in eachindex(pairs)

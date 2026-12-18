@@ -43,16 +43,25 @@ end
     (;w) = ctx
     L,P = lo.kinetics[1].green,lo.kinetics[2].green
     D,X = similar(L),similar(L)
-    for k in axes(L,4), e in axes(L,3)
-        A = ctx.G[:,:,e,k]
-        D[:,:,e,k] .= (w.fb[e]+w.B[e]) .* L[:,:,e,k] .-
-            w.F[e] .* P[:,:,e,k] .- (im*w.B[e]) .* (A .- A')
-        X[:,:,e,k] .= w.Fy[e] .* (hi.green[:,:,e,k].-ctx.Y[:,:,e,k])
+    ne = size(L,3)
+    count = ne*size(L,4)
+    slots = _matsubara_resolvent_workers(ctx.workers,count)
+    N._production_worker_ranges!(count,slots;nested=true) do _,loi,hii
+        for row in loi:hii
+            k,e = cld(row,ne),mod1(row,ne)
+            A = ctx.G[:,:,e,k]
+            D[:,:,e,k] .= (w.fb[e]+w.B[e]) .* L[:,:,e,k] .-
+                w.F[e] .* P[:,:,e,k] .- (im*w.B[e]) .* (A .- A')
+            X[:,:,e,k] .= w.Fy[e] .* (hi.green[:,:,e,k].-ctx.Y[:,:,e,k])
+        end
     end
     (;real_axis,upper,jump_error) = _field_dispersion(ctx.disp,X,D,ctx.workers)
-    for k in axes(L,4), e in axes(L,3)
-        real_axis[:,:,e,k] .+= ctx.a[:,:,e,k] .+ (w.F[e]-.5) .* lo.green[:,:,e,k]
-        upper[:,:,e,k] .+= ctx.b[:,:,e,k] .+ (w.Fy[e]-.5) .* hi.green[:,:,e,k]
+    N._production_worker_ranges!(count,slots;nested=true) do _,loi,hii
+        for row in loi:hii
+            k,e = cld(row,ne),mod1(row,ne)
+            real_axis[:,:,e,k] .+= ctx.a[:,:,e,k] .+ (w.F[e]-.5) .* lo.green[:,:,e,k]
+            upper[:,:,e,k] .+= ctx.b[:,:,e,k] .+ (w.Fy[e]-.5) .* hi.green[:,:,e,k]
+        end
     end
     return (;real_axis,upper,jump_error)
 end

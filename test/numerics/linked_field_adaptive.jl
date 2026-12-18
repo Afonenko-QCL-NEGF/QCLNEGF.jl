@@ -72,6 +72,21 @@ end
     @test norm(Y.n[:,:,1,:]-best.n)<1e-8
     @test norm(s.fresh.n-Y.n)>1e-6
     @test LT._field_candidates(s)==[1]
+    # Разные числа внутренних шагов при равных весах. Из 37 энергий
+    # остаются те же 32 независимо от порядка их завершения.
+    tile(t) = map(x->repeat(x,1,1,37,1),t)
+    sample = (;s...,used=tile(s.used),fresh=tile(s.fresh),data=tile(s.data))
+    for i in 1:4:37, key in (:r,:n,:p)
+        getproperty(sample.fresh,key)[:,:,i,:] .= getproperty(sample.used,key)[:,:,i,:]
+    end
+    @test LT._field_candidates(sample,3)==LT._field_candidates(sample)
+    function trial(workers)
+        v = deepcopy(sample.fresh)
+        info = LT._field_blocks!(v,(;p=(;nk=2),workers),sample,kernel)
+        @test info.count==info.accepted==32 && info.inner>0 && info.steps>0
+        return v,info
+    end
+    @test trial(3)==trial(1)
     @test_throws ArgumentError LT._field_local_linear(identity,G,0.,0)
 end
 end

@@ -40,15 +40,23 @@ function _field_transfer(ctx,used)
     return t
 end
 
+function _field_project_workspace(plan)
+    (;Q,P) = plan
+    nz = size(Q,1)
+    return (;tmp=similar(Q),G=similar(Q,nz,nz),probes=similar(P))
+end
+
 # Для эрмитовых аргументов Tr(X K[Y]) — вещественное скалярное
 # произведение верхних треугольников, при весе 2 вне диагонали.
-@views function _field_project!(out,plan,X)
+@views function _field_project!(out,plan,X,work=_field_project_workspace(plan))
     (;Q,P,pairs) = plan
-    G = Q*X*transpose(Q)
+    (;G,tmp,probes) = work
+    mul!(tmp,Q,X)
+    mul!(G,tmp,transpose(Q))
     for (a,(i,j)) in enumerate(pairs)
         out[a] = (i==j ? 1. : sqrt(2.))*G[i,j]
     end
-    probes = P*X
+    mul!(probes,P,X)
     for a in axes(P,1)
         out[length(pairs)+a] = dot(P[a,:],probes[a,:])
     end
@@ -73,10 +81,11 @@ function _field_direction_columns(ctx,t)
     nk,m = p.nk,size(t.V,4)
     V = Array{ComplexF64}(undef,nz,3,nk,m)
     N._production_worker_ranges!(nk*m,min(nk*m,workers);nested=true) do _,lo,hi
+        work = _field_project_workspace(scatter)
         for i in lo:hi
             k,e = mod1(i,nk),cld(i,nk)
             for a in 1:3
-                _field_project!(view(V,:,a,k,e),scatter,view(t.V,:,:,a,e,k))
+                _field_project!(view(V,:,a,k,e),scatter,view(t.V,:,:,a,e,k),work)
             end
         end
     end
@@ -145,19 +154,23 @@ end
         X = Vector{ComplexF64}(undef,size(W,1))
         Z = similar(X)
         rhs = similar(X)
+        work = _field_project_workspace(scatter)
+        gamma,extra,total = ntuple(_->Matrix{ComplexF64}(undef,p.r,p.r),3)
         for i in lo:hi
             k,q = mod1(i,nk),cld(i,nk)
             e = w.centre[q]
             gn,gp = data.L[:,:,q,k],data.P[:,:,q,k]
-            gamma = used.n[:,:,q,k]+used.p[:,:,q,k]
+            gamma .= used.n[:,:,q,k].+used.p[:,:,q,k]
+            total .= gn.+gp
             scale = p.spin_degeneracy*p.wk[k]*w.step*p.current_scale/(2π)
-            den[i] = scale*real(dot(gamma,gn+gp))
+            den[i] = scale*real(dot(gamma,total))
             A[2band+1,i] = den[i]
-            extra = fresh.n[:,:,q,k]+fresh.p[:,:,q,k]-gamma
+            extra .= fresh.n[:,:,q,k].+fresh.p[:,:,q,k].-gamma
             shift = ntuple(a->scale*real(dot(extra,view(t.V,:,:,a,e,k))),3)
             _field_distribute!(A,i,band,t,e,k,w,shift,nk)
-            _field_project!(X,scatter,gn+gp)
-            _field_project!(Z,scatter,gp-gn)
+            _field_project!(X,scatter,total,work)
+            total .= gp.-gn
+            _field_project!(Z,scatter,total,work)
             for g in eachindex(scatter.shifts)
                 d = scatter.shifts[g]
                 for s in (-1,1)
@@ -240,12 +253,21 @@ end
     (;p,w) = ctx
     nk,n = p.nk,length(w.centre)
     rhs,den = zeros(nk,n),zeros(nk,n)
-    for k in 1:nk, q in 1:n
-        gn,gp = data.L[:,:,q,k],data.P[:,:,q,k]
-        a,b = used.n[:,:,q,k],used.p[:,:,q,k]
-        factor = p.spin_degeneracy*p.wk[k]*w.step*p.current_scale/(2π)
-        rhs[k,q] = factor*real(dot(fresh.n[:,:,q,k]-a,gp)-dot(fresh.p[:,:,q,k]-b,gn))
-        den[k,q] = factor*real(dot(a+b,gn+gp))
+    slots = _matsubara_resolvent_workers(ctx.workers,n*nk)
+    N._production_worker_ranges!(n*nk,slots;nested=true) do _,lo,hi
+        x,y = ntuple(_->Matrix{ComplexF64}(undef,p.r,p.r),2)
+        for row in lo:hi
+            k,q = cld(row,n),mod1(row,n)
+            gn,gp = data.L[:,:,q,k],data.P[:,:,q,k]
+            a,b = used.n[:,:,q,k],used.p[:,:,q,k]
+            factor = p.spin_degeneracy*p.wk[k]*w.step*p.current_scale/(2π)
+            x .= fresh.n[:,:,q,k].-a
+            y .= fresh.p[:,:,q,k].-b
+            rhs[k,q] = factor*real(dot(x,gp)-dot(y,gn))
+            x .= a.+b
+            y .= gn.+gp
+            den[k,q] = factor*real(dot(x,y))
+        end
     end
     return vec(rhs),vec(den)
 end
@@ -273,14 +295,19 @@ function _field_kinetic_update!(Y,ctx,state,pre;joint=false)
     peak = maximum(abs,move)
     isfinite(peak) || return (;skipped=:unresolved)
     factor = joint ? 1. : min(1.,.15/max(peak,1e-31))
-    for k in 1:ctx.p.nk, q in eachindex(ctx.w.centre)
-        a = factor*move[k+(q-1)*ctx.p.nk]
-        joint && (a = clamp(a,-.15,.15))
-        x = state.used
-        for j in 1:ctx.p.r, i in 1:ctx.p.r
-            h = a*(x.n[i,j,q,k]+x.p[i,j,q,k])
-            Y.n[i,j,q,k] += h
-            Y.p[i,j,q,k] -= h
+    n,nk = length(ctx.w.centre),ctx.p.nk
+    slots = _matsubara_resolvent_workers(ctx.workers,n*nk)
+    N._production_worker_ranges!(n*nk,slots;nested=true) do _,lo,hi
+        for row in lo:hi
+            k,q = cld(row,n),mod1(row,n)
+            a = factor*move[k+(q-1)*nk]
+            joint && (a = clamp(a,-.15,.15))
+            x = state.used
+            for j in 1:ctx.p.r, i in 1:ctx.p.r
+                h = a*(x.n[i,j,q,k]+x.p[i,j,q,k])
+                Y.n[i,j,q,k] += h
+                Y.p[i,j,q,k] -= h
+            end
         end
     end
     return (;stats...,peak,step=factor)
