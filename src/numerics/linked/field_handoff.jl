@@ -1,0 +1,133 @@
+export linked_matsubara_field
+
+# Тепловая связь источников и обеих кинетик на том же отображении.
+function _field_kms(ctx,n,p)
+    w = ctx.w
+    err = 0.
+    for k in axes(n,4), (q,e) in enumerate(w.centre)
+        a,b = view(n,:,:,q,k),view(p,:,:,q,k)
+        err = max(err,norm(w.fb[e]*a-w.f[e]*b)/max(norm(a)+norm(b),floatmin(Float64)))
+    end
+    return err
+end
+
+function _field_bridge(ctx,thermal,X,electrostatics)
+    w = (;ctx.w...,stride=0,voltage=0.)
+    zero = (;ctx...,w)
+    state = _field_map(zero,X,electrostatics)
+    (;transfer,charge,gauss,fresh,data,check,currents,errors) = state
+    reference = thermal.contour.rules[1].report.by_ring
+    profile_L1 = norm(vec(charge.by_ring)-reference,1)
+    kms = max(_field_kms(zero,X.n,X.p),_field_kms(zero,fresh.n,fresh.p),
+        _field_kms(zero,data.L,data.P))
+    maximum_current = maximum(abs,currents.current)
+    residual = max(errors.r_sigma,errors.r_upper,errors.r_n,errors.r_p,errors.r_excess,
+        errors.r_width,check.r_identity,check.r_K_n,check.r_K_p,kms)
+    minimum_psd = minimum(check.minimum_psd)
+    passed = iszero(transfer.amount) && residual<=1e-8 && minimum_psd>=-1e-10 &&
+        abs(charge.number-1)<=1e-10 && profile_L1<=1e-10 && gauss.r_P<=1e-9 &&
+        abs(gauss.mean)<=1e-10 && gauss.delta_U<=1e-7 && maximum_current<=.05
+    return (;passed,kms,residual,charge.number,profile_L1,minimum_psd,
+        maximum_current,gauss.r_P,gauss.mean,gauss.delta_U)
+end
+
+function _field_contour(thermal,p,chain,electrostatics,kT,Ω,stride)
+    thermal.status===:converged && hasproperty(thermal,:contour) && thermal.contour.passed ||
+        throw(ArgumentError("нужны согласованные мнимая ось и обе верхние линии"))
+    (;grids,profiles) = electrostatics
+    chain.frame==p.v.coordinate_frame && grids.wᵏ==p.wk &&
+        isapprox(dot(grids.wˣ,profiles.Nᴰ),p.target_dimless;rtol=1e-12) &&
+        size(chain.diagonal)==(p.nz,p.nk) && length(grids.wˣ)==length(thermal.potential)==p.nz ||
+        throw(ArgumentError("изменились рама, мера, цепь или доза"))
+    grid = linked_contour_grid(_thermal_stride(p,kT,Ω),Ω,kT)
+    rule = _contour_rule(grid,thermal.mu,Ω,1)
+    stride isa Int && 0<abs(big(stride))*grid.stride<rule.length ||
+        throw(ArgumentError("нет перекрытия соседних периодов"))
+    length(thermal.contour.rules)==2 || throw(ArgumentError("число линий контроля"))
+    for i in 1:2
+        expected = _contour_rule(grid,thermal.mu,Ω,i)
+        line = thermal.contour.rules[i]
+        all(k->getproperty(line.report,k)==getproperty(expected,k),keys(expected)) &&
+            line.report.passed && line.report.free_count>=8 ||
+            throw(ArgumentError("изменены границы или контроль контура"))
+    end
+    h = thermal.contour.rules[1].used
+    size(h)==(p.r,p.r,rule.length,p.nk) && all(isfinite,h) ||
+        throw(DimensionMismatch("матрицы на верхней линии"))
+    return rule,grid.stride*stride,h
+end
+
+# Цепь хранит (z-z₀)/L, где выбор z₀ принадлежит карточке. Для поля с
+# симметричным нулём энергии на периоде используем центры от левой грани.
+function _field_centres(chain,g)
+    w = g.wˣ
+    all(>(0),w) && length(w)==length(chain.x) || throw(ArgumentError("неверная мера ячеек"))
+    x = (cumsum(w).-w./2)./sum(w)
+    tol = 64eps(Float64)*length(w)
+    norm(diff(x)-diff(chain.x),Inf)<=tol &&
+        norm(diff(x)-diff(g.x)./sum(w),Inf)<=tol ||
+        throw(ArgumentError("центры цепи не совпадают с гранями периода"))
+    return (;chain...,x)
+end
+
+"""
+    linked_matsubara_field(p, chain, thermal; thermal_energy, phonon_energy,
+        electrostatics, stride, steps, seed, max_dress=210, free_steps=8,
+        grid=:standard, workers=Threads.nthreads(:default), restart=nothing,
+        observe=identity, checkpoint=identity)
+
+Продолжить проверенный результат [`linked_matsubara_equilibrium`](@ref)
+с двумя контурами в поле с периодическим Хартри. Целый знаковый
+`stride` задаёт падение в шагах исходной сетки. Положительное
+падение понижает энергию электрона вправо. Все энергии, включая
+начальную ширину `seed`, в E₀. В уравнениях нет η. Плотность в долях
+листа, ток в А/см², мощность в Вт/см² за период.
+
+Линия на вещественной оси строится без внешних матриц. В подготовке
+общие коэффициенты для спектра, источников и потенциала. На выходе
+из подготовки `checkpoint` получает состояние для последующего
+`restart` на той же сетке. Воспроизведение подготовленного входа
+не засчитывается в свободные шаги. Статус `:stationary` сообщает
+о прохождении дискретных уравнений, балансов и теста положительности.
+Полная спектральная сумма, хвосты, другие квадратуры и уточнения
+требуют отдельной проверки.
+"""
+function linked_matsubara_field(p::LinkedProblem,chain,thermal;
+        thermal_energy,phonon_energy,electrostatics,stride,steps,seed,max_dress=210,
+        free_steps=8,grid=:standard,workers=Threads.nthreads(:default),restart=nothing,
+        observe=identity,checkpoint=identity)
+    all(x->x isa Int && x>0,(steps,max_dress,free_steps,workers)) && free_steps>=8 &&
+        all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
+            (thermal_energy,phonon_energy,seed)) || throw(ArgumentError("неверные параметры поля"))
+    kT,Ω = Float64(thermal_energy),Float64(phonon_energy)
+    rule,shift,H = _field_contour(thermal,p,chain,electrostatics,kT,Ω,stride)
+    chain = _field_centres(chain,electrostatics.grids)
+    op = _matsubara_scattering(p,Ω,kT;grid)
+    op.transfer.omega==thermal.omega && op.transfer.moment==thermal.moment ||
+        throw(ArgumentError("изменена тепловая сетка"))
+    voltage = shift*rule.step
+    resume = !isnothing(restart)
+    lower = if resume
+        restart.rule==rule && restart.shift==shift &&
+            restart.potential==thermal.potential && restart.mu==thermal.mu &&
+            restart.lower.passed && restart.lower.free_count>=8 ||
+            throw(ArgumentError("изменились данные контрольной точки поля"))
+        restart.lower
+    else
+        _field_zero_real(p,chain,thermal,op,rule,kT,Float64(seed),max_dress,workers;
+            observe=q->observe((;stage=:lower,q...)))
+    end
+    info = (;rule,shift,voltage,lower,resume)
+    empty = (;history=NamedTuple[],free_count=0,prepared=nothing)
+    lower.passed || return (;info...,empty...,status=:zero_budget)
+    ctx = _field_context(p,chain,thermal,op,rule,kT,shift,lower.used,H,workers)
+    start = _field_initial(lower.used,H,thermal.potential,ctx.w)
+    bridge = _field_bridge(ctx,thermal,start,electrostatics)
+    observe((;stage=:bridge,bridge...))
+    bridge.passed || return (;info...,empty...,bridge,status=:inconsistent_zero)
+    X = resume ? restart.prepared : start
+    save(x) = checkpoint((;rule,shift,thermal.potential,thermal.mu,lower,prepared=x))
+    result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,checkpoint=save,
+        observe=q->observe((;stage=:field,q...)))
+    return (;info...,bridge,result...)
+end

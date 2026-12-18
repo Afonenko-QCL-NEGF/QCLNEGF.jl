@@ -46,6 +46,18 @@ include("matsubara_resolvent.jl")
 include("matsubara_equilibrium.jl")
 include("thermal_contour.jl")
 include("contour_check.jl")
+include("field_chain.jl")
+include("field_dispersion.jl")
+include("field_scattering.jl")
+include("field_observables.jl")
+include("field_boundary.jl")
+include("field_map.jl")
+include("field_kinetic.jl")
+include("field_spectral.jl")
+include("field_mixing.jl")
+include("field_iteration.jl")
+include("field_zero.jl")
+include("field_handoff.jl")
 
 # Совместимость с проектируемым отображением и переносом состояния.
 export linked_fermi_seed, linked_fresh_map, project_linked, project_linked_uniform,

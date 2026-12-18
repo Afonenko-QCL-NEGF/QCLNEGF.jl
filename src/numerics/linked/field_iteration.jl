@@ -1,0 +1,121 @@
+# Расстояние до условий свободного режима. Шкала 10⁻⁸ соответствует
+# отдельно 10⁻¹⁰ для листа, 10⁻⁹ для Пуассона и 10⁻⁷ для шага U.
+function _field_score(state)
+    (;transfer,gauss,errors) = state
+    return max(maximum(values(errors)),100abs(transfer.before),10gauss.r_P,
+        100abs(gauss.mean),.1gauss.delta_U)
+end
+
+# Только решение уравнений на выбранной сетке. Спектральная сумма
+# и согласие независимых интегралов проверяются отдельно.
+function _field_equations(state)
+    (;charge,transfer,check,currents) = state
+    isnothing(check) && return false
+    b = currents.balance
+    return iszero(transfer.amount) && _field_score(state)<=1e-8 &&
+        abs(charge.number-1)<=1e-10 && max(check.r_K_n,check.r_K_p,check.r_identity)<=1e-8 &&
+        minimum(check.minimum_psd)>=-1e-10 &&
+        max(b.spread,b.seam_L1,b.continuity_L1,abs(b.collision_used),abs(b.collision_fresh))<=.05 &&
+        max(abs(b.energy_continuity),abs(b.seam_power),abs(b.field_plus_used),
+            abs(b.field_plus_fresh))<=5e-5
+end
+
+function _field_record(state,step,mode,free_count,prediction)
+    (;charge,transfer,gauss,currents,errors,check,jump_error) = state
+    return (;step,mode,free_count,errors...,jump_error,
+        before=transfer.before,amount=transfer.amount,charge.number,
+        charge.direct_number,charge.direct_difference,gauss...,current=first(currents.current),
+        currents.balance...,check,prediction,state.boundary)
+end
+
+function _field_preconditioner(ctx,state)
+    t = _field_transfer(ctx,state.used)
+    model = _field_kinetic_matrix(ctx,state,t)
+    # У разобщённых групп может быть несколько независимых нулей.
+    # Вырождение дополнительной производной не меняет прямое уравнение.
+    kinetic = try
+        _field_factor(ctx,model)
+    catch err
+        err isa LinearAlgebra.LAPACKException && err.info>0 || rethrow()
+        nothing
+    end
+    spectral = _field_spectral_factor(ctx,state)
+    return (;kinetic,spectral)
+end
+
+function _field_check_input(ctx,X)
+    (;p,w) = ctx
+    length(X.U)==p.nz && all(isfinite,X.U) || throw(ArgumentError("неверный потенциал"))
+    for v in (X.r,X.n,X.p,X.h)
+        size(v)==(p.r,p.r,length(w.centre),p.nk) || throw(DimensionMismatch("матрица поля"))
+        all(isfinite,v) || throw(ArgumentError("нечисловая матрица поля"))
+    end
+    for v in (X.r,X.n,X.p), k in 1:p.nk, e in eachindex(w.centre)
+        a = view(v,:,:,e,k)
+        norm(a-a')<=1e-11*max(1.,norm(a)) || throw(ArgumentError("источник не эрмитов"))
+    end
+    minimum(_field_positivity((X.n,X.p),ctx.workers))>=-1e-10 ||
+        throw(ArgumentError("отрицательный источник поля"))
+    return nothing
+end
+
+function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,observe=identity,checkpoint=identity)
+    steps isa Int && steps>=1 && free_steps isa Int && free_steps>=8 || throw(ArgumentError("неверное число шагов поля"))
+    _field_check_input(ctx,X)
+    previous = nothing
+    mixing = pre = nothing
+    prepared = resume ? X : nothing
+    free = resume
+    free_count = 0
+    history = NamedTuple[]
+    # В начале не фиксируем производную на тепловых пустых плечах.
+    # На всём пути измеряем исходное отображение до обеих поправок.
+    for step in 1:steps
+        replay = resume && step==1
+        mode = replay ? :replay : free ? :free : :prepare
+        state = _field_map(ctx,X,electrostatics;fit=!free,previous,audit=free && !replay)
+        score = _field_score(state)
+        isfinite(score) || error("нечисловая невязка поля")
+        pass = mode===:free && _field_equations(state)
+        free_count = pass ? free_count+1 : 0
+        stop = free_count>=free_steps || step==steps || (mode===:free && !pass)
+        prediction = nothing
+        if !stop
+            if free || score<2e-10
+                if !free
+                    prepared = state.used
+                    checkpoint(prepared)
+                    pre = mixing = nothing
+                    free = true
+                end
+                X = state.fresh
+            else
+                Y = state.fresh
+                quality = nothing
+                peak = 0.
+                refresh = step>10 && iszero(mod(step-11,64))
+                if step>10
+                    if refresh
+                        mixing = nothing
+                        pre = _field_preconditioner(ctx,state)
+                    end
+                    Y = (;Y...,r=copy(Y.r),n=copy(Y.n),p=copy(Y.p))
+                    quality = isnothing(pre.kinetic) ? (;skipped=:singular) :
+                        _field_kinetic_update!(Y,ctx,state,pre.kinetic)
+                    peak = _field_spectral_update!(Y,ctx,state,pre.spectral)
+                end
+                isnothing(mixing) && (mixing = _field_history(state.used))
+                X,stats = _field_trial!(mixing,state.used,Y,ctx.workers)
+                prediction = (;refresh,quality,spectral=peak,stats...)
+            end
+        end
+        row = _field_record(state,step,mode,free_count,prediction)
+        push!(history,row)
+        observe(row)
+        if stop
+            status = free_count>=free_steps ? :stationary : mode===:free && !pass ? :drift : :budget
+            return (;status,free_count,prepared,history,state)
+        end
+        previous = state.data
+    end
+end

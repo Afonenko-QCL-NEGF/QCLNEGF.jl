@@ -80,5 +80,33 @@ end
         @test size(rule.used)==size(rule.fresh)==size(rule.previous)==(3,3,t.length,2)
         @test all(x->max(x.r_sigma,x.r_green)<=1e-8,t.history[end-7:end])
     end
+    @testset "Переход с двух контуров и повтор свободного входа" begin
+        advance(;initial=check,kw...) = LT.linked_matsubara_field(p,chain,initial;
+            args...,stride=1,steps=12,workers=2,seed=.005,kw...)
+        @test_throws ArgumentError advance(;initial=out)
+        for bad in ((;steps=0),(;stride=0),(;stride=10000),(;free_steps=7),
+                (;workers=0),(;seed=0.),(;grid=:refined))
+            @test_throws ArgumentError advance(;bad...)
+        end
+        @test_throws ArgumentError LT._field_centres((;chain...,x=reverse(chain.x)),
+            args.electrostatics.grids)
+        @test advance(;max_dress=1,stride=-1).status===:zero_budget
+        @test !LT._field_zero_dissipative(fill(1e-30im,1,1))
+        direct = advance()
+        @test direct.status===:budget && direct.free_count==0 && !direct.resume
+        @test direct.lower.passed && direct.bridge.passed && direct.bridge.minimum_psd>=-1e-10
+        @test !isnothing(direct.history[11].prediction)
+        @test all(x->x.mode===:prepare && abs(x.number-1)<1e-10,direct.history)
+        trial = (;direct.rule,direct.shift,check.potential,check.mu,direct.lower,
+            prepared=direct.state.used)
+        replay = advance(;steps=2,restart=trial)
+        @test replay.resume && replay.status===:drift && replay.free_count==0
+        @test first(replay.history).mode===:replay && last(replay.history).mode===:free
+        @test all(x->iszero(x.amount),replay.history)
+        @test first(replay.history).current ≈ last(direct.history).current atol=1e-7
+        @test replay.state.used.n ≈ direct.state.fresh.n rtol=1e-11
+        @test_throws ArgumentError advance(;stride=-1,restart=trial)
+        @test_throws ArgumentError advance(;restart=(;trial...,mu=nextfloat(check.mu)))
+    end
 end
 end

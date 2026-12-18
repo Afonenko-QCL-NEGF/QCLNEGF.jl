@@ -10,6 +10,7 @@ CurrentModule = QCLNEGF
 | Задача | Операция |
 |---|---|
 | Тепловое равновесие на мнимой оси | [`LinkedTransport.linked_matsubara_equilibrium`](@ref) |
+| Продолжение тепловой цепи БДД в поле с периодическим Хартри | [`LinkedTransport.linked_matsubara_field`](@ref) |
 | Тепловое равновесие на вещественной оси | [`LinkedTransport.linked_equilibrium`](@ref) |
 | Проверка при фиксированном химпотенциале | [`LinkedTransport.linked_free_step`](@ref) |
 | Транспорт с независимыми заполнениями L и U | [`LinkedTransport.linked_field_step`](@ref) |
@@ -74,9 +75,10 @@ LinkedTransport.linked_free_step
    выполните следующий вызов.
 
 ```julia
+electrostatics = (; profiles, grids=g, scales=s)
 out = LT.linked_matsubara_equilibrium(a.problem, chain;
     thermal_energy=a.thermal_energy, phonon_energy=a.phonon_energy,
-    electrostatics=(; profiles, grids=g, scales=s), grid=:standard)
+    electrostatics, grid=:standard, contour=true)
 ```
 
 Метод начинает с нулевых U и Σ. Сначала определяет μ по дозе для свободной
@@ -121,10 +123,42 @@ U и μ выполняются два решения с нулевой нача�
 При отказе основного решения `out.contour` отсутствует. Флаг
 `out.contour.passed` относится только к двум контрольным интегралам.
 
+## Поле из согласованного нуля
+
+При `out.contour.passed` можно достроить вещественную ось без внешних
+матриц и проверить равновесие тем же отображением, которым будет решаться
+поле. Следующий вызов задаёт напряжение в один исходный энергетический шаг.
+
+```julia
+state = Ref{Any}(nothing)
+field = LT.linked_matsubara_field(a.problem, chain, out;
+    a.thermal_energy, a.phonon_energy, electrostatics,
+    stride=1, steps=210, seed=0.005, checkpoint=x->(state[]=x))
+```
+
+Для смещения на период v энергия электрона в периоде m равна
+−v(m + z/L − 1/2), если z отсчитывается от левого края этого периода.
+Хартри имеет нулевое среднее по длине. Тепловую часть плотности
+интегрируем на первой верхней линии, отклонение — на вещественной.
+У каждой пары кинетических переходов обе энергии должны принадлежать
+рабочему окну. При удалении одностороннего перехода из обеих кинетик
+вычитаем преобразование Коши исключённой ширины на обеих линиях.
+Инжекция в функции Грина соседних периодов сохраняется.
+
+Проверяйте `field.status`, число свободных шагов и их полные невязки.
+На каждом свободном шаге сохраняются две невязки Келдыша, спектральный
+скачок, минимумы собственных значений и спектральная сумма в окне.
+Для повторной проверки передайте `restart=state[]`, если контрольная
+точка создана. После воспроизведения исходного шага необходимы как
+минимум восемь свободных подстановок без коррекции числа. Проверка
+квадратур в поле и полнота спектра с внешними полюсами остаются
+самостоятельными требованиями.
+
 ```@docs
 LinkedTransport.linked_bdd_chain
 LinkedTransport.linked_matsubara_equilibrium
 LinkedTransport.linked_contour_grid
+LinkedTransport.linked_matsubara_field
 ```
 
 ## Наблюдение за источником
