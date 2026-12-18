@@ -62,7 +62,7 @@ end
     return nothing
 end
 
-@views function _field_power_ring!(ends,ctx,state,SM,k,banks,M,H)
+@views function _field_power_ring!(ends,ctx,state,SM,k,banks,M,H,references)
     (;w,p,thermal) = ctx
     (;used,fresh,data) = state
     j1,j2,q1,q2 = ends
@@ -71,6 +71,11 @@ end
     high = _field_vertex_rows(ctx,used,k,w.upper,used.h,used.U,w.stride)
     ref(z,S) = _field_vertex_rows(ctx,used,k,z,S,thermal.potential,0;reference=true).G
     g,t,gm = ref(w.lower,ctx.S0),ref(w.upper,ctx.H0),ref(thermal.mu .+im.*thermal.omega,SM)
+    if !isnothing(references)
+        for (x,r) in ((g,references.G),(t,references.T),(gm,references.M)), e in axes(x,3)
+            r[e,k] = norm(x[:,:,e])
+        end
+    end
     a = p.spin_degeneracy*p.wk[k]*w.step*p.current_scale/(2π)
     residual = 0.
     function check(x,y)
@@ -133,7 +138,7 @@ end
 
 # Только парная граница. Ток в А/см², мощность в Вт/см². Для потока БДД
 # верхняя линия должна быть уже измерена с комплексным весом в _field_moments.
-function _field_vertex_power(ctx,state)
+function _field_vertex_power(ctx,state;references=nothing)
     (;p,thermal) = ctx
     iszero(ctx.w.stride) && throw(ArgumentError("для вершины нужна парная граница поля"))
     banks = _field_vertex_banks(ctx)
@@ -143,7 +148,7 @@ function _field_vertex_power(ctx,state)
     ends = ntuple(_->zeros(p.nz),4)
     projection_error = 0.
     for k=1:p.nk
-        err = _field_power_ring!(ends,ctx,state,SM,k,banks,M,H)
+        err = _field_power_ring!(ends,ctx,state,SM,k,banks,M,H,references)
         projection_error = max(projection_error,err)
     end
     all(v->all(isfinite,v),ends) && projection_error<=1e-8 ||

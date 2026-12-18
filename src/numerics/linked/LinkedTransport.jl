@@ -2,6 +2,7 @@
 module LinkedTransport
 
 using LinearAlgebra
+using SHA: sha256
 using Roots: Bisection, find_zero
 using SparseArrays: SparseMatrixCSC, sparse
 using Unitful: ustrip, @u_str
@@ -63,6 +64,9 @@ include("field_zero.jl")
 include("field_zero_audit.jl")
 include("field_vertex.jl")
 include("field_vertex_power.jl")
+include("field_vertex_window.jl")
+include("field_vertex_bound.jl")
+include("field_vertex_audit.jl")
 include("field_handoff.jl")
 
 # Совместимость с проектируемым отображением и переносом состояния.

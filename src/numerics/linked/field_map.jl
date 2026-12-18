@@ -172,12 +172,14 @@ function _field_free_checks(ctx,used,fresh,data)
         spectral_error_by_ring=_field_spectrum(ctx.p,w,test.green))
 end
 
-function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit)
+function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,window=nothing)
+    isnothing(window) || (!fit && audit) || error("регистрация только на свободном шаге")
+    monitor = !isnothing(window) && window.reason===:ok
     (;p,chain,basis,w,workers) = ctx
     S = _field_full_sigma(X)
     lo = _field_chain(chain,basis,w.lower,S,X.U,w.step,w.stride,workers;
-        sources=_field_sources(X,w),fit)
-    hi = _field_chain(chain,basis,w.upper,X.h,X.U,w.step,w.stride,workers)
+        sources=_field_sources(X,w),fit,monitor)
+    hi = _field_chain(chain,basis,w.upper,X.h,X.U,w.step,w.stride,workers;monitor)
     used,charge,transfer = _field_prepare(p,w,X,lo,hi,fit)
     U,gauss = _field_poisson(electrostatics,used.U,p.target_dimless,charge.profile)
     new,jump_error,boundary = _field_fresh(ctx,lo,hi)
@@ -186,5 +188,7 @@ function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit)
     data = _field_data(ctx,used,lo,hi)
     errors = _field_stationary(ctx,used,fresh,data,previous)
     check = audit ? _field_free_checks(ctx,used,fresh,data) : nothing
-    return (;used,fresh,charge,transfer,gauss,currents,data,errors,check,jump_error,boundary)
+    state = (;used,fresh,charge,transfer,gauss,currents,data,errors,check,jump_error,boundary)
+    isnothing(window) || _field_window_capture!(window,ctx,state,lo,hi)
+    return state
 end

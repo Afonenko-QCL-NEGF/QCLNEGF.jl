@@ -102,7 +102,10 @@ end
 После свободного участка `vertex` содержит независимое от выбора шага
 измерение тока проецированной модели с обоими концами взаимодействия.
 Все профили тока приведены в А/см². Базовый ток БДД и решение
-о прохождении балансов сохраняются отдельно.
+о прохождении балансов сохраняются отдельно. В `vertex_window` статус
+`:bounded` означает достаточную верхнюю границу на всех свободных шагах,
+`:direct` означает прямую проверку каждого шага. Признак `passed` учитывает
+запас округления в А/см² и Вт/см². При `:unknown` вывод остаётся открытым.
 Полная спектральная сумма, хвосты, другие квадратуры и уточнения
 требуют отдельной проверки.
 """
@@ -141,9 +144,9 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     bridge.passed || return (;info...,empty...,bridge,status=:inconsistent_zero)
     X = resume ? restart.prepared : start
     save(x) = checkpoint((;rule,shift,thermal.potential,thermal.mu,lower,prepared=x))
-    result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,checkpoint=save,
+    window = _FieldWindow()
+    result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,window,checkpoint=save,
         observe=q->observe((;stage=:field,q...)))
-    measurement = result.status in (:stationary,:unbalanced) ?
-        _field_vertex_power(ctx,result.state) : (;vertex=nothing,power=nothing)
-    return (;info...,bridge,result...,measurement.vertex,vertex_power=measurement.power)
+    measurement = _field_window_measure(ctx,window,electrostatics,result,free_steps)
+    return (;info...,bridge,result...,measurement...)
 end

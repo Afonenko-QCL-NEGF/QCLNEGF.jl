@@ -29,7 +29,7 @@ function _field_record(state,step,mode,free_count,prediction)
     return (;step,mode,free_count,errors...,jump_error,
         before=transfer.before,amount=transfer.amount,charge.number,
         charge.direct_number,charge.direct_difference,gauss...,current=first(currents.current),
-        currents.balance...,check,prediction,state.boundary)
+        flux=first(currents.flux),currents.balance...,check,prediction,state.boundary)
 end
 
 function _field_preconditioner(ctx,state;joint=false)
@@ -63,7 +63,7 @@ function _field_check_input(ctx,X)
     return nothing
 end
 
-function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,observe=identity,checkpoint=identity)
+function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,observe=identity,checkpoint=identity,window=nothing)
     steps isa Int && steps>=1 && free_steps isa Int && free_steps>=8 || throw(ArgumentError("неверное число шагов поля"))
     _field_check_input(ctx,X)
     previous = nothing
@@ -78,7 +78,8 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
     for step in 1:steps
         replay = resume && step==1
         mode = replay ? :replay : free ? :free : :prepare
-        state = _field_map(ctx,X,electrostatics;fit=!free,previous,audit=free && !replay)
+        state = _field_map(ctx,X,electrostatics;fit=!free,previous,audit=free && !replay,
+            window=mode===:free ? window : nothing)
         score = _field_score(state)
         isfinite(score) || error("нечисловая невязка поля")
         pass = mode===:free && _field_equations(state)

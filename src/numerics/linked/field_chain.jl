@@ -221,7 +221,7 @@ end
 # Сохраняем не только центральный блок G, но и профиль по ячейкам,
 # потоки через каждую связь и две внешние грани. Строки 3 и 4 дают
 # точные изменения при переносе доли между источниками без изменения Γ.
-function _field_populate!(ws,kin,src,F,W,tails,feeds,pad,e,k)
+function _field_populate!(ws,kin,src,F,W,tails,feeds,pad,e,k,tap)
     (;Y,L,G,U) = ws
     r = size(F,1)-2
     q = e-pad
@@ -246,6 +246,7 @@ function _field_populate!(ws,kin,src,F,W,tails,feeds,pad,e,k)
         occ = view(out.density,:,e,k)
         flux = view(out.flow,:,e,k)
         mul!(U,W,Y)
+        isnothing(tap) || _field_window_kinetics!(tap,U,g,e,k,channel)
         for i in 1:nz
             occ[i] = real(dot(view(W,i,:),view(U,i,:)))
             i<nz && (flux[i+1] = imag(dot(view(W,i+1,:),view(U,i,:))))
@@ -323,13 +324,14 @@ function _field_chain_values!(ws,c,cache,chain,z,S,k,pad,stride,rows,out,src,tra
             _field_directions!(ws,transfer,src,F,W,feeds,pad,e,k)
             continue
         end
+        isnothing(out.tap) || _field_window_resolvent!(out.tap,F,c.r,e,k)
         view(out.green,:,:,e,k) .= view(F,1:c.r,1:c.r)
-        isempty(out.kinetics) || _field_populate!(ws,out.kinetics,src,F,W,tails,feeds,pad,e,k)
+        isempty(out.kinetics) || _field_populate!(ws,out.kinetics,src,F,W,tails,feeds,pad,e,k,out.tap)
     end
     return nothing
 end
 
-function _field_chain(chain,basis,z,S,U,step,stride,workers; sources=nothing,fit=false,projected_only=false)
+function _field_chain(chain,basis,z,S,U,step,stride,workers; sources=nothing,fit=false,projected_only=false,monitor=false)
     r,nz,nk,m,n = basis.r,size(chain.frame,1),size(chain.diagonal,2),length(z),size(S,3)
     iseven(m-n) && m>=n>0 && length(U)==nz && size(S)==(r,r,n,nk) ||
         throw(DimensionMismatch("несогласованные матрицы периода БДД"))
@@ -353,7 +355,9 @@ function _field_chain(chain,basis,z,S,U,step,stride,workers; sources=nothing,fit
         (;green=Array{ComplexF64}(undef,r,r,m,nk),density=local_output(Float64,nz),
             flow=local_output(Float64,nz+1))
     end
-    out = (;green=Array{ComplexF64}(undef,r,r,m,nk),diagonal=local_output(ComplexF64,nz),
+    monitor && projected_only && throw(ArgumentError("для строк контакта нужен полный проход"))
+    tap = monitor ? _field_window_tap(r,m,nk,nkin) : nothing
+    out = (;tap,green=Array{ComplexF64}(undef,r,r,m,nk),diagonal=local_output(ComplexF64,nz),
         anti=local_output(ComplexF64,nz-1),kinetics=kin)
     _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sources)
     all(isfinite,out.green) && valid(out.diagonal) && valid(out.anti) &&
