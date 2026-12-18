@@ -5,6 +5,11 @@ import QCLNEGF.LinkedTransport as LT
 @testset "Выбор по невязкам до ускорения" begin
     sample(x) = (;r_sigma=x,r_n=0.,r_p=.1x,r_width=.5x)
     @test !LT._field_joint(sample(.002),fill(sample(.06),10))
+    @test !LT._field_full_transfer((;skipped=:unresolved))
+    @test !LT._field_full_transfer((;peak=.3011424044127415))
+    @test !LT._field_full_transfer((;peak=1.))
+    @test LT._field_full_transfer((;peak=nextfloat(1.)))
+    @test LT._field_full_transfer((;peak=5.1))
     @test LT._field_joint(sample(.4),fill(sample(.06),10))
     @test LT._field_joint(sample(.001),fill(sample(.001),30))
     @test !LT._field_joint(sample(.001),[sample(.1*.8^i) for i in 1:32])

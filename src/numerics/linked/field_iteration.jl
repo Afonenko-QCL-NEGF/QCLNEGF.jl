@@ -102,6 +102,7 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
             else
                 Y = state.fresh
                 quality = blocks = nothing
+                entry_peak = nothing
                 peak = 0.
                 refresh = false
                 if step>10
@@ -117,7 +118,10 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
                         refreshed = step
                     end
                     (;Y,quality,peak,blocks) = _field_propose(ctx,state,pre,kernel)
-                    if !joint && haskey(quality,:skipped)
+                    if !joint && (haskey(quality,:skipped) || _field_full_transfer(quality))
+                        if _field_full_transfer(quality)
+                            entry_peak = quality.peak
+                        end
                         kernel = _field_elastic_kernel(ctx)
                         mixing = nothing
                         refresh || (pre = _field_preconditioner(ctx,state;joint=true))
@@ -130,6 +134,9 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
                 isnothing(mixing) && (mixing = _field_history(state.used))
                 X,stats = _field_trial!(mixing,state.used,Y,ctx.workers;blend=joint ? .65 : .75)
                 prediction = (;refresh,quality,spectral=peak,stats...,joint,blocks)
+                if !isnothing(entry_peak)
+                    prediction = (;prediction...,entry_peak)
+                end
             end
         end
         row = _field_record(state,step,mode,free_count,prediction)

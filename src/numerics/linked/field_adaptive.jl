@@ -6,6 +6,12 @@ _field_singular(e) = e isa LinearAlgebra.SingularException ||
     (e isa LinearAlgebra.LAPACKException && e.info>0)
 _field_defect(x) = max(x.r_sigma,x.r_n,x.r_p,x.r_width)
 
+# Поправка меняет две доли одной ширины с противоположными знаками.
+# Пока ширина заморожена, заполнение может пройти от нуля до единицы.
+# Выход линейного прогноза за весь этот интервал требует совместного
+# пересчёта спектра и кинетик до применения экстраполяции.
+_field_full_transfer(q) = !haskey(q,:skipped) && q.peak>1.
+
 function _field_joint(errors,history)
     _field_defect(errors)>=.15 && return true
     n = length(history)
@@ -64,7 +70,7 @@ function _field_propose(ctx,state,pre,kernel)
     blocks = joint ? _field_blocks!(Y,ctx,state,kernel) : nothing
     quality = isnothing(pre.kinetic) ? (;skipped=:singular) :
         _field_kinetic_update!(Y,ctx,state,pre.kinetic;joint)
-    peak = joint || haskey(quality,:skipped) ? 0. :
+    peak = joint || haskey(quality,:skipped) || _field_full_transfer(quality) ? 0. :
         _field_spectral_update!(Y,ctx,state,pre.spectral)
     return (;Y,quality,peak,blocks)
 end
