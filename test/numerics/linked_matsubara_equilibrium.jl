@@ -59,5 +59,26 @@ end
     @test norm(out.profile-again.profile,1)<1e-10
     @test out.mu ≈ again.mu atol=1e-10
     @test out.potential ≈ again.potential atol=1e-10
+    @test !hasproperty(out,:contour)
+    @test !hasproperty(solve(;max_dress=1,contour=true),:contour)
+    @test_throws ArgumentError LT.linked_contour_grid(0,.1,.1)
+    @test_throws ArgumentError LT.linked_contour_grid(5,.1,NaN)
+    @test_throws ArgumentError LT.linked_contour_grid(5,-.1,.1)
+    grid = LT.linked_contour_grid(64,.367,.04308666)
+    @test (grid.pad,grid.length,grid.stride)==(64,960,1)
+    calls = NamedTuple[]
+    check = solve(;workers=2,contour=true,observe_contour=x->push!(calls,x))
+    @test check.status===:converged
+    @test check.contour.passed
+    @test check.contour.profile_L1<=1e-10
+    @test check.mu==out.mu && check.potential==out.potential
+    for (i,rule) in enumerate(check.contour.rules)
+        t = rule.report
+        @test t.passed && t.free_count>=8 && t.profile_L1<=1e-10 && t.r_P<=1e-9
+        @test count(row->row.index==i,calls)==length(t.history)
+        @test abs(sum(t.by_ring)-1)<1e-10 && abs(t.number-1)<1e-10
+        @test size(rule.used)==size(rule.fresh)==size(rule.previous)==(3,3,t.length,2)
+        @test all(x->max(x.r_sigma,x.r_green)<=1e-8,t.history[end-7:end])
+    end
 end
 end

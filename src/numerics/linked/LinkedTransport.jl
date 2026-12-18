@@ -44,6 +44,8 @@ include("matsubara_transfer.jl")
 include("matsubara_scattering.jl")
 include("matsubara_resolvent.jl")
 include("matsubara_equilibrium.jl")
+include("thermal_contour.jl")
+include("contour_check.jl")
 
 # Совместимость с проектируемым отображением и переносом состояния.
 export linked_fermi_seed, linked_fresh_map, project_linked, project_linked_uniform,
