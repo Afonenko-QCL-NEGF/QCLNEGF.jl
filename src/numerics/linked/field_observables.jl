@@ -94,8 +94,11 @@ function _field_moments(p,w,chain,lo,hi,used,fresh)
             else
                 factor = 2a*chain.links[i-1]
                 d = factor*L
-                y = factor*((w.fb[e]+w.B[e])*L-w.F[e]*h.flow[i,e,k]+
-                    real(w.Fy[e]*hi.anti[i-1,e,k]))
+                T = w.Fy[e]*hi.anti[i-1,e,k]
+                y = factor*((w.fb[e]+w.B[e])*L-w.F[e]*h.flow[i,e,k]+real(T))
+                # На верхней линии берём Re[(z−V/2)T]. Вклад
+                # −Im(z)Im(T) отсутствует только на действительных швах.
+                flux[i] -= factor*p.energy_scale_eV*imag(w.upper[e])*imag(T)
             end
             current[i] += y
             direct[i] += d

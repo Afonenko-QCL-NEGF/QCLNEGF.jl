@@ -108,7 +108,7 @@ function _field_feeds!(tape,src,chain,cache,a,stride,pad,side,trial,parts=nothin
     return g
 end
 
-function _field_central!(c,B,X,z,tails,diag,anti)
+function _field_central!(c,B,X,z,tails,diag,anti,σ)
     (;Q,V,d,T,r) = c
     for a in 1:2, j in axes(B,2), i in axes(B,1)
         B[i,j] -= tails[a]*T[i,r+a]*T[j,r+a]
@@ -125,10 +125,19 @@ function _field_central!(c,B,X,z,tails,diag,anti)
             s += R[i,j]*W[i,j]
         end
         diag[i] = s
-        if i<length(diag)
-            u = zero(s)
-            for j in axes(R,2)
-                u += R[i,j]*W[i+1,j]-R[i+1,j]*W[i,j]
+    end
+    # Только σ нарушает транспонированную симметрию. Скалярные торцы
+    # и исключённые уровни симметричны. Вычисляем G−Gᵀ=GQ(σ−σᵀ)QᵀGᵀ
+    # до вычитания двух больших вкладов на соседних ячейках.
+    if isnothing(σ) || issymmetric(σ)
+        fill!(anti,0.)
+    else
+        A = view(R,:,1:r)
+        C = A*(σ-transpose(σ))
+        for i in eachindex(anti)
+            u = zero(eltype(C))
+            for j in axes(A,2)
+                u += C[i,j]*A[i+1,j]
             end
             anti[i] = u
         end
@@ -194,7 +203,8 @@ function _field_chain_ring!(out,chain,basis,z,S,U,k,pad,step,stride,src,transfer
         tails = ntuple(a->_field_feeds!(view(feeds,:,a),src,chain,cache,e,stride,pad,a,trial,
             isnothing(transfer) ? nothing : view(transfer.fraction,:,a,e,k)),2)
         B,X = cell(e)
-        F,W = _field_central!(c,B,X,z[e],tails,view(out.diagonal,:,e,k),view(out.anti,:,e,k))
+        σ = 1<=e-pad<=size(S,3) ? view(S,:,:,e-pad,k) : nothing
+        F,W = _field_central!(c,B,X,z[e],tails,view(out.diagonal,:,e,k),view(out.anti,:,e,k),σ)
         if !isnothing(transfer)
             _field_directions!(transfer,src,F,W,feeds,pad,e,k)
             continue

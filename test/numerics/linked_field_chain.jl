@@ -68,4 +68,25 @@ end
     @test_throws DimensionMismatch LT._field_chain(chain,basis,z .+ .1im,σ,U,step,1,1;sources=src)
     @test_throws DimensionMismatch LT._field_chain(chain,basis,z,σ,U,step,1,1;sources=(;src...,f=[.5]))
 end
+
+@testset "Симметричная самоэнергия и комплексный момент" begin
+    S = σ .+ permutedims(σ,(2,1,3,4))
+    out = LT._field_chain(chain,LT._field_frame(chain),z .+ .057im,S,U,step,1,1)
+    @test all(iszero,out.anti)
+    # Одна энергия. Обе прямые кинетики нулевые. Im(Fy*anti) ≠ 0,
+    # поэтому умножение только на Re(z) даёт заведомо неверный ответ.
+    prob = (;nz=2,nk=1,spin_degeneracy=2,wk=[.3],current_scale=3.,energy_scale_eV=.1)
+    grid = (;centre=1:1,step=.05,stride=1,voltage=.05,lower=[.24+0im],
+        upper=[.24+.12im],F=[.5],B=[0.],fb=[.5],Fy=[.32+.6im])
+    k = (;flow=zeros(3,1,1),green=zeros(ComplexF64,1,1,1,1))
+    hi = (;anti=fill(1. + 3im,1,1,1))
+    source = (;n=k.green,p=k.green)
+    moments = LT._field_moments(prob,grid,(;links=[-.14]),(;kinetics=(k,k)),hi,source,source)
+    a = 2*2*.3*.05*3*(-.14)/(2π)
+    T = grid.Fy[1]*hi.anti[1]
+    @test moments.current ≈ [0.,a*real(T),0.]
+    @test moments.flux ≈ [0.,a*.1*real((grid.upper[1]-.025)*T),0.]
+    @test abs(moments.flux[2]-moments.current[2]*(.24-.025)*.1)>1.e-5
+    @test moments.balance.seam_power==moments.balance.energy_continuity==0.
+end
 end
