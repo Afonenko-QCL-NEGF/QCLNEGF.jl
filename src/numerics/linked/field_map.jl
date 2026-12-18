@@ -17,8 +17,8 @@ function _field_context(p,chain,thermal,op,rule,kT,stride,S,H,workers)
     scatter = _field_scatter_plan(op,rule,w.lower,thermal.mu,kT)
     cutoff = min(Float64(π),2rule.y*rule.step/rule.tau)
     disp = _field_dispersion_plan(length(w.lower),rule.y;cutoff)
-    G = _field_chain(chain,basis,w.lower,S,thermal.potential,rule.step,0,workers).green
-    Y = _field_chain(chain,basis,w.upper,H,thermal.potential,rule.step,0,workers).green
+    G = _field_chain(chain,basis,w.lower,S,thermal.potential,rule.step,0,workers;projected_only=true).green
+    Y = _field_chain(chain,basis,w.upper,H,thermal.potential,rule.step,0,workers;projected_only=true).green
     a = _field_reference(thermal,w.lower,w.B,G)
     b = _field_reference(thermal,w.upper,w.By,Y)
     outer_weights = permutedims(scatter.C,(3,1,2))
@@ -146,7 +146,7 @@ function _field_free_checks(ctx,used,fresh,data)
     # Меняем только источник. Ретардированная матрица и потенциал
     # принадлежат измеряемому входу, включая оба конца цепи.
     test = _field_chain(chain,basis,w.lower,S,used.U,w.step,w.stride,workers;
-        sources=_field_sources(fresh,w))
+        sources=_field_sources(fresh,w),projected_only=true)
     function residual(A,j)
         X = view(test.kinetics[j].green,:,:,w.centre,:)
         num = den = 0.

@@ -120,7 +120,7 @@ function _field_zero_real(p,chain,thermal,op,rule,kT,seed,steps,workers;observe=
     free = false
     free_count = 0
     for i in 1:steps
-        G = _field_chain(chain,basis,z,S,thermal.potential,step,0,workers).green
+        G = _field_chain(chain,basis,z,S,thermal.potential,step,0,workers;projected_only=true).green
         inner = view(G,:,:,w.centre,:)
         fresh = _contour_scatter!(similar(S),plan,op,G,false,workers)
         fresh .+= fixed

@@ -48,6 +48,49 @@ function _field_reduce(chain,basis,k,U,v,top)
     return (;Q=complex.(Q),V=complex.(V),d,T,M=complex.(Q'*H*V),h=complex.(Q'*H*Q),r)
 end
 
+# У отдельного диапазона свои B и X, матрицы для обеих проекций и
+# рабочая память LAPACK. Массивы никогда не привязаны к Threads.threadid().
+function _field_chain_workspace(c,nkin)
+    a,r,nz = size(c.Q,2),c.r,size(c.Q,1)
+    mat(h,w) = Matrix{ComplexF64}(undef,h,w)
+    B = similar(c.h)
+    inverse = N._ProductionInverseWorkspace(a)
+    base = (;B,inverse,X=mat(length(c.d),a),res=Vector{Float64}(undef,length(c.d)))
+    isnothing(nkin) && return (;base...,right=mat(a,r+2))
+    return (;base...,
+        W=similar(c.Q),R=similar(c.Q),C=mat(nz,r),D=mat(r,r),F=mat(r+2,r+2),
+        projected=mat(nz,r+2),left=mat(r+2,a),
+        Y=mat(r+2,r+2),L=mat(r,r+2),G=mat(r,r),U=mat(nz,r+2),
+        feeds=zeros(nkin,2),trial=Vector{ComplexF64}(undef,r))
+end
+
+function _field_inverse!(ws)
+    # Сохраняем проверку конечности исходного пути lu!(B) до вызова LAPACK.
+    LAPACK.chkfinite(ws.B)
+    return N._production_inverse!(ws.B,ws.inverse)
+end
+
+function _field_marginal!(ws,c,z,σ)
+    (;d,M,h,r) = c
+    (;B,X,res) = ws
+    B .= .-h
+    for i in axes(B,1)
+        B[i,i] += z
+    end
+    if !isempty(d)
+        if isreal(z)
+            @. res = 1. / (real(z)-d)
+            X .= transpose(M) .* res
+        else
+            X .= transpose(M) ./ (z .- d)
+        end
+        mul!(B,M,X,-1.,1.)
+    end
+    isnothing(σ) || (view(B,1:r,1:r) .-= σ)
+    return B,X
+end
+
+# У отдельной проверки вершины остаётся исходное прямое вычисление.
 function _field_marginal(c,z,σ)
     (;Q,V,d,T,M,h,r) = c
     B = -h
@@ -68,8 +111,10 @@ end
 # запаздывающему источнику и по одной интенсивности каждой кинетики.
 # У обеих строк одно и то же начало энергии и точный целый сдвиг.
 function _field_feeds!(tape,src,chain,cache,a,stride,pad,side,trial,parts=nothing)
-    r = size(cache,1)-2
+    r = size(cache,2)-2
     i,j = r+side,r+3-side
+    # Внешнему периоду достаточно двух строк торцов. У вершины кэш полный.
+    ii,jj = size(cache,1)-2+side,size(cache,1)+1-side
     g = complex(side==1 ? chain.left : chain.right)
     v = (2side-3)*stride
     offset = abs(stride)*(chain.periods÷2)
@@ -78,12 +123,12 @@ function _field_feeds!(tape,src,chain,cache,a,stride,pad,side,trial,parts=nothin
     for m in chain.periods÷2:-1:1
         e = a+v*m
         G = view(cache,:,:,e+offset)
-        α = g*G[j,i]/(1-G[i,i]*g)
+        α = g*G[jj,i]/(1-G[ii,i]*g)
         if !isnothing(src)
             for l in 1:r
-                trial[l] = conj(G[j,l]+α*G[i,l])
+                trial[l] = conj(G[jj,l]+α*G[ii,l])
             end
-            contact = abs2(G[j,i]+α*G[i,i])
+            contact = abs2(G[jj,i]+α*G[ii,i])
             if !isnothing(parts)
                 parts .*= contact*chain.hop^2
             end
@@ -103,28 +148,55 @@ function _field_feeds!(tape,src,chain,cache,a,stride,pad,side,trial,parts=nothin
                 end
             end
         end
-        g = chain.hop^2*(G[j,j]+α*G[i,j])
+        g = chain.hop^2*(G[jj,j]+α*G[ii,j])
     end
     return g
 end
 
-function _field_central!(c,B,X,z,tails,diag,anti,σ)
+# Первые r столбцов T — единичные, только два последних требуют
+# умножения. Сохраняем исходную последовательность левой и правой проекций.
+@views function _field_right!(out,A,T,r)
+    out[:,1:r] .= A[:,1:r]
+    mul!(out[:,r+1:r+2],A,T[:,r+1:r+2])
+    return out
+end
+
+function _field_central!(ws,c,z,tails,diag,anti,σ,projected_only)
+    (;B,X,R,C,D,F,projected,left,res) = ws
     (;Q,V,d,T,r) = c
     for a in 1:2, j in axes(B,2), i in axes(B,1)
         B[i,j] -= tails[a]*T[i,r+a]*T[j,r+a]
     end
-    F = LinearAlgebra.inv!(lu!(B))
-    W = isempty(d) ? Q : Q+V*X
-    R = W*F
-    for i in axes(R,1)
-        s = zero(ComplexF64)
-        for j in axes(V,2)
-            s += V[i,j]^2/(z-d[j])
+    _field_inverse!(ws)
+    @views begin
+        left[1:r,:] .= B[1:r,:]
+        mul!(left[r+1:r+2,:],transpose(T[:,r+1:r+2]),B)
+    end
+    _field_right!(F,left,T,r)
+    projected_only && return F,nothing
+    W = isempty(d) ? Q : ws.W
+    if !isempty(d)
+        mul!(W,V,X)
+        W .+= Q
+    end
+    mul!(R,W,B)
+    _field_right!(projected,R,T,r)
+    # У производной кинетики нет выходных диагоналей и токов.
+    isnothing(diag) && return F,projected
+    fill!(diag,0.)
+    @inbounds for j in axes(V,2)
+        if isreal(z)
+            for i in axes(R,1)
+                diag[i] += V[i,j]^2*res[j]
+            end
+        else
+            for i in axes(R,1)
+                diag[i] += V[i,j]^2/(z-d[j])
+            end
         end
-        for j in axes(R,2)
-            s += R[i,j]*W[i,j]
-        end
-        diag[i] = s
+    end
+    @inbounds for j in axes(R,2), i in axes(R,1)
+        diag[i] += R[i,j]*W[i,j]
     end
     # Только σ нарушает транспонированную симметрию. Скалярные торцы
     # и исключённые уровни симметричны. Вычисляем G−Gᵀ=GQ(σ−σᵀ)QᵀGᵀ
@@ -133,7 +205,8 @@ function _field_central!(c,B,X,z,tails,diag,anti,σ)
         fill!(anti,0.)
     else
         A = view(R,:,1:r)
-        C = A*(σ-transpose(σ))
+        D .= σ .- transpose(σ)
+        mul!(C,A,D)
         for i in eachindex(anti)
             u = zero(eltype(C))
             for j in axes(A,2)
@@ -142,20 +215,21 @@ function _field_central!(c,B,X,z,tails,diag,anti,σ)
             anti[i] = u
         end
     end
-    return transpose(T)*F*T,R*T
+    return F,projected
 end
 
 # Сохраняем не только центральный блок G, но и профиль по ячейкам,
 # потоки через каждую связь и две внешние грани. Строки 3 и 4 дают
 # точные изменения при переносе доли между источниками без изменения Γ.
-function _field_populate!(kin,src,F,W,tails,feeds,pad,e,k)
-    r,nz = size(F,1)-2,size(W,1)
+function _field_populate!(ws,kin,src,F,W,tails,feeds,pad,e,k)
+    (;Y,L,G,U) = ws
+    r = size(F,1)-2
     q = e-pad
     g = view(F,1:r,:)
     for channel in eachindex(kin)
         out = kin[channel]
         p = mod1(channel,2)
-        Y = zeros(ComplexF64,r+2,r+2)
+        fill!(Y,0.)
         if 1<=q<=size(src.n,3)
             part = p==1 ? src.n : src.p
             w = channel<=2 ? 1. : p==1 ? src.fb[q] : src.f[q]
@@ -164,11 +238,14 @@ function _field_populate!(kin,src,F,W,tails,feeds,pad,e,k)
         for side in 1:2
             Y[r+side,r+side] = feeds[channel,side]
         end
-        G = g*Y*g'
+        mul!(L,g,Y)
+        mul!(G,L,g')
         view(out.green,:,:,e,k) .= .5 .* (G .+ G')
+        isnothing(W) && continue
+        nz = size(W,1)
         occ = view(out.density,:,e,k)
         flux = view(out.flow,:,e,k)
-        U = W*Y
+        mul!(U,W,Y)
         for i in 1:nz
             occ[i] = real(dot(view(W,i,:),view(U,i,:)))
             i<nz && (flux[i+1] = imag(dot(view(W,i+1,:),view(U,i,:))))
@@ -181,41 +258,78 @@ function _field_populate!(kin,src,F,W,tails,feeds,pad,e,k)
     end
 end
 
-function _field_chain_ring!(out,chain,basis,z,S,U,k,pad,step,stride,src,transfer=nothing)
-    r,m = basis.r,length(z)
+# Первый проход готовит ровно один набор торцов на каждое кольцо,
+# включая сдвинутые края. Второй читает его после завершения всех диапазонов.
+# При nk < workers несколько исполнителей получают разные энергии одного
+# кольца. У диапазона своя рабочая память, у результата один писатель.
+function _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sources,transfer=nothing)
+    r,nk,m = basis.r,size(S,4),length(z)
     offset = abs(stride)*(chain.periods÷2)
-    c = _field_reduce(chain,basis,k,U,step*stride,real(last(z))+offset*step)
-    cache = Array{ComplexF64}(undef,r+2,r+2,m+2offset)
-    function cell(e)
-        σ = 1<=e-pad<=size(S,3) ? view(S,:,:,e-pad,k) : nothing
-        t = 1<=e<=m ? z[e] : first(z)+(e-1)*step
-        return _field_marginal(c,t,σ)
-    end
-    for e in 1-offset:m+offset
-        B,_ = cell(e)
-        Y = LinearAlgebra.inv!(lu!(B))
-        mul!(view(cache,:,:,e+offset),transpose(c.T),Y*c.T)
-    end
-    kin = out.kinetics
-    feeds = zeros(isnothing(transfer) ? length(kin) : 2,2)
-    trial = Vector{ComplexF64}(undef,r)
-    for e in 1:m
-        tails = ntuple(a->_field_feeds!(view(feeds,:,a),src,chain,cache,e,stride,pad,a,trial,
-            isnothing(transfer) ? nothing : view(transfer.fraction,:,a,e,k)),2)
-        B,X = cell(e)
-        σ = 1<=e-pad<=size(S,3) ? view(S,:,:,e-pad,k) : nothing
-        F,W = _field_central!(c,B,X,z[e],tails,view(out.diagonal,:,e,k),view(out.anti,:,e,k),σ)
-        if !isnothing(transfer)
-            _field_directions!(transfer,src,F,W,feeds,pad,e,k)
-            continue
+    span = m+2offset
+    slots = _matsubara_resolvent_workers(workers,nk*m)
+    top = real(last(z))+offset*step
+    cells = [_field_reduce(chain,basis,k,U,step*stride,top) for k in 1:nk]
+    contacts = Array{ComplexF64}(undef,2,r+2,span,nk)
+    nkin = isnothing(transfer) ? length(out.kinetics) : 2
+    for cached in (false,true)
+        width = cached ? m : span
+        N._production_worker_ranges!(nk*width,slots;nested=true) do _,lo,hi
+            for k in cld(lo,width):cld(hi,width)
+                start = max(1,lo-(k-1)*width)
+                stop = min(width,hi-(k-1)*width)
+                c = cells[k]
+                cache = view(contacts,:,:,:,k)
+                if !cached
+                    ws = _field_chain_workspace(c,nothing)
+                    _field_chain_cache!(ws,c,cache,z,S,k,pad,step,offset,start:stop)
+                else
+                    ws = _field_chain_workspace(c,nkin)
+                    src = isnothing(sources) ? nothing :
+                        (;n=view(sources.n,:,:,:,k),p=view(sources.p,:,:,:,k),sources.f,sources.fb)
+                    _field_chain_values!(ws,c,cache,chain,z,S,k,pad,stride,start:stop,out,src,transfer)
+                end
+            end
         end
-        view(out.green,:,:,e,k) .= view(F,1:r,1:r)
-        isempty(kin) || _field_populate!(kin,src,F,W,tails,feeds,pad,e,k)
     end
     return nothing
 end
 
-function _field_chain(chain,basis,z,S,U,step,stride,workers; sources=nothing,fit=false)
+function _field_chain_cache!(ws,c,cache,z,S,k,pad,step,offset,rows)
+    (;B,right) = ws
+    for l in rows
+        e = l-offset
+        σ = 1<=e-pad<=size(S,3) ? view(S,:,:,e-pad,k) : nothing
+        t = 1<=e<=length(z) ? z[e] : first(z)+(e-1)*step
+        _field_marginal!(ws,c,t,σ)
+        _field_inverse!(ws)
+        _field_right!(right,B,c.T,c.r)
+        mul!(view(cache,:,:,l),transpose(view(c.T,:,c.r+1:c.r+2)),right)
+    end
+end
+
+function _field_chain_values!(ws,c,cache,chain,z,S,k,pad,stride,rows,out,src,transfer)
+    (;feeds,trial) = ws
+    projected_only = isnothing(transfer) && isnothing(out.diagonal)
+    full = isnothing(transfer) && !projected_only
+    for e in rows
+        tails = ntuple(a->_field_feeds!(view(feeds,:,a),src,chain,cache,e,stride,pad,a,trial,
+            isnothing(transfer) ? nothing : view(transfer.fraction,:,a,e,k)),2)
+        σ = 1<=e-pad<=size(S,3) ? view(S,:,:,e-pad,k) : nothing
+        _field_marginal!(ws,c,z[e],σ)
+        diag = full ? view(out.diagonal,:,e,k) : nothing
+        anti = full ? view(out.anti,:,e,k) : nothing
+        F,W = _field_central!(ws,c,z[e],tails,diag,anti,σ,projected_only)
+        if !isnothing(transfer)
+            _field_directions!(ws,transfer,src,F,W,feeds,pad,e,k)
+            continue
+        end
+        view(out.green,:,:,e,k) .= view(F,1:c.r,1:c.r)
+        isempty(out.kinetics) || _field_populate!(ws,out.kinetics,src,F,W,tails,feeds,pad,e,k)
+    end
+    return nothing
+end
+
+function _field_chain(chain,basis,z,S,U,step,stride,workers; sources=nothing,fit=false,projected_only=false)
     r,nz,nk,m,n = basis.r,size(chain.frame,1),size(chain.diagonal,2),length(z),size(S,3)
     iseven(m-n) && m>=n>0 && length(U)==nz && size(S)==(r,r,n,nk) ||
         throw(DimensionMismatch("несогласованные матрицы периода БДД"))
@@ -231,21 +345,19 @@ function _field_chain(chain,basis,z,S,U,step,stride,workers; sources=nothing,fit
             length(sources.f)==n==length(sources.fb) ||
             throw(DimensionMismatch("источники кинетики на вещественной оси"))
     end
+    # При подготовке нулевой линии и проверке r_K используются только
+    # матрицы в раме. В основных проходах обязательны все локальные поля.
+    local_output(T,n) = projected_only ? nothing : Array{T}(undef,n,m,nk)
+    valid(A) = isnothing(A) || all(isfinite,A)
     kin = ntuple(nkin) do a
-        (;green=Array{ComplexF64}(undef,r,r,m,nk),density=zeros(nz,m,nk),
-            flow=zeros(nz+1,m,nk))
+        (;green=Array{ComplexF64}(undef,r,r,m,nk),density=local_output(Float64,nz),
+            flow=local_output(Float64,nz+1))
     end
-    out = (;green=Array{ComplexF64}(undef,r,r,m,nk),diagonal=zeros(ComplexF64,nz,m,nk),
-        anti=zeros(ComplexF64,nz-1,m,nk),kinetics=kin)
-    N._production_worker_ranges!(nk,_matsubara_resolvent_workers(workers,nk);nested=true) do _,lo,hi
-        for k in lo:hi
-            local_src = nkin==0 ? nothing : (;n=view(sources.n,:,:,:,k),p=view(sources.p,:,:,:,k),
-                sources.f,sources.fb)
-            _field_chain_ring!(out,chain,basis,z,S,U,k,pad,step,stride,local_src)
-        end
-    end
-    all(isfinite,out.green) && all(isfinite,out.diagonal) &&
-        all(x->all(isfinite,x.green) && all(isfinite,x.density) && all(isfinite,x.flow),kin) ||
+    out = (;green=Array{ComplexF64}(undef,r,r,m,nk),diagonal=local_output(ComplexF64,nz),
+        anti=local_output(ComplexF64,nz-1),kinetics=kin)
+    _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sources)
+    all(isfinite,out.green) && valid(out.diagonal) && valid(out.anti) &&
+        all(x->all(isfinite,x.green) && valid(x.density) && valid(x.flow),kin) ||
         error("нечисловая подстановка цепи БДД")
     return out
 end

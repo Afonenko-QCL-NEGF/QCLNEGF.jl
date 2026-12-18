@@ -52,10 +52,13 @@ function unpack(m)
     return [abs(i-j)>m.band ? 0. : m.A[2m.band+1+i-j,j] for i in 1:n,j in 1:n]
 end
 @testset "Производная кинетической невязки и числа с двумя контактами" begin
-    for stride in (-2,1), workers in (1,2)
+    for stride in (-2,0,1), workers in (1,3)
         ctx = context(stride,workers)
         state,rhs,_ = direct(ctx,zeros(7,2))
         t = LT._field_transfer(ctx,x)
+        if workers>1
+            @test t==LT._field_transfer((;ctx...,workers=1),x)
+        end
         m = LT._field_kinetic_matrix(ctx,state,t)
         A = unpack(m)
         for u in ([.016sin(i+j^2) for i in 1:7,j in 1:2],fill(.003,7,2))

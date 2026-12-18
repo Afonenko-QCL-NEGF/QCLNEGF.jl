@@ -1,19 +1,24 @@
 # Подпространство изменений заполнения при фиксированных Γ, R и U.
 # T x = (+Γx,−Γx). Производная Gⁿ по x содержит центральный блок и два
 # входа ранга один. Последние собирают ВСЕ периоды с соответствующей стороны.
-@views function _field_directions!(t,src,F,W,feeds,pad,e,k)
+@views function _field_directions!(ws,t,src,F,W,feeds,pad,e,k)
     r = size(F,1)-2
     q = e-pad
     if 1<=q<=size(src.n,3)
-        gamma = src.n[:,:,q]+src.p[:,:,q]
+        gamma = ws.D
+        gamma .= src.n[:,:,q] .+ src.p[:,:,q]
         v,u = F[1:r,1:r],W[:,1:r]
-        t.V[:,:,1,e,k] .= v*gamma*v'
-        t.dose[1,e,k] = real(dot(u,u*gamma))
+        mul!(ws.G,v,gamma)
+        mul!(t.V[:,:,1,e,k],ws.G,v')
+        mul!(ws.C,u,gamma)
+        t.dose[1,e,k] = real(dot(u,ws.C))
     end
     for a in 1:2
         g = feeds[1,a]+feeds[2,a]
         b = F[1:r,r+a]
-        t.V[:,:,a+1,e,k] .= g .* (b*b')
+        for j in 1:r, i in 1:r
+            t.V[i,j,a+1,e,k] = g*(b[i]*conj(b[j]))
+        end
         t.dose[a+1,e,k] = g*sum(abs2,W[:,r+a])
         if !iszero(g)
             t.fraction[:,a,e,k] ./= g
@@ -29,16 +34,9 @@ function _field_transfer(ctx,used)
     r,nk,m = p.r,p.nk,length(z)
     t = (;V=zeros(ComplexF64,r,r,3,m,nk),dose=zeros(3,m,nk),
         fraction=zeros(chain.periods÷2,2,m,nk))
-    empty_out = (;kinetics=(),diagonal=zeros(ComplexF64,p.nz,m,nk),
-        anti=zeros(ComplexF64,p.nz-1,m,nk))
     S = _field_full_sigma(used)
-    N._production_worker_ranges!(nk,min(nk,workers);nested=true) do _,lo,hi
-        for k in lo:hi
-            local_src = (;n=view(used.n,:,:,:,k),p=view(used.p,:,:,:,k))
-            _field_chain_ring!(empty_out,chain,basis,z,S,used.U,k,first(w.centre)-1,
-                w.step,w.stride,local_src,t)
-        end
-    end
+    _field_chain_ranges!(nothing,chain,basis,z,S,used.U,w.step,w.stride,
+        first(w.centre)-1,workers,_field_sources(used,w),t)
     return t
 end
 

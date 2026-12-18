@@ -44,8 +44,15 @@ end
     basis = LT._field_frame(chain)
     for stride in (-2,0,1), y in (0.,.057)
         grid = z .+ im*y
-        out = LT._field_chain(chain,basis,grid,σ,U,step,stride,2;
-            sources=iszero(y) ? src : nothing,fit=iszero(y))
+        input = iszero(y) ? src : nothing
+        # Исполнителей больше, чем колец. Границы интервалов не совпадают
+        # с границами колец, знаки и нулевой сдвиг проверяем прямой матрицей.
+        out = LT._field_chain(chain,basis,grid,σ,U,step,stride,3;
+            sources=input,fit=iszero(y))
+        projected = LT._field_chain(chain,basis,grid,σ,U,step,stride,1;
+            sources=input,fit=iszero(y),projected_only=true)
+        @test projected.green==out.green && isnothing(projected.diagonal) && isnothing(projected.anti)
+        @test map(x->x.green,projected.kinetics)==map(x->x.green,out.kinetics)
         @test length(out.kinetics)==(iszero(y) ? 4 : 0)
         for k in 1:2, e in eachindex(grid)
             G,S = reference(grid,k,e,stride)
@@ -61,6 +68,10 @@ end
             end
         end
     end
+    @test_throws ArgumentError LT._field_chain(chain,basis,z,σ,U,step,1,0)
+    bad = copy(σ)
+    bad[1] = NaN
+    @test_throws ArgumentError LT._field_chain(chain,basis,z,bad,U,step,1,1)
     @test_throws ArgumentError LT._field_frame((;chain...,periods=4))
     @test_throws ArgumentError LT._field_frame((;chain...,x=reverse(chain.x)))
     @test_throws ArgumentError LT._field_chain(chain,basis,reverse(z),σ,U,step,1,1)
