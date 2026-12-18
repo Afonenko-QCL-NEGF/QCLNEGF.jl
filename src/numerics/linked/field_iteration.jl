@@ -8,13 +8,17 @@ end
 
 # Только решение уравнений на выбранной сетке. Спектральная сумма
 # и согласие независимых интегралов проверяются отдельно.
-function _field_equations(state)
-    (;charge,transfer,check,currents) = state
+function _field_numerical(state)
+    (;charge,transfer,check) = state
     isnothing(check) && return false
-    b = currents.balance
     return iszero(transfer.amount) && _field_score(state)<=1e-8 &&
         abs(charge.number-1)<=1e-10 && max(check.r_K_n,check.r_K_p,check.r_identity)<=1e-8 &&
-        minimum(check.minimum_psd)>=-1e-10 &&
+        minimum(check.minimum_psd)>=-1e-10
+end
+
+function _field_equations(state)
+    b = state.currents.balance
+    return _field_numerical(state) &&
         max(b.spread,b.seam_L1,b.continuity_L1,abs(b.collision_used),abs(b.collision_fresh))<=.05 &&
         max(abs(b.energy_continuity),abs(b.seam_power),abs(b.field_plus_used),
             abs(b.field_plus_fresh))<=5e-5
@@ -28,7 +32,7 @@ function _field_record(state,step,mode,free_count,prediction)
         currents.balance...,check,prediction,state.boundary)
 end
 
-function _field_preconditioner(ctx,state)
+function _field_preconditioner(ctx,state;joint=false)
     t = _field_transfer(ctx,state.used)
     model = _field_kinetic_matrix(ctx,state,t)
     # У разобщённых групп может быть несколько независимых нулей.
@@ -36,10 +40,10 @@ function _field_preconditioner(ctx,state)
     kinetic = try
         _field_factor(ctx,model)
     catch err
-        err isa LinearAlgebra.LAPACKException && err.info>0 || rethrow()
+        _field_singular(err) || rethrow()
         nothing
     end
-    spectral = _field_spectral_factor(ctx,state)
+    spectral = joint || isnothing(kinetic) ? nothing : _field_spectral_factor(ctx,state)
     return (;kinetic,spectral)
 end
 
@@ -63,10 +67,11 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
     steps isa Int && steps>=1 && free_steps isa Int && free_steps>=8 || throw(ArgumentError("неверное число шагов поля"))
     _field_check_input(ctx,X)
     previous = nothing
-    mixing = pre = nothing
+    mixing = pre = kernel = nothing
+    refreshed = 0
     prepared = resume ? X : nothing
     free = resume
-    free_count = 0
+    free_count = numerical = 0
     history = NamedTuple[]
     # В начале не фиксируем производную на тепловых пустых плечах.
     # На всём пути измеряем исходное отображение до обеих поправок.
@@ -78,42 +83,60 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
         isfinite(score) || error("нечисловая невязка поля")
         pass = mode===:free && _field_equations(state)
         free_count = pass ? free_count+1 : 0
-        stop = free_count>=free_steps || step==steps || (mode===:free && !pass)
+        # Даже при отказе баланса прослеживаем весь свободный участок,
+        # чтобы отличить дрейф решения от дефекта наблюдаемой величины.
+        numerical = mode===:free && _field_numerical(state) ? numerical+1 : 0
+        drift = mode===:free && iszero(numerical)
+        stop = numerical>=free_steps || step==steps || drift
         prediction = nothing
         if !stop
             if free || score<2e-10
                 if !free
                     prepared = state.used
                     checkpoint(prepared)
-                    pre = mixing = nothing
+                    pre = mixing = kernel = nothing
                     free = true
                 end
                 X = state.fresh
             else
                 Y = state.fresh
-                quality = nothing
+                quality = blocks = nothing
                 peak = 0.
-                refresh = step>10 && iszero(mod(step-11,64))
+                refresh = false
                 if step>10
+                    if isnothing(kernel) && _field_joint(state.errors,history)
+                        kernel = _field_elastic_kernel(ctx)
+                        pre = nothing
+                    end
+                    joint = !isnothing(kernel)
+                    refresh = isnothing(pre) || step-refreshed>=(joint ? 16 : 64)
                     if refresh
                         mixing = nothing
-                        pre = _field_preconditioner(ctx,state)
+                        pre = _field_preconditioner(ctx,state;joint)
+                        refreshed = step
                     end
-                    Y = (;Y...,r=copy(Y.r),n=copy(Y.n),p=copy(Y.p))
-                    quality = isnothing(pre.kinetic) ? (;skipped=:singular) :
-                        _field_kinetic_update!(Y,ctx,state,pre.kinetic)
-                    peak = _field_spectral_update!(Y,ctx,state,pre.spectral)
+                    (;Y,quality,peak,blocks) = _field_propose(ctx,state,pre,kernel)
+                    if !joint && haskey(quality,:skipped)
+                        kernel = _field_elastic_kernel(ctx)
+                        mixing = nothing
+                        refresh || (pre = _field_preconditioner(ctx,state;joint=true))
+                        refresh = true
+                        refreshed = step
+                        (;Y,quality,peak,blocks) = _field_propose(ctx,state,pre,kernel)
+                    end
                 end
+                joint = !isnothing(kernel)
                 isnothing(mixing) && (mixing = _field_history(state.used))
-                X,stats = _field_trial!(mixing,state.used,Y,ctx.workers)
-                prediction = (;refresh,quality,spectral=peak,stats...)
+                X,stats = _field_trial!(mixing,state.used,Y,ctx.workers;blend=joint ? .65 : .75)
+                prediction = (;refresh,quality,spectral=peak,stats...,joint,blocks)
             end
         end
         row = _field_record(state,step,mode,free_count,prediction)
         push!(history,row)
         observe(row)
         if stop
-            status = free_count>=free_steps ? :stationary : mode===:free && !pass ? :drift : :budget
+            status = free_count>=free_steps ? :stationary : drift ? :drift :
+                numerical>=free_steps ? :unbalanced : :budget
             return (;status,free_count,prepared,history,state)
         end
         previous = state.data

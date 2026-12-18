@@ -81,6 +81,24 @@ end
         info = LT._field_kinetic_update!(Y,ctx,state,mat)
         @test isapprox(Y.n+Y.p,state.fresh.n+state.fresh.p;rtol=1e-13)
         @test info.peak*info.step<=.15+1e-14
+        # Когда локальный блок уже внесёт перенос заполнения, при
+        # коррекции вычитается настоящий перенос, а не первый прогноз.
+        joint = deepcopy(state.fresh)
+        joint.n .+= .03 .* (n+p)
+        joint.p .-= .03 .* (n+p)
+        before = deepcopy(joint)
+        drive,_ = LT._field_drive(ctx,(;state...,fresh=joint))
+        y,_ = LT._field_solve(mat,rhs)
+        du = clamp.(y.-drive./den,-.15,.15)
+        q = LT._field_kinetic_update!(joint,ctx,state,mat;joint=true)
+        @test q.error<1e-10
+        @test isapprox(joint.n+joint.p,before.n+before.p;rtol=1e-13)
+        d = reshape(permutedims(reshape(du,2,7)),1,1,7,2)
+        @test isapprox(joint.n,before.n+d.*(n+p);rtol=1e-11)
+        bad = (;mat...,border=zeros(2,2))
+        Y = deepcopy(state.fresh)
+        @test LT._field_kinetic_update!(Y,ctx,state,bad).skipped===:singular
+        @test Y==state.fresh
         @test_throws ArgumentError LT._field_factor(ctx,(;m...,mass=zero(m.mass)))
         @test_throws DimensionMismatch LT._field_solve(mat,[.1])
         @test all(>(0),m.den)

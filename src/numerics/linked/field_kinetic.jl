@@ -252,18 +252,32 @@ end
     return vec(rhs),vec(den)
 end
 
-function _field_kinetic_update!(Y,ctx,state,pre)
+function _field_kinetic_update!(Y,ctx,state,pre;joint=false)
     rhs,den = _field_drive(ctx,state)
-    move,stats = _field_solve(pre,rhs)
-    stats.error<1e-6 && abs(stats.mass)<1e-10 ||
-        error("неверное решение кинетического блока")
+    move,stats = try
+        _field_solve(pre,rhs)
+    catch err
+        _field_singular(err) || rethrow()
+        return (;skipped=:singular)
+    end
+    stats.error<1e-6 && abs(stats.mass)<1e-10 && isfinite(stats.scale) && all(isfinite,move) ||
+        return (;skipped=:unresolved)
+    # В Y уже есть один шаг. Вычитаем проекцию именно этого шага.
+    # Иначе на обработанных энергиях зарядовый отклик учитывается дважды.
+    taken = joint ? first(_field_drive(ctx,(;state...,fresh=Y))) : rhs
     for i in eachindex(move)
-        den[i]>1e-50 && (move[i] -= rhs[i]/den[i])
+        if joint
+            move[i] = den[i]>1e-47 ? move[i]-taken[i]/den[i] : 0.
+        elseif den[i]>1e-50
+            move[i] -= taken[i]/den[i]
+        end
     end
     peak = maximum(abs,move)
-    factor = min(1.,.15/max(peak,1e-31))
+    isfinite(peak) || return (;skipped=:unresolved)
+    factor = joint ? 1. : min(1.,.15/max(peak,1e-31))
     for k in 1:ctx.p.nk, q in eachindex(ctx.w.centre)
         a = factor*move[k+(q-1)*ctx.p.nk]
+        joint && (a = clamp(a,-.15,.15))
         x = state.used
         for j in 1:ctx.p.r, i in 1:ctx.p.r
             h = a*(x.n[i,j,q,k]+x.p[i,j,q,k])

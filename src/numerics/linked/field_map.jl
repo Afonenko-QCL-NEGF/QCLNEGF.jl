@@ -22,7 +22,8 @@ function _field_context(p,chain,thermal,op,rule,kT,stride,S,H,workers)
     a = _field_reference(thermal,w.lower,w.B,G)
     b = _field_reference(thermal,w.upper,w.By,Y)
     outer_weights = permutedims(scatter.C,(3,1,2))
-    return (;p,chain,basis,w,op,scatter,disp,G,Y,a,b,workers,outer_weights)
+    return (;p,chain,basis,w,op,scatter,disp,G,Y,a,b,workers,outer_weights,
+        rule,thermal,S0=S,H0=H)
 end
 
 function _field_initial(S,H,U,w)
