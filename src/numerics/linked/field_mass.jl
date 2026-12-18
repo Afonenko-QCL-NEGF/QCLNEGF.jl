@@ -6,7 +6,9 @@ function _field_mass_rule(ctx)
     (;rule,chain,w) = ctx
     rule.pad>0 || throw(ArgumentError("нет запаса для фононного сдвига"))
     reach = (chain.periods÷2)*abs(w.stride)
-    guard = cld(reach+2rule.pad,rule.pad)*rule.pad
+    # Сверх хода контактов нужны два фонона и как минимум 12
+    # центров для независимой проверки вертикальных сторон контура.
+    guard = cld(reach+max(2rule.pad,12),rule.pad)*rule.pad
     r = (;rule...,first=rule.first-guard,length=rule.length+2guard)
     head = (;kind="extended-line-v1",source="used",first=r.first,length=r.length,
         phase=r.phase,step=r.step,y=r.y,guard)

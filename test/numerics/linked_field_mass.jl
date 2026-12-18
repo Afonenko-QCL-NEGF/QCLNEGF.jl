@@ -34,10 +34,10 @@ end
         rows = Any[]
         out = LT._field_spectral_mass(ctx,state,.2;observe=q->push!(rows,q))
         @test out.report.status===:conditional && out.report.source=="used"
-        @test out.report.guard==3 && out.report.first==-5 && out.report.length==11
+        @test out.report.guard==13 && out.report.first==-15 && out.report.length==31
         @test out.report.free_count>=8 && out.report.thermal_free>=8
         @test out.report.profile_L1<=1e-12
-        @test size(out.h)==(1,1,11,1) && iszero(out.h)
+        @test size(out.h)==(1,1,31,1) && iszero(out.h)
         @test last(rows).stage===:mass_check
         Y0 = sum(imag,state.data.Y)*(-ctx.w.step/π)
         @test real(only(out.Y0)) ≈ Y0 atol=1e-13
