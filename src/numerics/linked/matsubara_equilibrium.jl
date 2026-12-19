@@ -1,4 +1,17 @@
-export linked_matsubara_equilibrium
+export linked_matsubara_equilibrium, linked_matsubara_tolerances
+
+"""
+    linked_matsubara_tolerances(tolerance, poisson_tolerance)
+
+Действующие верхние границы относительной невязки самоэнергии и
+изменения потенциала в единицах E₀ для входа в свободный участок
+[`linked_matsubara_equilibrium`](@ref). Можно задать более строгие пределы.
+"""
+function linked_matsubara_tolerances(tolerance,poisson_tolerance)
+    all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,(tolerance,poisson_tolerance)) ||
+        throw(ArgumentError("invalid Matsubara tolerances"))
+    return (;tolerance=min(tolerance,1e-12),poisson_tolerance=min(poisson_tolerance,1e-7))
+end
 
 # Верхняя норма по частотам, кольцам и каналам. Раздельная проверка не
 # допускает компенсации двух больших ошибок при суммировании по каналам.
@@ -167,8 +180,9 @@ function linked_matsubara_equilibrium(p::LinkedProblem,chain;
     kT = Float64(thermal_energy)
     max_dress>0 && free_steps>=8 && poisson_steps>0 && workers>0 &&
         all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
-            (thermal_energy,phonon_energy,tolerance,poisson_tolerance)) ||
+            (thermal_energy,phonon_energy)) ||
         throw(ArgumentError("invalid Matsubara iteration controls"))
+    limits = linked_matsubara_tolerances(tolerance,poisson_tolerance)
     (;grids,profiles) = electrostatics
     w = grids.wˣ
     length(w)==p.nz && length(profiles.Nᴰ)==p.nz && all(>(0),w) &&
@@ -203,7 +217,7 @@ function linked_matsubara_equilibrium(p::LinkedProblem,chain;
         direct_only |= audit[].mode===:fallback
         channel_residuals = _matsubara_channels(X,S)
         r_sigma = maximum(channel_residuals)
-        ready = r_sigma<=min(tolerance,1e-12) && r_green<=1e-11 &&
+        ready = r_sigma<=limits.tolerance && r_green<=1e-11 &&
             abs(number-1)<=1e-11 && profile_L1<=2e-11
         nextU,nextμ = U,μ
         action = :raw
@@ -214,7 +228,7 @@ function linked_matsubara_equilibrium(p::LinkedProblem,chain;
             min_G = _matsubara_minimum(R.G)
             min(min_S,min_G)>=-1e-10 || error("noncausal thermal state")
             checks = (;state.r_P,state.delta_U,state.mean_U,min_S,min_G)
-            if state.r_P<=1e-9 && state.delta_U<=min(poisson_tolerance,1e-7) &&
+            if state.r_P<=1e-9 && state.delta_U<=limits.poisson_tolerance &&
                     abs(state.mean_U)<=1e-10
                 action = :free
             else

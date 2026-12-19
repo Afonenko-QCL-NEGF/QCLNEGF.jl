@@ -2,6 +2,17 @@ module LinkedBDDAxesTests
 include("../support/common.jl")
 import QCLNEGF.LinkedTransport as LT
 
+@testset "Пределы входа в свободный участок Мацубары" begin
+    limits = LT.linked_matsubara_tolerances
+    @test limits(1e-8,1e-5)==(;tolerance=1e-12,poisson_tolerance=1e-7)
+    @test limits(1e-13,1e-5)==(;tolerance=1e-13,poisson_tolerance=1e-7)
+    @test limits(1e-8,1e-9)==(;tolerance=1e-12,poisson_tolerance=1e-9)
+    for bad in (0,-1.,NaN,Inf,true)
+        @test_throws ArgumentError limits(bad,1e-7)
+        @test_throws ArgumentError limits(1e-12,bad)
+    end
+end
+
 @testset "Независимые границы исходной оси и рабочего окна" begin
     Ω,kT = 36.7,4.31 # мэВ в одном масштабе
     grid = LT.linked_contour_grid(64,Ω,kT)
