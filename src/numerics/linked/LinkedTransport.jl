@@ -93,6 +93,9 @@ include("field_annular_budget.jl")
 include("field_pair_resolution.jl")
 include("field_cell_feedback.jl")
 include("field_handoff.jl")
+include("bdd_quadrature_plan.jl")
+include("bdd_quadrature_controls.jl")
+include("bdd_quadrature.jl")
 include("bdd_replay.jl")
 
 # Совместимость с проектируемым отображением и переносом состояния.

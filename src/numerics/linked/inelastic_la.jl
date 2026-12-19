@@ -135,7 +135,7 @@ end
 
 # Binning in true qz, not in Q. The square-root singularity of the Q
 # Jacobian at Q=q never appears. ±qz share one positive cos/sin Gram sum.
-function _la_shell!(out,Y,x,widths,k,kp,m,a,rule,nangle,phase_limit)
+function _la_shell!(out,Y,x,widths,k,kp,m,a,rule,nangle,phase_limit,angles=nothing)
     fill!(out,0.)
     n = 0
     span = last(x)-first(x)+(isnothing(widths) ? 0. : maximum(widths))
@@ -143,7 +143,9 @@ function _la_shell!(out,Y,x,widths,k,kp,m,a,rule,nangle,phase_limit)
     count = iszero(k*kp) ? 1 : nangle
     for j in 1:count
         # Симметричная средняя по φ от 0 до π, при нуле k угол несущественен.
-        q = hypot(k-kp,2sqrt(k*kp)*sinpi((j-0.5)/(2count)))
+        independent = !isnothing(angles) && !iszero(k*kp)
+        sine = independent ? sin(angles.nodes[j]/2) : sinpi((j-0.5)/(2count))
+        q = hypot(k-kp,2sqrt(k*kp)*sine)
         q<a.qmax || continue
         for knot in 1:2
             qlo,qhi = knots[knot]/a.hv,knots[knot+1]/a.hv
@@ -159,7 +161,8 @@ function _la_shell!(out,Y,x,widths,k,kp,m,a,rule,nangle,phase_limit)
                 for l in eachindex(rule.nodes)
                     z = lo+d*(1+rule.nodes[l])
                     hat = max(0.,1-abs(a.hv*hypot(q,z)/a.step-m))
-                    amp = sqrt(a.scale*hat*d*rule.weights[l]/(π*count))
+                    amp = independent ? sqrt(a.scale*hat*d*rule.weights[l]*angles.weights[j]/π) :
+                        sqrt(a.scale*hat*d*rule.weights[l]/(π*count))
                     @inbounds for i in eachindex(x)
                         sn,cs = sincos(z*x[i])
                         f = isnothing(widths) ? amp : amp*sinc(z*widths[i]/(2π))
