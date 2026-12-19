@@ -92,4 +92,54 @@ end
         @test (iszero(dn) && iszero(dp))==iszero(stride)
     end
 end
+
+@testset "Полная и неполная полоса сдвигов" begin
+    for n in (32,64,65), rate in (-1,0,1)
+        p = LT._field_scatter_plan(op,(;grid...,length=n),collect(-5:n).*grid.step,.013,θ)
+        for j in eachindex(p.work)
+            p.work[j],p.odd[j] = cis(.17j),cis(.31j)
+        end
+        @test_throws ArgumentError LT._field_shift_rows!(p,rate,1,Val(63))
+        if n==65
+            @test_throws ArgumentError LT._field_shift_rows!(p,rate,1,Val(64))
+        end
+        ref = (;p...,work=copy(p.work))
+        LT._field_shift_rows!(ref,rate,1,Val(0))
+        LT._field_shift!(p,rate,3)
+        @test isequal(ref.work,p.work)
+    end
+end
+
+@testset "Девять невязок с прежним порядком сумм" begin
+    sample(t) = [cis(t+i-.7j+q+.1k)/(q+1) for i in 1:3,j in 1:3,q in 1:35,k in 1:2]
+    fields(t) = (;r=sample(t),n=sample(t-.3),p=sample(t+.7),h=sample(t+.9))
+    x,y = fields(.2),fields(-.1)
+    wk = [.07,.2]
+    w = (;centre=4:38,f=collect(range(.9,.1;length=41)),fb=collect(range(.1,.9;length=41)))
+    g = (;G=sample(.5),L=sample(-.5),P=sample(-.6),Y=sample(-.7),S=LT._field_full_sigma(x))
+    last = (;G=sample(.11),L=sample(-.52),P=sample(-.43),Y=sample(.12))
+    function excess(X)
+        d = similar(X.n)
+        for k in 1:2, (q,e) in enumerate(w.centre)
+            @views d[:,:,q,k] .= w.fb[e] .* X.n[:,:,q,k] .- w.f[e] .* X.p[:,:,q,k]
+        end
+        return d
+    end
+    rel = LT._matsubara_relative
+    ratio(u,v) = LT._field_norm_ratio(u,v,wk)
+    s = LT._field_full_sigma(y)
+    expected = (;r_sigma=max(rel(s,g.S),ratio(g.S,s)),
+        r_n=ratio(x.n,y.n),r_p=ratio(x.p,y.p),r_excess=rel(excess(x),excess(y)),
+        r_width=ratio(x.n.+x.p,y.n.+y.p),r_upper=max(rel(x.h,y.h),ratio(x.h,y.h)),
+        r_green=max(rel(g.G,last.G),rel(g.Y,last.Y)),
+        r_l=ratio(g.L,last.L),r_u=ratio(g.P,last.P))
+    for workers in (1,3)
+        ctx = (;p=(;wk),w,workers)
+        @test isequal(LT._field_stationary(ctx,x,y,g,last),expected)
+        @test isequal(LT._field_stationary(ctx,x,y,g,nothing),
+            (;expected...,r_green=1.,r_l=1.,r_u=1.))
+        bad = (;x...,n=x.n[:,:,1:34,:])
+        @test_throws DimensionMismatch LT._field_stationary(ctx,bad,y,g,last)
+    end
+end
 end

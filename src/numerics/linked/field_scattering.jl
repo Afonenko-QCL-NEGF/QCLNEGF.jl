@@ -36,11 +36,20 @@ end
 # Ни один следующий блок не читает уже записанные строки, так как
 # минимальный индекс источника равен началу обрабатываемой полосы.
 function _field_shift!(p,rate,workers)
+    # При полной полосе длина внутреннего вектора известна компилятору.
+    # Хвост произвольной длины обрабатывается прежним разбиением.
+    n = size(p.work,1)-2maximum(p.shifts)
+    return _field_shift_rows!(p,rate,workers,Val(iszero(mod(2n,64)) ? 64 : 0))
+end
+
+function _field_shift_rows!(p,rate,workers,::Val{full}) where full
     (;C,t,work,odd,shifts) = p
     pad,ng = maximum(shifts),length(shifts)
     m,nk,nt = size(work)
     n = m-2pad
     block = 64
+    full===0 || (full===block && iszero(mod(2n,block))) ||
+        throw(ArgumentError("неверная длина полной полосы свёртки"))
     X,D = reinterpret(Float64,vec(work)),reinterpret(Float64,vec(odd))
     N._production_worker_ranges!(nt,min(nt,workers);nested=true) do _,lo,hi
         B = Vector{Float64}(undef,block)
@@ -48,7 +57,7 @@ function _field_shift!(p,rate,workers)
         @inbounds for l in lo:hi
             first = (l-1)*nk*2m
             for offset in 0:block:2n-1
-                rows = min(block,2n-offset)
+                rows = full==0 ? min(block,2n-offset) : full
                 fill!(tile,0.)
                 for k in 1:nk
                     src = first+offset+(k-1)*2m+2pad
@@ -56,23 +65,23 @@ function _field_shift!(p,rate,workers)
                         ix = (k-1)*ng+g
                         h = shifts[g]*2
                         if iszero(h)
-                            @simd for i in 1:rows
+                            @simd ivdep for i in 1:rows
                                 B[i] = X[src+i]
                             end
                         elseif iszero(rate)
                             a = t[g]
-                            @simd for i in 1:rows
+                            @simd ivdep for i in 1:rows
                                 B[i] = muladd(a,D[src+h+i]-D[src-h+i],.5*(X[src+h+i]+X[src-h+i]))
                             end
                         else
                             a,c = .5*(1+rate*t[g]),.5*(1-rate*t[g])
-                            @simd for i in 1:rows
+                            @simd ivdep for i in 1:rows
                                 B[i] = muladd(a,X[src+h+i],c*X[src-h+i])
                             end
                         end
                         for q in 1:nk
                             b = C[ix,q,l]
-                            @simd for i in 1:rows
+                            @simd ivdep for i in 1:rows
                                 tile[i,q] = muladd(b,B[i],tile[i,q])
                             end
                         end
@@ -80,7 +89,7 @@ function _field_shift!(p,rate,workers)
                 end
                 for q in 1:nk
                     dest = first+offset+(q-1)*2m
-                    @simd for i in 1:rows
+                    @simd ivdep for i in 1:rows
                         X[dest+i] = tile[i,q]
                     end
                 end

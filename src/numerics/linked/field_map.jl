@@ -124,29 +124,87 @@ function _field_data(ctx,used,lo,hi)
     return (;S,G,Y,L,P)
 end
 
-function _field_excess(X,w)
-    d = similar(X.n)
-    for k in axes(d,4), (q,e) in enumerate(w.centre)
-        @views d[:,:,q,k] .= w.fb[e] .* X.n[:,:,q,k] .- w.f[e] .* X.p[:,:,q,k]
+# Три производных массива нужны только для невязок. Обрабатываем их
+# элементы в порядке (i,j,q,k), как в _field_norm_ratio, а верхнюю норму
+# вычисляем по той же отдельной матрице, что и в _matsubara_relative.
+function _field_derived_error(ctx,used,fresh,S,::Val{kind}) where kind
+    (;w) = ctx
+    wk = ctx.p.wk
+    r = size(S,1)
+    a = b = d = worst = 0.
+    for k in eachindex(wk), (q,e) in enumerate(w.centre)
+        u = v = z = 0.
+        for j in 1:r, i in 1:r
+            if kind===:width
+                x = used.n[i,j,q,k]+used.p[i,j,q,k]
+                y = fresh.n[i,j,q,k]+fresh.p[i,j,q,k]
+            elseif kind===:sigma
+                x = S[i,j,q,k]
+                y = fresh.r[i,j,q,k]-.5im*(fresh.n[i,j,q,k]+fresh.p[i,j,q,k])
+            else
+                x = w.fb[e]*used.n[i,j,q,k]-w.f[e]*used.p[i,j,q,k]
+                y = w.fb[e]*fresh.n[i,j,q,k]-w.f[e]*fresh.p[i,j,q,k]
+            end
+            xx,yy,delta = abs2(x),abs2(y),abs2(x-y)
+            if kind!==:excess
+                d += wk[k]*delta
+                a += wk[k]*xx
+                b += wk[k]*yy
+            end
+            if kind!==:width
+                u += xx
+                v += yy
+                z += delta
+            end
+        end
+        kind===:width || (worst = max(worst,z/max(1.,u,v)))
     end
-    return d
+    isfinite(worst) || error("nonfinite Matsubara residual")
+    return max(sqrt(worst),sqrt(d/max(a,b,floatmin(Float64))))
 end
 
 function _field_stationary(ctx,used,fresh,data,previous)
     (;G,Y,L,P,S) = data
     wk = ctx.p.wk
-    width = _field_norm_ratio(used.n.+used.p,fresh.n.+fresh.p,wk)
-    next_S = _field_full_sigma(fresh)
-    r_sigma = max(_matsubara_relative(next_S,S),_field_norm_ratio(S,next_S,wk))
-    r_excess = _matsubara_relative(_field_excess(used,ctx.w),_field_excess(fresh,ctx.w))
-    r_n = _field_norm_ratio(used.n,fresh.n,wk)
-    r_p = _field_norm_ratio(used.p,fresh.p,wk)
-    r_upper = max(_matsubara_relative(used.h,fresh.h),_field_norm_ratio(used.h,fresh.h,wk))
-    r_green = isnothing(previous) ? 1. :
-        max(_matsubara_relative(G,previous.G),_matsubara_relative(Y,previous.Y))
-    r_l = isnothing(previous) ? 1. : _field_norm_ratio(L,previous.L,wk)
-    r_u = isnothing(previous) ? 1. : _field_norm_ratio(P,previous.P,wk)
-    return (;r_sigma,r_n,r_p,r_excess,r_width=width,r_upper,r_green,r_l,r_u)
+    r = size(S,1)
+    shape = (r,r,length(ctx.w.centre),length(wk))
+    all(x->size(x)==shape,(S,used.n,used.p,fresh.n,fresh.p,fresh.r)) ||
+        throw(DimensionMismatch("матрицы для проверки стационарности"))
+    # Разделяем целые проверки между задачами. В каждую взвешенную
+    # сумму по-прежнему последовательно входят все кольца и энергии.
+    terms = ones(11)
+    count = isnothing(previous) ? 7 : 11
+    slots = _matsubara_resolvent_workers(ctx.workers,count)
+    N._production_worker_ranges!(count,slots;nested=true) do _,lo,hi
+        for index in lo:hi
+            terms[index] = if index==1
+                _field_derived_error(ctx,used,fresh,S,Val(:sigma))
+            elseif index==2
+                _field_derived_error(ctx,used,fresh,S,Val(:width))
+            elseif index==3
+                _field_norm_ratio(used.n,fresh.n,wk)
+            elseif index==4
+                _field_derived_error(ctx,used,fresh,S,Val(:excess))
+            elseif index==5
+                _field_norm_ratio(used.p,fresh.p,wk)
+            elseif index==6
+                _field_norm_ratio(used.h,fresh.h,wk)
+            elseif index==7
+                _matsubara_relative(used.h,fresh.h)
+            elseif index==8
+                _matsubara_relative(G,previous.G)
+            elseif index==9
+                _matsubara_relative(Y,previous.Y)
+            elseif index==10
+                _field_norm_ratio(L,previous.L,wk)
+            else
+                _field_norm_ratio(P,previous.P,wk)
+            end
+        end
+    end
+    return (;r_sigma=terms[1],r_n=terms[3],r_p=terms[5],r_excess=terms[4],
+        r_width=terms[2],r_upper=max(terms[6],terms[7]),
+        r_green=max(terms[8],terms[9]),r_l=terms[10],r_u=terms[11])
 end
 
 function _field_free_checks(ctx,used,fresh,data)

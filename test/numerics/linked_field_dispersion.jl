@@ -14,6 +14,18 @@ end
     for phase in (0.,.5), w in (2.31,Float64(π))
         plan = LT._field_dispersion_plan(n,height;phase,cutoff=w)
         out = LT._field_dispersion(plan,X,D,2)
+        # У граничной поправки обе верхние линии тождественно нулевые.
+        # Проверяем и знаки нулей в выходных массивах.
+        @test isequal(out,LT._field_dispersion(plan,X,D,3))
+        for source in (D,zero(D))
+            direct = LT._field_dispersion(plan,zero(X),source,1)
+            @test isequal(direct,LT._field_dispersion(plan,nothing,source,3;zero_upper=true))
+        end
+        bad = copy(D)
+        bad[end] = NaN
+        @test_throws ArgumentError LT._field_dispersion(plan,nothing,bad,3;zero_upper=true)
+        @test_throws DimensionMismatch LT._field_dispersion(plan,nothing,D,1)
+        @test_throws DimensionMismatch LT._field_dispersion(plan,X,D,1;zero_upper=true)
         @test out.jump_error<5e-14
         for (z,actual) in ((complex(phase),out.real_axis),(im*height,out.upper))
             expected = zeros(ComplexF64,r,r,n,nk)

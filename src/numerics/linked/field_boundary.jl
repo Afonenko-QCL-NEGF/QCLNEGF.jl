@@ -67,7 +67,7 @@ function _field_outer_dispersion(ctx,dn,dp)
     r,_,n,nk = size(dn)
     gamma = zeros(ComplexF64,r,r,n+2pad,nk)
     view(gamma,:,:,ctx.w.centre,:) .= dn .+ dp
-    return _field_dispersion(ctx.disp,zero(gamma),gamma,ctx.workers)
+    return _field_dispersion(ctx.disp,nothing,gamma,ctx.workers;zero_upper=true)
 end
 
 function _field_pair!(fresh,ctx,dn,dp,delta)
