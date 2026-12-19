@@ -115,4 +115,7 @@ include("radial_selection.jl")
 include("spatial_adaptation.jl")
 include("spatial_selection.jl")
 
+include("bdd_panels.jl")
+include("bdd_tails.jl")
+
 end

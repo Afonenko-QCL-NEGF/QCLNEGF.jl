@@ -48,6 +48,7 @@ makedocs(
             "api/solvers.md",
             "api/linked.md",
             "api/bdd_basis.md",
+            "api/bdd_tails.md",
             "api/resonance.md",
             "api/extensions.md",
         ],
