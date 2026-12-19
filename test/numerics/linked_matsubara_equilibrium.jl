@@ -280,9 +280,11 @@ end
         @test all(x->x.mode===:prepare && abs(x.number-1)<1e-10,direct.history)
         trial = (;direct.rule,direct.shift,check.potential,check.mu,direct.lower,
             prepared=direct.state.used)
-        captured = []
+        captured,records = [],[]
         replay = advance(;steps=2,restart=trial,cell_charge=true,
+            free_record=(step,q,last)->push!(records,(step,copy(q.data.G),copy(q.fresh.n),last)),
             free_state=(step,used,final)->push!(captured,(step,copy(used.n),final)))
+        @test only(records)==(2,replay.state.data.G,replay.state.fresh.n,true)
         @test only(captured)==(2,replay.state.used.n,true)
         @test replay.resume && replay.status===:drift && replay.free_count==0
         @test replay.bridge.zero_audit==direct.bridge.zero_audit
