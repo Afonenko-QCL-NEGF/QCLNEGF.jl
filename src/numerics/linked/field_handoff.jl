@@ -75,7 +75,7 @@ end
     linked_matsubara_field(p, chain, thermal; thermal_energy, phonon_energy,
         electrostatics, stride, steps, seed, max_dress=210, free_steps=8,
         grid=:standard, workers=Threads.nthreads(:default), restart=nothing,
-        observe=identity, checkpoint=identity)
+        observe=identity, checkpoint=identity, free_state=nothing)
 
 Продолжить проверенный результат [`linked_matsubara_equilibrium`](@ref)
 с двумя контурами в поле с периодическим Хартри. Целый знаковый
@@ -83,6 +83,12 @@ end
 падение понижает энергию электрона вправо. Все энергии, включая
 начальную ширину `seed`, в E₀. В уравнениях нет η. Плотность в долях
 листа, ток в А/см², мощность в Вт/см² за период.
+
+Функция `free_state(step, used, final)` получает измеренный вход каждого
+свободного шага, включая завершающий. Номер совпадает с `history.step`.
+Аргументы доступны только для чтения в течение вызова. Последний вход
+доступен также в `state.used`. Подготовка и первый шаг воспроизведения
+сюда не входят. При ошибке наблюдателя расчёт прерывается.
 
 Линия на вещественной оси строится без внешних матриц. В тепловом нуле
 `bridge.zero_audit` проверяет взаимность, обе кинетики, ширины и
@@ -123,7 +129,7 @@ end
 function linked_matsubara_field(p::LinkedProblem,chain,thermal;
         thermal_energy,phonon_energy,electrostatics,stride,steps,seed,max_dress=210,
         free_steps=8,grid=:standard,workers=Threads.nthreads(:default),restart=nothing,
-        observe=identity,checkpoint=identity)
+        observe=identity,checkpoint=identity,free_state=nothing)
     all(x->x isa Int && x>0,(steps,max_dress,free_steps,workers)) && free_steps>=8 &&
         all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
             (thermal_energy,phonon_energy,seed)) || throw(ArgumentError("неверные параметры поля"))
@@ -157,7 +163,7 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     X = resume ? restart.prepared : trial.next
     save(x) = checkpoint((;rule,shift,thermal.potential,thermal.mu,lower,prepared=x))
     window = _FieldWindow()
-    result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,window,checkpoint=save,
+    result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,window,free_state,checkpoint=save,
         observe=q->observe((;stage=:field,q...)))
     measurement = _field_window_measure(ctx,window,electrostatics,result,free_steps)
     # Спектральная проверка не меняет ни одну итерацию или точку
