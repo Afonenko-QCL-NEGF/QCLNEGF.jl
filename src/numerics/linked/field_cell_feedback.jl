@@ -2,7 +2,7 @@
 # состояние полевого расчёта. Изменяем только аргумент уравнения
 # Пуассона и сохраняем результат исходного измерителя на каждом входе.
 function _field_zero_cell_feedback(ctx,thermal,X,electrostatics,kT;
-        observe=identity,observe_step=identity)
+        observe=identity,observe_step=identity,spectrum=nothing)
     zero = (;ctx...,w=(;ctx.w...,stride=0,voltage=0.))
     X.U==thermal.potential && X.h==zero.H0 ||
         throw(ArgumentError("неверная начальная опора прямого нуля"))
@@ -15,7 +15,7 @@ function _field_zero_cell_feedback(ctx,thermal,X,electrostatics,kT;
     H = Ref(setup.ref.H)
     cells = NamedTuple[]
     function measure(z,s,lo)
-        row,high = _field_zero_cell_step(z,s,lo,setup,H[],electrostatics,kT,length(cells))
+        row,high = _field_zero_cell_step(z,s,lo,setup,H[],electrostatics,kT,length(cells);spectrum)
         push!(cells,row)
         H[] = high
         return nothing
@@ -43,7 +43,7 @@ function _field_zero_cell_feedback(ctx,thermal,X,electrostatics,kT;
             cell.charge.first.profile)
         difference = norm(update-state.fresh.U,Inf)
         row = (;step,raw,cell,applied=true,reason=:ok,update,gauss,
-            original=copy(state.fresh.U),difference)
+            original=copy(state.fresh.U),poisson_profile=copy(cell.charge.first.profile),difference)
         push!(history,row)
         observe_step(row)
         previous = (;G,Y,L,P)

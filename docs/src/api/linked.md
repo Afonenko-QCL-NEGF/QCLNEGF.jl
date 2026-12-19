@@ -479,3 +479,9 @@ LinkedTransport.transfer_linked_spatial_source
 QCLNEGF.LinkedTransport.linked_bdd_axes
 QCLNEGF.LinkedTransport.linked_bdd_window
 ```
+
+## Повторное измерение БДД
+
+```@docs
+QCLNEGF.LinkedTransport.linked_bdd_replay
+```

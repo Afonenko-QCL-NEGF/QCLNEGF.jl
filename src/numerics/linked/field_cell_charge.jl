@@ -1,9 +1,13 @@
 # Диагностическое измерение. Ни одна величина отсюда не возвращается
 # в итерацию, сглаживание или начальное состояние для поля.
-function _field_cell_test(ctx,hi,g,lo,state,electrostatics,kT)
+function _field_cell_test(ctx,hi,g,lo,state,electrostatics,kT; spectrum=nothing,step=0)
     (;p,w,rule,thermal) = ctx
     G = view(hi.diagonal,:,w.centre .+ g,:)
     L,P = (view(lo.kinetics[j].density,:,w.centre,:) for j in 1:2)
+    if !isnothing(spectrum)
+        A = -2 .* imag.(view(lo.diagonal,:,w.centre,:))
+        spectrum((;step,G,L,P,A))
+    end
     if !(all(v->isfinite(v) && v>0,L) && all(v->isfinite(v) && v>0,P))
         return (;status=:unresolved,reason=:kinetics,minimum_L=minimum(L),minimum_P=minimum(P))
     end
@@ -24,7 +28,7 @@ function _field_cell_test(ctx,hi,g,lo,state,electrostatics,kT)
         q = linked_cell_charge(G,L,P,rule,weights;sigma,order,phase,tests)
         smooth = [norm(a-b,1) for (a,b) in zip(q.control,reference)]
         e = _spectral_electrostatics(q,state.charge.by_ring,p,electrostatics,state.used.U)
-        return (;e...,smooth)
+        return (;e...,smooth,sigma,order,phase)
     end
     a = measure(2.5,8,0.)
     b = measure(3.,9,.5)
@@ -62,7 +66,7 @@ function _field_zero_cell_plan(ctx,kT,observe)
     return (;g,w,plan,disp,fixed,ref)
 end
 
-@views function _field_zero_cell_step(ctx,state,lo,plan0,H,electrostatics,kT,step)
+@views function _field_zero_cell_step(ctx,state,lo,plan0,H,electrostatics,kT,step; spectrum=nothing)
     (;g,w,plan,disp,fixed,ref) = plan0
     (;op,workers,chain,basis) = ctx
     iszero(state.transfer.amount) && iszero(ctx.w.stride) ||
@@ -78,7 +82,7 @@ end
     r_ref = _matsubara_relative(hi.green,ref.Y)
     r_inner,weighted = _field_mass_inner(ctx,state,a,nothing,g)
     minimum_psd = min(_matsubara_minimum(H),_matsubara_minimum(fresh))
-    charge = _field_cell_test(ctx,hi,g,lo,state,electrostatics,kT)
+    charge = _field_cell_test(ctx,hi,g,lo,state,electrostatics,kT;spectrum,step)
     reason = max(r_sigma,r_ref,r_inner,weighted)>1e-8 ? :inner :
         minimum_psd < -1e-10 ? :psd : a.jump_error>1e-10 ? :jump : charge.reason
     status = reason===:ok ? :conditional : :unresolved

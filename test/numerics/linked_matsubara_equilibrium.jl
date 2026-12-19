@@ -159,7 +159,32 @@ end
         @test first_free.integrals.I==actual.charge.zero_measure.I
         # Отдельный путь сохраняет измерение исходного заряда, даже
         # когда проверка второго интеграла разрешает новое U.
-        feed = LT._field_zero_cell_feedback(ctx,check,X,electrostatics,thermal_energy)
+        replay_state(;kwargs...) = LT.linked_bdd_replay(p,chain,check,direct.lower;
+            args...,stride=1,workers=2,kwargs...)
+        events = Int[]
+        function receive(q)
+            @test size(q.L)==size(q.G)==size(q.P)==size(q.A)==(p.nz,direct.rule.length,p.nk)
+            @test all(isfinite,q.G) && all(isfinite,q.A)
+            @test norm(q.A-q.L-q.P) <= 1e-10*norm(q.A)
+            push!(events,q.step)
+        end
+        feed = replay_state(;mode=:feedback,spectrum=receive)
+        @test events==collect(0:length(feed.history)-1)
+        full = replay_state(;mode=:step,state=X)
+        green = replay_state(;mode=:dyson,state=X)
+        integrated = replay_state(;mode=:integrate,state=X)
+        @test full.charge==integrated.charge
+        @test full.data.G==green.data.G && full.data.P==green.data.P
+        @test full.changed===:none && iszero(full.transfer.amount)
+        fixed = replay_state(;mode=:poisson,state=X,profile=full.charge.profile)
+        @test fixed.U==full.fresh.U
+        same = replay_state(;mode=:step,state=X,operator=(;alloy=copy(op.alloy)))
+        @test same.fresh==full.fresh && same.changed===:alloy
+        @test_throws ArgumentError replay_state(;mode=:step)
+        @test_throws ArgumentError replay_state(;mode=:feedback,state=X)
+        @test_throws ArgumentError replay_state(;mode=:step,state=X,operator=(;alloy=[NaN]))
+        @test_throws ArgumentError replay_state(;mode=:step,state=X,operator=(;op.alloy,op.probes))
+        @test_throws ArgumentError replay_state(;mode=:poisson,state=X,profile=[Inf])
         @test feed.physical_validation===:pending
         @test 1<=length(feed.history)<=6
         @test first(feed.history).raw.integrals==free.initial.integrals

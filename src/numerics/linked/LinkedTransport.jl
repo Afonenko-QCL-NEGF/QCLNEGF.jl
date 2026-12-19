@@ -93,6 +93,7 @@ include("field_annular_budget.jl")
 include("field_pair_resolution.jl")
 include("field_cell_feedback.jl")
 include("field_handoff.jl")
+include("bdd_replay.jl")
 
 # Совместимость с проектируемым отображением и переносом состояния.
 export linked_fermi_seed, linked_fresh_map, project_linked, project_linked_uniform,
