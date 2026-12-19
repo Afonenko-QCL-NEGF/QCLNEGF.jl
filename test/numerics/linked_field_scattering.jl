@@ -43,6 +43,11 @@ end
     for (a,b,kind,l) in ((G,nothing,:n,1),(G,nothing,:p,-1),(G,Y,:r,0),(X,Z,:upper,0))
         v = reference(a,b,l)
         fixed = LT._field_scatter(plan,op,a,b,kind,1)
+        for block_size in (1,7,16,64,typemax(Int))
+            trial = LT._field_scatter((;plan...,block_size),op,a,b,kind,2)
+            @test isequal(trial,fixed)
+            @test isapprox(trial,v;rtol=3e-13)
+        end
         for workers in (1,2,3)
             fresh = LT._field_scatter(plan,op,a,b,kind,workers)
             @test fresh==fixed

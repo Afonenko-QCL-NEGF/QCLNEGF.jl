@@ -2,6 +2,7 @@ module LinkedMatsubaraEquilibriumTests
 include("../support/common.jl")
 import QCLNEGF.LinkedTransport as LT
 include("../support/field_la_reference.jl")
+include("../support/bdd_replay_cache.jl")
 
 function equilibrium_case()
     phys,s = physical_at(0.),ScaleSystem()
@@ -287,6 +288,8 @@ end
         @test only(records)==(2,replay.state.data.G,replay.state.fresh.n,true)
         @test only(captured)==(2,replay.state.used.n,true)
         @test replay.resume && replay.status===:drift && replay.free_count==0
+        states = (;initial=X,changed=direct.state.used,restart=replay.state.used)
+        bdd_replay_cache_tests(p,chain,args,check,direct.lower,states;workers=2)
         @test replay.bridge.zero_audit==direct.bridge.zero_audit
         @test replay.bridge.optical==direct.bridge.optical
         @test replay.bridge.free_zero==free

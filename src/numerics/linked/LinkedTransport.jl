@@ -99,6 +99,7 @@ include("bdd_quadrature.jl")
 include("bdd_joint_plan.jl")
 include("bdd_joint_step.jl")
 include("bdd_joint.jl")
+include("bdd_replay_cache.jl")
 include("bdd_replay.jl")
 
 # Совместимость с проектируемым отображением и переносом состояния.

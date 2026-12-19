@@ -39,16 +39,18 @@ function _field_shift!(p,rate,workers)
     # При полной полосе длина внутреннего вектора известна компилятору.
     # Хвост произвольной длины обрабатывается прежним разбиением.
     n = size(p.work,1)-2maximum(p.shifts)
+    if hasproperty(p,:block_size) && p.block_size!=64
+        return _field_shift_rows!(p,rate,workers,Val(0),min(2n,p.block_size))
+    end
     return _field_shift_rows!(p,rate,workers,Val(iszero(mod(2n,64)) ? 64 : 0))
 end
 
-function _field_shift_rows!(p,rate,workers,::Val{full}) where full
+function _field_shift_rows!(p,rate,workers,::Val{full},block=64) where full
     (;C,t,work,odd,shifts) = p
     pad,ng = maximum(shifts),length(shifts)
     m,nk,nt = size(work)
     n = m-2pad
-    block = 64
-    full===0 || (full===block && iszero(mod(2n,block))) ||
+    block isa Int && block>0 && (full===0 || (full===block===64 && iszero(mod(2n,block)))) ||
         throw(ArgumentError("неверная длина полной полосы свёртки"))
     X,D = reinterpret(Float64,vec(work)),reinterpret(Float64,vec(odd))
     N._production_worker_ranges!(nt,min(nt,workers);nested=true) do _,lo,hi
