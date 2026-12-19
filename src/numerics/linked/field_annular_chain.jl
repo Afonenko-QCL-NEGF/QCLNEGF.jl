@@ -100,6 +100,14 @@ function _annular_sample(cell,t;check=false)
     flow(side,j) = imag(conj(side.tail)*real(L[j,j])+side.feeds[1]*G[j,j])
     seams = (-flow(a,1),flow(b,length(d)))
     energy = cell.axis===:k2 ? cell.energy : cell.top-t
+    if hasproperty(cell,:total)
+        # Спектр одной инжекции равен L_c+P_c. Для мощности в вершине
+        # остаются обе полные скорости, чтобы сумма давала тот же баланс.
+        value = _annular_observables(cell.total,-.5im*(L+P),L,P,seams,energy)
+        check || return value
+        error = _annular_sample(cell.total,t;check=true).numerical_error
+        return _ResonanceSample(value,error)
+    end
     value = _annular_observables(cell,G,L,P,seams,energy)
     check || return value
     # Для точной подстановки D=0. Величина D измеряет расхождение
@@ -139,7 +147,12 @@ end
 function linked_annular_resolution(ctx,X,k,j;κ,axis=:k2,depth=24,radius=2.5,
         pole_tolerance=1.e-8,method=:auto,kwargs...)
     cell = _annular_cell(ctx,X,k,j,κ,axis)
-    (;blocks,d,hop,lo,hi,top) = cell
+    return _annular_integrate(ctx,cell,k,j;depth,radius,pole_tolerance,method,kwargs...)
+end
+
+function _annular_integrate(ctx,cell,k,j;depth=24,radius=2.5,
+        pole_tolerance=1.e-8,method=:auto,kwargs...)
+    (;blocks,d,hop,lo,hi,top,axis) = cell
     if method===:auto
         probe = _annular_poles(blocks,d,hop,lo,hi;depth,radius,tol=pole_tolerance)
         poles,unresolved = probe.poles,probe.unresolved

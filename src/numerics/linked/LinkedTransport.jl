@@ -86,10 +86,11 @@ include("field_annular_resolvent.jl")
 include("field_annular_gauss.jl")
 include("field_annular_poles.jl")
 export linked_resonance_integral, linked_resonance_budget,
-    linked_annular_resolution, linked_annular_reference
+    linked_annular_resolution, linked_annular_reference, linked_annular_update
 include("field_annular_control.jl")
 include("field_annular_chain.jl")
 include("field_annular_budget.jl")
+include("field_annular_update.jl")
 include("field_pair_resolution.jl")
 include("field_cell_feedback.jl")
 include("field_handoff.jl")

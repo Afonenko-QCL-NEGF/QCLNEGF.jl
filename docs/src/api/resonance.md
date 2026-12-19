@@ -121,5 +121,6 @@ end
 linked_resonance_integral
 linked_resonance_budget
 linked_annular_resolution
+linked_annular_update
 linked_annular_reference
 ```
