@@ -38,13 +38,13 @@ function _bdd_radial_measure(g, original)
     end
 end
 
-function _check_bdd_inputs(p, n, s, g, profiles, geo, phys)
+function _check_bdd_inputs(p, n, s, g, profiles, geo, phys, refinement)
     nz, nk, window = n.N_z, n.N_k, 2n.P_basis+1
     nm = n.N_b*window
     iszero(phys.F) && iszero(geo.voltage) ||
         throw(ArgumentError("Для равновесной цепи БДД нужно нулевое поле"))
     _check_linked_period(p,s,g,nz)
-    original = RefOps.build_grids(p,n,s)
+    original = _bdd_rebuild_grid(p,n,s,profiles,refinement)
     tol = 16eps(Float64)*phys.Lp
     maximum(abs, g.x-original.x) <= tol && maximum(abs, g.wˣ-original.wˣ) <= tol ||
         throw(ArgumentError("Центры или ширины ячеек расходятся с разбиением слоёв"))
@@ -69,6 +69,16 @@ function _check_bdd_inputs(p, n, s, g, profiles, geo, phys)
         maximum(abs,geo.local_frame' * geo.local_frame - I) <= 1e-12 ||
         throw(ArgumentError("Нужны вещественные матрицы и ортонормированные моды и Q"))
     return window
+end
+
+function _bdd_mode_losses(modes,frame,window)
+    restrictions = reshape(modes,size(frame,1),:)
+    residual = restrictions - frame*(frame' * restrictions)
+    projection_loss = norm(residual)/norm(restrictions)
+    maximum_mode_loss = maximum(axes(modes,2)) do m
+        norm(view(residual,:,(m-1)*window+1:m*window))/norm(view(modes,:,m))
+    end
+    return (;projection_loss,maximum_mode_loss)
 end
 
 function _bdd_frame(p, s, g, geo, window, interface_count)
@@ -101,16 +111,12 @@ function _bdd_frame(p, s, g, geo, window, interface_count)
         maximum(abs,frame' * frame - I) <= 1e-12 && norm(sites-frame*(frame' * sites)) <= 1e-10 ||
             throw(ArgumentError("Потеря ортогональности или направлений IFR в дополненной Q"))
     end
-    residual = restrictions - frame*(frame' * restrictions)
-    projection_loss = norm(residual)/norm(restrictions)
-    maximum_mode_loss = maximum(axes(geo.modes,2)) do m
-        norm(view(residual,:,(m-1)*window+1:m*window))/norm(view(geo.modes,:,m))
-    end
-    return (;frame,projection_loss,maximum_mode_loss)
+    losses = _bdd_mode_losses(geo.modes,frame,window)
+    return (;frame,losses...)
 end
 
 """
-    linked_bdd_chain(p, n, s, g, profiles, geo; periods, interface_count=0)
+    linked_bdd_chain(p, n, s, g, profiles, geo; periods, interface_count=0, refinement=nothing)
 
 Собрать открытую цепь БенДэниела — Дьюка при нулевом поле. `geo` — первый
 результат [`linked_reference_geometry`](@ref). Нечётное число периодов цепи
@@ -119,6 +125,8 @@ end
 входят в H, добавки `left` и `right` относятся только к двум внешним
 торцам всей цепи. Все энергии безразмерны, `x = (z−z₀)/Lₚ`. Радиальные
 узлы и веса берутся из `build_grids` или [`linked_gauss_radial`](@ref).
+Для вложенной сетки передайте `refinement` из [`linked_bdd_refinement`](@ref).
+При каждой сборке проверяются фактические центры и ширины всех ячеек.
 
 В координатах с множителем √w используется евклидова метрика. При нулевом
 `interface_count` сохраняется локальная Q. Иначе при том же полном ранге
@@ -127,11 +135,12 @@ end
 ядрах рассеяния. `projection_loss` — относительная норма Фробениуса потери
 всех мод. Заново сравните `maximum_mode_loss` с допуском для отдельной моды.
 """
-function linked_bdd_chain(p, n, s, g, profiles, geo; periods::Int, interface_count::Int=0)
+function linked_bdd_chain(p, n, s, g, profiles, geo; periods::Int, interface_count::Int=0,
+        refinement=nothing)
     periods > 0 && isodd(periods) && interface_count >= 0 ||
         throw(ArgumentError("Нужны положительное нечётное число периодов и неотрицательное число зондов"))
     phys = N._scaled_physics(p,s)
-    window = _check_bdd_inputs(p,n,s,g,profiles,geo,phys)
+    window = _check_bdd_inputs(p,n,s,g,profiles,geo,phys,refinement)
     nz, C = n.N_z, _C̄(s)
     H = RefOps._open_bdd_operator(repeat(profiles.Eᶜ,window),repeat(profiles.mᶻᵣ,window),
         repeat(g.wˣ,window),C)

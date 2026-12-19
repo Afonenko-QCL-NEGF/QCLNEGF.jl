@@ -47,6 +47,7 @@ makedocs(
             "api/operators.md",
             "api/solvers.md",
             "api/linked.md",
+            "api/bdd_basis.md",
             "api/extensions.md",
         ],
         "Реализация" => [

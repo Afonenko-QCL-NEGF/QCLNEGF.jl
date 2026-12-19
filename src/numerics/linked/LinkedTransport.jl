@@ -41,7 +41,9 @@ include("field_step.jl")
 include("field_phase.jl")
 
 # Равновесие на мнимой оси в открытой цепи БДД.
+include("bdd_refinement.jl")
 include("bdd_geometry.jl")
+include("bdd_basis_audit.jl")
 include("matsubara_transfer.jl")
 include("matsubara_scattering.jl")
 include("matsubara_resolvent.jl")
