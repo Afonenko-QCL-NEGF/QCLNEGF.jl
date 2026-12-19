@@ -1,0 +1,54 @@
+module LinkedAnnularResolventTests
+include("../support/common.jl")
+import QCLNEGF.LinkedTransport as LT
+
+@testset "Матричная резольвента целого кольца" begin
+    lo,hi = .03,.42
+    # Узкий полюс, затухающий внешний, повторные вещественные и близкая пара.
+    λ = ComplexF64[.11+1.e-10im,1.0+.2im,-.001,-.001,-.001+1.e-12im,1.e6]
+    g,B = LT._annular_factors(λ,lo,hi)
+    @test B≈B'
+    @test eigmin(Hermitian(B))>=-1.e-12*opnorm(B,Inf)
+    @test isapprox(-imag(g[1])*(hi-lo),π;atol=2.e-9)
+    @test B[1,1]≈-imag(g[1])/imag(λ[1])
+    @test B[3,3]≈B[3,4]≈B[4,5]≈inv((λ[3]-lo)*(λ[3]-hi))
+    @test B[end,end]≈inv((λ[end]-lo)*(λ[end]-hi))
+    for z in (.1-1.e-8im,.12,lo,hi,Inf,NaN)
+        @test_throws ArgumentError LT._annular_factors(ComplexF64[z],lo,hi)
+    end
+    for (a,b) in ((0.,0.),(1.,.1),(-1.,1.),(0.,Inf))
+        @test_throws ArgumentError LT._annular_factors(λ,a,b)
+    end
+    # Неравные массы, некоммутирующие источники. Независимый контроль
+    # на положительных узлах без спектрального разложения.
+    E = [1. .1; .3 .7; .6 1.]
+    N = [.11 .04im; -.04im .18]
+    P = [.12 -.03;-.03 .14]
+    M = [.04 -.12 .03;-.12 .21 -.09;.03 -.09 .79] + .5im*E*(N+P)*E'
+    d = [.64,.83,1.29]
+    rows = [3,1,2]
+    avg = LT._annular_resolvent(M,d,E,(N,P),rows,lo,hi)
+    @test avg.back<1.e-12 && avg.conditioning<100
+    @test im*(avg.G-avg.G')≈sum(avg.kinetics)
+    rule = LT.gauss_rule(128)
+    A = zeros(ComplexF64,3,3)
+    L,Q = copy(A),copy(A)
+    for (x,w) in zip(rule.nodes,rule.weights)
+        t = lo+(hi-lo)*(1+x)/2
+        R = inv(M-t*Diagonal(d))[rows,:]
+        A .+= (w/2).*R[:,rows]
+        Y = R*E
+        L .+= (w/2).*(Y*N*Y')
+        Q .+= (w/2).*(Y*P*Y')
+    end
+    for (v,w) in zip((A,L,Q),(avg.G,avg.kinetics...))
+        @test isapprox(v,w;rtol=1.e-11)
+    end
+    for v in avg.kinetics
+        @test eigmin(Hermitian(v))>=-1.e-12
+    end
+    @test_throws DimensionMismatch LT._annular_resolvent(M,d,E,(N,P),[1,1],lo,hi)
+    @test_throws DimensionMismatch LT._annular_resolvent(M,d,E,(N,zeros(1,1)),[1],lo,hi)
+    @test_throws ArgumentError LT._annular_resolvent(M,-d,E,(N,P),rows,lo,hi)
+end
+end

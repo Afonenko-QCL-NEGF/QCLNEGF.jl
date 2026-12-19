@@ -1,0 +1,126 @@
+module LinkedFieldQuadratureTests
+include("../support/common.jl")
+import QCLNEGF.LinkedTransport as LT
+
+function fixture()
+    κ = [0.,.1,.2]
+    wk = diff([0.,.05,.15,.2].^2)./(4π)
+    diag = [-.1,.01,.04] .+ [1.,2.,.9].*transpose(κ.^2)
+    chain = (;frame=Matrix{Float64}(I,3,3),diagonal=diag,links=[-.04,-.05],
+        x=[1/6,1/2,5/6],hop=-.02,left=.02,right=.02,periods=3)
+    r = (;first=-5,length=12,pad=3,phase=.5,y=2.,step=.04,cut=-.09,tau=.07)
+    μ,kT = .015,.045
+    w = LT._field_split_weights(r,μ,kT,1)
+    ctx = (;chain,basis=LT._field_frame(chain),w,workers=1)
+    S = zeros(ComplexF64,3,3,r.length,3)
+    for k in axes(S,4),j in axes(S,3),i in axes(S,1)
+        S[i,i,j,k] = .005(i-2)-im*.002*(3+.2k+.1j)
+    end
+    X = LT._field_initial(S,S,zeros(3),w)
+    return (;κ,wk,chain,r,μ,kT,ctx,X)
+end
+
+@testset "Площадь кольца на общей кинетике и матричном резольвенте" begin
+    (;κ,wk,chain,ctx,X) = fixture()
+    rule(n) = LT._field_annular_rule(chain,κ,wk,n)
+    @test rule(0).blocks[1]===chain
+    @test rule(0).nodes[1]==κ.^2
+    for degree in (1,2,4,8)
+        quadrature = rule(degree)
+        t = quadrature.faces.^2
+        scale = diff(t)
+        @test scale≈4π.*wk
+        @test sum(quadrature.weights)≈1 && all(>(0),quadrature.weights)
+        for power in 0:2degree-1
+            shape(z) = ((z.-t[1:end-1])./scale).^power
+            mean = sum(w*shape(z) for (w,z) in zip(quadrature.weights,quadrature.nodes))
+            @test all(x->abs(x-1/(1+power))<5.e-13,mean)
+        end
+    end
+    bad = deepcopy(chain)
+    bad.diagonal[2,2] += 1.e-5
+    @test_throws ArgumentError LT._field_annular_rule(bad,κ,wk,2)
+    @test_throws ArgumentError rule(-1)
+    @test_throws ArgumentError LT._field_annular_rule(chain,κ,-wk,2)
+    @test_throws ArgumentError LT._field_annular_rule(chain,κ[2:end],wk[2:end],2)
+    @test_throws ArgumentError LT._field_annular_rule(chain,κ,2wk,2)
+    # Отдельные вызовы цепи служат прямым контролем всех усреднённых
+    # массивов. Вариант, повторно использующий второй узел, обязан отличаться.
+    q = rule(3)
+    w = ctx.w
+    source = LT._field_sources(X,w)
+    S = LT._field_full_sigma(X)
+    lower = [LT._field_chain(c,ctx.basis,w.lower,S,X.U,w.step,w.stride,1;
+        sources=source) for c in q.blocks]
+    upper = [LT._field_chain(c,ctx.basis,w.upper,X.h,X.U,w.step,w.stride,1) for c in q.blocks]
+    seen = Int[]
+    sample(index,lo,hi) = (push!(seen,index); @test lower[index].diagonal==lo.diagonal;
+        @test upper[index].green==hi.green)
+    result = LT._field_ring_pair(ctx,q,X;observe=sample)
+    @test seen==[1,2,3]
+    for (actual,expected) in ((result.lo,lower),(result.hi,upper))
+        for key in (:green,:diagonal,:anti)
+            wanted = sum(a*getproperty(p,key) for (a,p) in zip(q.weights,expected))
+            @test getproperty(actual,key)≈wanted rtol=2.e-14
+        end
+    end
+    for i in 1:2,key in (:green,:density,:flow)
+        wanted = sum(a*getproperty(p.kinetics[i],key) for (a,p) in zip(q.weights,lower))
+        @test getproperty(result.lo.kinetics[i],key)≈wanted rtol=2.e-14
+    end
+    @test norm(result.lo.green-lower[2].green)>1.e-7
+    @test norm(result.lo.kinetics[1].density-lower[2].kinetics[1].density)>1.e-7
+end
+
+@testset "Фазы с сохранением напряжения и отношения кинетик" begin
+    (;κ,wk,chain,r,μ,kT,ctx,X) = fixture()
+    w = ctx.w
+    s = LT._field_pair_half(r)
+    h = LT._field_split_weights(s,μ,kT,2)
+    new = LT._field_pair_sources(X,w,h)
+    @test w.voltage==h.voltage && w.lower==h.lower[2:2:end] && w.upper==h.upper[2:2:end]
+    @test new.U==X.U && new.U!==X.U
+    for key in (:n,:p,:r,:h)
+        @test getproperty(new,key)[:,:,2:2:end,:]==getproperty(X,key)
+    end
+    @test LT._field_kms((;w=h),new.n,new.p)<1e-14
+    mid = LT._cell_shift_sources(X,w,μ,kT,.5,:weighted)
+    @test mid.n≈new.n[:,:,3:2:end,:] rtol=5.e-14
+    @test mid.p≈new.p[:,:,3:2:end,:] rtol=5.e-14
+    @test mid.r≈new.r[:,:,3:2:end,:] rtol=5.e-14
+    control = LT._cell_shift_sources(X,w,μ,kT,.5,:rates)
+    @test norm(control.n-mid.n)>1.e-7
+    @test_throws ArgumentError LT._cell_shift_sources(X,w,μ,kT,0.,:weighted)
+    @test_throws ArgumentError LT._cell_shift_sources(X,w,μ,kT,.5,:unknown)
+    shifted = LT._cell_shifted_kinetics(chain,ctx.basis,X,w,μ,kT,.5,:weighted,1)
+    @test shifted.absolute<=1.e-10*norm(shifted.A,1)
+    @test minimum(shifted.L)>0 && minimum(shifted.P)>0
+    @test_throws ArgumentError LT._field_pair_half(s)
+    @test_throws ArgumentError LT._field_pair_sources(X,w,(;h...,stride=1))
+    @test_throws DimensionMismatch LT._field_pair_weave(X.n,new.n)
+    @test LT._field_pair_weave(X.n,X.p)[:,:,1:2:end,:]==X.n
+    @test LT._field_pair_weave(X.n,X.p)[:,:,2:2:end,:]==X.p
+end
+
+@testset "Одни спектральные массы и разные узлы кинетики" begin
+    n = 384
+    y = 5.75
+    x = collect(1.:n)
+    pole,μ,kT = 195.175,193.,7.5
+    G = @. 1/(x+im*y-pole)
+    plan = LT._cell_plan(y,2.5,8,0.)
+    function thermal(q)
+        grid = 1.:1/q:n
+        return (;q,L=LT._contour_fermi.((grid.-μ)./kT),P=LT._contour_fermi.((μ.-grid)./kT))
+    end
+    result = LT._cell_refinement(plan,G,thermal.([1,2,4]))
+    want = LT._contour_fermi((pole-μ)/kT)
+    @test result.loss<1e-10 && result.negative<1e-10
+    for i in (1,3)
+        @test all(z->abs(z-want)<1e-10,sum(result.bin[i,:,:];dims=1))
+    end
+    @test_throws DimensionMismatch LT._cell_refinement(plan,G,[(;thermal(1)...,q=2)])
+    @test_throws ArgumentError LT._cell_refinement(plan,G,[(;thermal(1)...,L=zeros(n))])
+end
+
+end

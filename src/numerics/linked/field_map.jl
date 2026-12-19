@@ -239,7 +239,8 @@ function _field_free_checks(ctx,used,fresh,data)
         spectral_error_by_ring=_field_spectrum(ctx.p,w,test.green))
 end
 
-function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,window=nothing)
+function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,window=nothing,
+        measure=nothing)
     isnothing(window) || (!fit && audit) || error("регистрация только на свободном шаге")
     monitor = !isnothing(window) && window.reason===:ok
     (;p,chain,basis,w,workers) = ctx
@@ -257,5 +258,6 @@ function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,w
     check = audit ? _field_free_checks(ctx,used,fresh,data) : nothing
     state = (;used,fresh,charge,transfer,gauss,currents,data,errors,check,jump_error,boundary)
     isnothing(window) || _field_window_capture!(window,ctx,state,lo,hi)
+    isnothing(measure) || measure(ctx,state,lo)
     return state
 end

@@ -135,7 +135,7 @@ end
         electrostatics, grid=:standard, max_dress=210, free_steps=8,
         poisson_steps=40, tolerance=1e-12, poisson_tolerance=1e-7,
         workers=Threads.nthreads(:default), compress=false, observe=identity,
-        contour=false, observe_contour=identity)
+        contour=false, observe_contour=identity, spectral_charge=false)
 
 Нуль поля на открытой цепи БДД при единой температуре. Начальные U и все
 пять Σ нулевые. Химический потенциал свободной цепи определяется дозой.
@@ -152,12 +152,18 @@ end
 профили и Пуассон. Результат проверки хранится отдельно в `contour`.
 У контурной квадратуры есть левая отсечка. Её проверяют сравнением
 с профилем мнимой оси. Статус решения на мнимой оси не меняется.
+
+Флаг `spectral_charge=true` добавляет к обеим линиям квадратуру только по
+−Im Gᴿ. В `contour.spectral` отдельно возвращаются профиль, число и
+проверка Пуассона с той же дозой при неизменных μ и U. Эта проверка
+не меняет критерии сходимости или приёмки.
 """
 function linked_matsubara_equilibrium(p::LinkedProblem,chain;
         thermal_energy,phonon_energy,electrostatics,grid=:standard,max_dress::Int=210,
         free_steps::Int=8,poisson_steps::Int=40,tolerance=1e-12,poisson_tolerance=1e-7,
         workers::Int=Threads.nthreads(:default),compress::Bool=false,observe=identity,
-        contour::Bool=false,observe_contour=identity)
+        contour::Bool=false,observe_contour=identity,spectral_charge::Bool=false)
+    spectral_charge && !contour && throw(ArgumentError("для спектральной оценки нужны оба контура"))
     kT = Float64(thermal_energy)
     max_dress>0 && free_steps>=8 && poisson_steps>0 && workers>0 &&
         all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
@@ -241,7 +247,7 @@ function linked_matsubara_equilibrium(p::LinkedProblem,chain;
                 charge.raw_profile,control,chain_check=ctx.check,dyson_check=R.check)
             contour && status===:converged || return out
             audit_pair = _contour_pair(p,ctx,op,out,kT,phonon_energy,electrostatics,
-                weights,workers,observe_contour)
+                weights,workers,observe_contour;spectral_charge)
             return (;out...,contour=audit_pair)
         end
         if action===:poisson

@@ -1,0 +1,91 @@
+# Среднее функции Грина по площади кольца при одной матричной Σ
+# внутри ячейки. Матрицы переходов между кольцами остаются исходными.
+# Положительная формула действует на всю цепь до взятия наблюдаемых.
+function _field_annular_rule(chain,κ,wk,order)
+    order isa Int && 0<=order<=128 || throw(ArgumentError("неверный порядок кольца"))
+    faces = _annular_faces((;κ,wᵏ=wk))
+    values = chain.diagonal
+    size(values,2)==length(κ)>1 && iszero(first(κ)) ||
+        throw(DimensionMismatch("ожидалась сетка от k=0"))
+    alpha = (values[:,end]-values[:,1])./last(κ)^2
+    all(isfinite,alpha) && all(>(0),alpha) ||
+        throw(ArgumentError("неположительная обратная масса в плоскости"))
+    affine(t) = values[:,1] .+ alpha .* transpose(t)
+    err = maximum(abs,values-affine(κ.^2))
+    err<=128eps(Float64)*max(1.,maximum(abs,values)) ||
+        throw(ArgumentError("гамильтониан перестал быть аффинным по k²"))
+    t = faces.^2
+    rule = order<=1 ? (;nodes=[0.],weights=[2.]) : gauss_rule(order)
+    weights = rule.weights./2
+    all(>(0),weights) && abs(sum(weights)-1)<=64eps(Float64) ||
+        throw(ArgumentError("нарушена нормировка квадратуры кольца"))
+    nodes = [(t[1:end-1] .+ .5*(u+1).*diff(t)) for u in rule.nodes]
+    if iszero(order)
+        nodes[1] = κ.^2
+    end
+    blocks = [iszero(order) ? chain : (;chain...,diagonal=affine(x)) for x in nodes]
+    return (;order,nodes,weights,blocks,faces,err)
+end
+
+function _field_add_ring!(acc,part,weight)
+    isnothing(part.tap) && isnothing(acc.tap) &&
+        length(acc.kinetics)==length(part.kinetics) ||
+        throw(ArgumentError("требуется общий набор кинетик без окна"))
+    function add!(x,y)
+        if x===y
+            x .*= weight
+        else
+            x .+= weight .* y
+        end
+    end
+    add!(acc.green,part.green)
+    add!(acc.diagonal,part.diagonal)
+    add!(acc.anti,part.anti)
+    for (a,b) in zip(acc.kinetics,part.kinetics)
+        add!(a.green,b.green)
+        add!(a.density,b.density)
+        add!(a.flow,b.flow)
+    end
+    return acc
+end
+
+function _field_ring_pair(ctx,rule,X;observe=nothing)
+    (;basis,w,workers) = ctx
+    S = _field_full_sigma(X)
+    sources = _field_sources(X,w)
+    function sample(index)
+        c = rule.blocks[index]
+        # Не захватывать переменные аккумулятора из внешнего блока.
+        lnode = _field_chain(c,basis,w.lower,S,X.U,w.step,w.stride,workers;sources)
+        hnode = _field_chain(c,basis,w.upper,X.h,X.U,w.step,w.stride,workers)
+        isnothing(observe) || observe(index,lnode,hnode)
+        return lnode,hnode
+    end
+    lo,hi = sample(1)
+    if length(rule.weights)>1
+        _field_add_ring!(lo,lo,first(rule.weights))
+        _field_add_ring!(hi,hi,first(rule.weights))
+        for i in 2:length(rule.weights)
+            l,h = sample(i)
+            _field_add_ring!(lo,l,rule.weights[i])
+            _field_add_ring!(hi,h,rule.weights[i])
+        end
+    end
+    return (;lo,hi)
+end
+
+# Одна прямая подстановка при неизменных U и μ. Фиксированная тепловая
+# опора и старые вершины означают, что это ещё не новая точка ВАХ.
+function _field_ring_step(ctx,rule,X;observe=nothing)
+    (;p,w,chain) = ctx
+    (;lo,hi) = _field_ring_pair(ctx,rule,X;observe)
+    charge = _field_density(p,w,lo,hi)
+    new,jump_error,boundary = _field_fresh(ctx,lo,hi)
+    fresh = (;new...,U=X.U)
+    currents = _field_moments(p,w,chain,lo,hi,X,fresh)
+    data = _field_data(ctx,X,lo,hi)
+    errors = _field_stationary(ctx,X,fresh,data,nothing)
+    minimum_psd = _field_positivity((fresh.n,fresh.p),ctx.workers)
+    return (;charge,fresh,currents,errors,jump_error,boundary,minimum_psd,
+        physical_validation=:pending)
+end

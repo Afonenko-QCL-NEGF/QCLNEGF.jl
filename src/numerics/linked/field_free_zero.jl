@@ -75,6 +75,16 @@ function _zero_row(ctx,thermal,state,electrostatics,step,consecutive=0)
     b = _field_bridge_measure(ctx,thermal,state)
     upper = _zero_upper(ctx,state)
     q = _zero_integrals(ctx,thermal,state,electrostatics)
+    # Вторая тепловая линия соответствует только исходному U и μ.
+    # Свободные шаги не могут унаследовать её без новой подстановки.
+    if iszero(step) && hasproperty(thermal.contour,:spectral)
+        state.used.U==thermal.potential && state.used.h==ctx.H0 ||
+            throw(ArgumentError("изменилась опора двухвысотной квадратуры"))
+        shape = (ctx.p.nz,ctx.p.nk)
+        alt = _spectral_kinetic(thermal.contour.spectral,reshape(q.I,shape),reshape(q.FA,shape))
+        spectral = _spectral_electrostatics(alt,state.charge.by_ring,ctx.p,electrostatics,state.used.U)
+        q = (;q...,spectral)
+    end
     causes = _zero_reasons(state,step,b,upper,q)
     spectral_window_passed = maximum(state.check.spectral_error_by_ring)<=1e-3
     numerical_passed = isempty(causes.numerical)
@@ -125,10 +135,10 @@ function _zero_summary(initial,history)
         first_failure=first_error.reason,first_numerical_failure,first_charge_failure)
 end
 
-function _field_zero_run(ctx,thermal,X,electrostatics;observe=identity)
+function _field_zero_run(ctx,thermal,X,electrostatics;observe=identity,measure=nothing)
     w = (;ctx.w...,stride=0,voltage=0.)
     zero = (;ctx...,w)
-    state = _field_map(zero,X,electrostatics;fit=false,audit=true)
+    state = _field_map(zero,X,electrostatics;fit=false,audit=true,measure)
     anchor,initial = _zero_row(zero,thermal,state,electrostatics,0)
     observe(initial)
     history = NamedTuple[]
@@ -139,7 +149,7 @@ function _field_zero_run(ctx,thermal,X,electrostatics;observe=identity)
             (;G,Y,L,P) = state.data
             state = nothing
             state = _field_map(zero,input,electrostatics;
-                fit=false,previous=(;G,Y,L,P),audit=true)
+                fit=false,previous=(;G,Y,L,P),audit=true,measure)
             consecutive = isempty(history) ? 0 : last(history).free_count
             _,row = _zero_row(zero,thermal,state,electrostatics,step,consecutive)
             push!(history,row)

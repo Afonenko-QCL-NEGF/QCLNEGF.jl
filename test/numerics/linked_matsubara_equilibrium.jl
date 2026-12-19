@@ -60,6 +60,7 @@ end
     @test out.mu ≈ again.mu atol=1e-10
     @test out.potential ≈ again.potential atol=1e-10
     @test !hasproperty(out,:contour)
+    @test_throws ArgumentError solve(;spectral_charge=true)
     @test !hasproperty(solve(;max_dress=1,contour=true),:contour)
     @test_throws ArgumentError LT.linked_contour_grid(0,.1,.1)
     @test_throws ArgumentError LT.linked_contour_grid(5,.1,NaN)
@@ -72,6 +73,14 @@ end
     @test check.contour.passed
     @test check.contour.profile_L1<=1e-10
     @test check.mu==out.mu && check.potential==out.potential
+    @test !hasproperty(check.contour,:spectral)
+    alt = solve(;workers=2,contour=true,spectral_charge=true)
+    trial = alt.contour.spectral
+    @test trial.method===:two_height && trial.physical_validation===:pending
+    @test trial.consistent && trial.gauss.r_P<=1e-9
+    @test trial.imaginary_L1<=1e-10 && maximum(trial.reference_L1)<=1e-10
+    @test check.mu==alt.mu && check.potential==alt.potential
+    @test all(x.report==y.report for (x,y) in zip(check.contour.rules,alt.contour.rules))
     for (i,rule) in enumerate(check.contour.rules)
         t = rule.report
         @test t.passed && t.free_count>=8 && t.profile_L1<=1e-10 && t.r_P<=1e-9
@@ -93,6 +102,24 @@ end
         @test advance(;max_dress=1,stride=-1).status===:zero_budget
         @test !LT._field_zero_dissipative(fill(1e-30im,1,1))
         direct = advance()
+        alternative = advance(;initial=alt,cell_charge=true)
+        @test !hasproperty(direct,:cell_charge)
+        @test isnothing(alternative.cell_charge.field)
+        lines = alternative.cell_charge.zero.history
+        @test length(lines)==6
+        @test [x.step for x in lines]==collect(0:5)
+        @test all(x->x.charge.closure<=1e-10,lines)
+        @test all(x->x.status in (:conditional,:unresolved),lines)
+        @test all(x->x.charge.first.physical_validation===:pending,lines)
+        @test all(x->x.charge.second.physical_validation===:pending,lines)
+        @test alternative.cell_charge.zero.physical_validation===:pending
+        candidate = alternative.bridge.free_zero.initial.integrals.spectral
+        @test candidate.consistent && candidate.physical_validation===:pending
+        @test candidate.raw_L1>1e-10
+        @test alternative.bridge.free_zero.first_charge_failure==direct.bridge.free_zero.first_charge_failure
+        @test !alternative.bridge.free_zero.charge_passed
+        @test alternative.history==direct.history
+        @test all(t->!hasproperty(t.integrals,:spectral),alternative.bridge.free_zero.history)
         @test direct.status===:budget && direct.free_count==0 && !direct.resume
         @test direct.lower.passed && direct.bridge.passed && direct.bridge.minimum_psd>=-1e-10
         @test direct.bridge.zero_audit.passed && direct.bridge.kms<=1e-10
@@ -130,6 +157,27 @@ end
         first_free = first(free.history)
         @test all(k->getproperty(first_free,k)==getproperty(actual.errors,k),keys(actual.errors))
         @test first_free.integrals.I==actual.charge.zero_measure.I
+        # Отдельный путь сохраняет измерение исходного заряда, даже
+        # когда проверка второго интеграла разрешает новое U.
+        feed = LT._field_zero_cell_feedback(ctx,check,X,electrostatics,thermal_energy)
+        @test feed.physical_validation===:pending
+        @test 1<=length(feed.history)<=6
+        @test first(feed.history).raw.integrals==free.initial.integrals
+        @test !first(feed.history).raw.charge_passed
+        @test feed.status===:conditional ||
+            (feed.status===:unresolved && !last(feed.history).applied)
+        @test all(q->iszero(q.raw.amount),feed.history)
+        for (i,q) in pairs(feed.history)
+            @test q.step==i-1
+            i>1 && @test q.cell.potential==feed.history[i-1].update
+            q.applied || continue
+            next,gtest=LT._field_poisson(electrostatics,q.cell.potential,p.target_dimless,
+                q.cell.charge.first.profile)
+            @test next==q.update && gtest==q.gauss
+            @test q.cell.charge.first.consistent && q.cell.charge.second.consistent
+        end
+        @test_throws ArgumentError LT._field_zero_cell_feedback(ctx,check,
+            (;X...,U=X.U.+1.e-3),electrostatics,thermal_energy)
         spectrum,optical = LT._field_zero_optical(ctx,actual)
         @test first_free.zero_audit==LT._field_zero_audit(ctx,actual;spectrum)
         @test optical==first_free.optical && optical.passed
@@ -208,13 +256,15 @@ end
         trial = (;direct.rule,direct.shift,check.potential,check.mu,direct.lower,
             prepared=direct.state.used)
         captured = []
-        replay = advance(;steps=2,restart=trial,
+        replay = advance(;steps=2,restart=trial,cell_charge=true,
             free_state=(step,used,final)->push!(captured,(step,copy(used.n),final)))
         @test only(captured)==(2,replay.state.used.n,true)
         @test replay.resume && replay.status===:drift && replay.free_count==0
         @test replay.bridge.zero_audit==direct.bridge.zero_audit
         @test replay.bridge.optical==direct.bridge.optical
         @test replay.bridge.free_zero==free
+        @test replay.cell_charge.zero.history==lines
+        @test isnothing(replay.cell_charge.field)
         @test first(replay.history).mode===:replay && last(replay.history).mode===:free
         @test all(x->iszero(x.amount),replay.history)
         @test first(replay.history).current ≈ last(direct.history).current atol=1e-7

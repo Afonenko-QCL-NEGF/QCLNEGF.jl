@@ -47,7 +47,8 @@ function _contour_density(D,z,rule,μ,kT,weights)
     return (;by_ring=vec(by_ring),profile,number=sum(profile))
 end
 
-function _contour_result(rule,ctx,p,thermal,weights,kT,op,electrostatics,workers,observe)
+function _contour_result(rule,ctx,p,thermal,weights,kT,op,electrostatics,workers,observe;
+        spectral_plan=nothing)
     (;pad,step,first,phase,y) = rule
     μ = thermal.mu
     n,nk,r = rule.length,p.nk,p.r
@@ -98,17 +99,32 @@ function _contour_result(rule,ctx,p,thermal,weights,kT,op,electrostatics,workers
         gauss.r_P<=1e-9 && abs(gauss.mean)<=1e-10 && update.delta_U<=1e-7
     report = (;rule...,free_count,history,charge...,profile_L1,gauss.r_P,mean_U=gauss.mean,
         update...,passed)
-    return (;report,used,fresh,previous)
+    result = (;report,used,fresh,previous)
+    isnothing(spectral_plan) && return result
+    spectrum = -imag.(view(D,:,pad+1:pad+n,:))
+    partial = _spectral_line(spectral_plan,rule.y==spectral_plan.low.y,spectrum,weights)
+    return (;result...,partial)
 end
 
-function _contour_pair(p,ctx,op,thermal,kT,Ω,electrostatics,weights,workers,observe)
+function _contour_pair(p,ctx,op,thermal,kT,Ω,electrostatics,weights,workers,observe;
+        spectral_charge=false)
     grid = linked_contour_grid(_thermal_stride(p,kT,Ω),Ω,kT)
+    nodes = ntuple(i->_contour_rule(grid,thermal.mu,Ω,i),2)
+    spectral_plan = spectral_charge ? _spectral_rules(nodes[2],nodes[1],thermal.mu,kT) : nothing
     rules = map(1:2) do index
-        rule = _contour_rule(grid,thermal.mu,Ω,index)
-        _contour_result(rule,ctx,p,thermal,weights,kT,op,electrostatics,workers,
-            row->observe((;index,row...)))
+        _contour_result(nodes[index],ctx,p,thermal,weights,kT,op,electrostatics,workers,
+            row->observe((;index,row...));spectral_plan)
     end
     profile_L1 = norm(rules[1].report.by_ring-rules[2].report.by_ring,1)
     passed = all(x->x.report.passed,rules) && profile_L1<=1e-10
-    return (;rules,profile_L1,passed)
+    pair = (;rules,profile_L1,passed)
+    spectral_charge || return pair
+    spectral = _spectral_sum(rules[2].partial,rules[1].partial)
+    gauss = _thermal_gauss(electrostatics,thermal.potential,p.target_dimless*spectral.profile)
+    reference_L1 = [norm(vec(spectral.by_ring)-line.report.by_ring,1) for line in rules]
+    imaginary_L1 = norm(spectral.profile-thermal.profile,1)
+    consistent = passed && abs(spectral.number-1)<=1e-10 && maximum(reference_L1)<=1e-10 &&
+        imaginary_L1<=1e-10 && _thermal_gauss_passed(gauss)
+    audit = (;spectral...,reference_L1,imaginary_L1,gauss,consistent)
+    return (;pair...,spectral=audit)
 end

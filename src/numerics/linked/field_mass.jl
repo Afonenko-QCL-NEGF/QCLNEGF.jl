@@ -58,13 +58,19 @@ end
     gamma = zeros(eltype(L),p.r,p.r,length(w.lower)+2g,p.nk)
     gamma[:,:,w.centre .+ g,:] .= dn .+ dp
     delta = _field_dispersion(disp,zero(gamma),gamma,workers)
-    D = zero(gamma)
+    return _field_mass_defect(ctx,L,P,g),delta
+end
+
+@views function _field_mass_defect(ctx,L,P,g)
+    (;w,p) = ctx
+    size(L)==size(P)==size(ctx.G) || throw(DimensionMismatch("нижняя линия без запаса"))
+    D = zeros(eltype(L),p.r,p.r,length(w.lower)+2g,p.nk)
     for k in 1:p.nk, e in eachindex(w.lower)
         A = ctx.G[:,:,e,k]
         D[:,:,e+g,k] .= (w.fb[e]+w.B[e]) .* L[:,:,e,k] .-
             w.F[e] .* P[:,:,e,k] .- (im*w.B[e]) .* (A .- A')
     end
-    return D,delta
+    return D
 end
 
 @views function _field_mass_charge(ctx,state,hi,g)
@@ -92,9 +98,13 @@ end
     rows = g+1:g+length(w.lower)
     A = ctx.a .+ reshape(w.F.-.5,1,1,:,1).*G .+ a.real_axis[:,:,rows,:]
     R = _field_scatter(scatter,op,G,A,:r,workers)
-    for k in 1:p.nk, j in eachindex(w.centre)
-        dd = delta.real_axis[:,:,g+w.centre[j],k]
-        R[:,:,j,k] .-= .5 .* (dd.+dd')
+    if isnothing(delta)
+        iszero(w.stride) || throw(ArgumentError("поле требует граничной поправки"))
+    else
+        for k in 1:p.nk, j in eachindex(w.centre)
+            dd = delta.real_axis[:,:,g+w.centre[j],k]
+            R[:,:,j,k] .-= .5 .* (dd.+dd')
+        end
     end
     return _matsubara_relative(R,state.used.r),_field_norm_ratio(R,state.used.r,p.wk)
 end

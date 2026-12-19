@@ -75,7 +75,7 @@ end
     linked_matsubara_field(p, chain, thermal; thermal_energy, phonon_energy,
         electrostatics, stride, steps, seed, max_dress=210, free_steps=8,
         grid=:standard, workers=Threads.nthreads(:default), restart=nothing,
-        observe=identity, checkpoint=identity, free_state=nothing)
+        observe=identity, checkpoint=identity, free_state=nothing, cell_charge=false)
 
 Продолжить проверенный результат [`linked_matsubara_equilibrium`](@ref)
 с двумя контурами в поле с периодическим Хартри. Целый знаковый
@@ -125,11 +125,19 @@ end
 При `:unresolved` указывается причина отказа без выдачи матриц.
 Эти величины нужны для независимой проверки общей спектральной меры
 и не ограничивают сами по себе заселённость хвостов.
+
+Опция `cell_charge=true` дополнительно возвращает `cell_charge.zero`
+для входа и пяти свободных шагов и `cell_charge.field` для последнего
+состояния с доступным `mass`. Здесь используются обе измеренные кинетики
+и две квадратуры [спектральных ячеек](@ref linked_cell_charge).
+Если в исходном равновесии включено `spectral_charge`, выполняется
+также сравнение двух высот в поле (`spectral_charge`). Эти измерения
+не меняют историю, допуски, контрольные точки и физическую приёмку.
 """
 function linked_matsubara_field(p::LinkedProblem,chain,thermal;
         thermal_energy,phonon_energy,electrostatics,stride,steps,seed,max_dress=210,
         free_steps=8,grid=:standard,workers=Threads.nthreads(:default),restart=nothing,
-        observe=identity,checkpoint=identity,free_state=nothing)
+        observe=identity,checkpoint=identity,free_state=nothing,cell_charge::Bool=false)
     all(x->x isa Int && x>0,(steps,max_dress,free_steps,workers)) && free_steps>=8 &&
         all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
             (thermal_energy,phonon_energy,seed)) || throw(ArgumentError("неверные параметры поля"))
@@ -156,10 +164,17 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     lower.passed || return (;info...,empty...,status=:zero_budget)
     ctx = _field_context(p,chain,thermal,op,rule,kT,shift,lower.used,H,workers)
     start = _field_initial(lower.used,H,thermal.potential,ctx.w)
-    trial = _field_zero_run(ctx,thermal,start,electrostatics)
+    trial,cells = if cell_charge
+        _field_cells_zero_run(ctx,thermal,start,electrostatics,kT;observe)
+    else
+        _field_zero_run(ctx,thermal,start,electrostatics),nothing
+    end
     bridge = trial.bridge
     observe((;stage=:bridge,bridge...))
-    bridge.passed || return (;info...,empty...,bridge,status=:inconsistent_zero)
+    if !bridge.passed
+        stop = (;info...,empty...,bridge,status=:inconsistent_zero)
+        return cell_charge ? (;stop...,cell_charge=(;zero=cells,field=nothing)) : stop
+    end
     X = resume ? restart.prepared : trial.next
     save(x) = checkpoint((;rule,shift,thermal.potential,thermal.mu,lower,prepared=x))
     window = _FieldWindow()
@@ -170,5 +185,20 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     # рестарта. Сравнение обеих осей выполняется на последнем used.
     mass = result.status in (:stationary,:unbalanced) ?
         _field_spectral_mass(ctx,result.state,kT;observe) : nothing
-    return (;info...,bridge,result...,measurement...,mass)
+    out = (;info...,bridge,result...,measurement...,mass)
+    if cell_charge
+        field = isnothing(mass) ? nothing :
+            _field_cells_final(ctx,result.state,mass,electrostatics,kT)
+        out = (;out...,cell_charge=(;zero=cells,field))
+    end
+    if hasproperty(thermal.contour,:spectral) && !isnothing(mass)
+        probe = _field_spectral_trial(ctx,result.state.used,kT;observe)
+        if hasproperty(probe,:q)
+            check = _spectral_electrostatics(probe.q,result.state.charge.by_ring,
+                p,electrostatics,result.state.used.U)
+            probe = (;probe...,q=check)
+        end
+        out = (;out...,spectral_charge=probe)
+    end
+    return out
 end
