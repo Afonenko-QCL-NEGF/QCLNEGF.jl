@@ -466,3 +466,16 @@ LinkedTransport.linked_spatial_probe
 LinkedTransport.select_linked_spatial_target
 LinkedTransport.transfer_linked_spatial_source
 ```
+
+## Фактические оси БДД
+
+Для планирования используйте `linked_bdd_axes`. Веса трапеций исходной
+сетки и веса равных энергетических ячеек хранятся отдельно. В
+`linked_bdd_window` передайте полученный `contour`, энергию LO и μ в том же
+масштабе. Сдвиг задаётся в шагах исходной сетки. Расширение границ этой
+сетки при неизменных Ω, kT, μ и числе шагов на фонон не расширяет контур.
+
+```@docs
+QCLNEGF.LinkedTransport.linked_bdd_axes
+QCLNEGF.LinkedTransport.linked_bdd_window
+```
