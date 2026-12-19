@@ -1,0 +1,204 @@
+# Один вход БДД. Исходные r,n,p постоянны внутри каждой ячейки.
+# Индекс по энергии отсчитывается от первой физической ячейки без запаса.
+function _annular_cell(ctx,X,k,j,κ,axis)
+    (;chain,w,p) = ctx
+    (;periods,diagonal,links,x,frame,left,right,hop) = chain
+    axis in (:energy,:k2) || throw(ArgumentError("неизвестная ось"))
+    nz,r = size(frame)
+    n,nk = length(w.centre),length(p.wk)
+    size(X.r)==size(X.n)==size(X.p)==(r,r,n,nk) &&
+        size(diagonal)==(nz,nk) && length(X.U)==length(x)==nz &&
+        length(links)==nz-1 && nz>=2 && isodd(periods) && periods>=3 ||
+        throw(DimensionMismatch("матрицы на входе проверки кольца"))
+    1<=k<=nk && 1<=j<=n || throw(BoundsError(X.r,(:,:,j,k)))
+    grid = _field_annular_rule(chain,κ,p.wk,0)
+    slope = (diagonal[:,end]-diagonal[:,1])./last(κ)^2
+    energy = real(w.lower[w.centre[j]])
+    voltage = w.voltage
+    w.step>0 && isfinite(energy) && voltage==w.stride*w.step &&
+        all(>(0),(p.target_dimless,p.current_scale,p.energy_scale_eV,p.spin_degeneracy)) ||
+        throw(ArgumentError("неверные сдвиг или масштабы"))
+    # Для E используем неотрицательный параметр t = E_max - E,
+    # тогда у обеих осей один и тот же знак при D в M - tD.
+    radial = axis===:k2
+    lo,hi = radial ? (grid.faces[k]^2,grid.faces[k+1]^2) : (0.,w.step)
+    d = radial ? slope : ones(nz)
+    top = radial ? energy : energy+.5w.step
+    base = radial ? diagonal[:,1] : diagonal[:,k]
+    H = SymTridiagonal(base+X.U+voltage*(.5 .- x),links)
+    blocks = Matrix{ComplexF64}[]
+    rates = NTuple{2,Matrix{ComplexF64}}[]
+    for l in -(periods÷2):periods÷2
+        e = j+l*w.stride
+        A = Matrix{ComplexF64}((top+l*voltage)*I-H)
+        if 1<=e<=n
+            N,P = X.n[:,:,e,k],X.p[:,:,e,k]
+            A .-= frame*(X.r[:,:,e,k]-.5im*(N+P))*frame'
+        else
+            N,P = zeros(ComplexF64,r,r),zeros(ComplexF64,r,r)
+        end
+        push!(blocks,A)
+        push!(rates,(N,P))
+    end
+    blocks[1][1,1] -= left
+    blocks[end][end,end] -= right
+    # В интеграле по t = κ² уже есть dt/2. Для энергии вес кольца
+    # уже включает 1/(2π). Спектральная матрица нормирована на одно кольцо.
+    density = radial ? w.step/(2π) : p.wk[k]
+    scale = p.spin_degeneracy*density/(2π)
+    mass = density/(2π*p.wk[k])
+    return (;blocks,rates,frame,hop,d,lo,hi,axis,top,energy,voltage,links,p,scale,mass)
+end
+
+# Прямая подстановка в полные блоки БДД, без диагонализации и вычетов.
+# Из внешнего периода нужна только выходная строка обратной матрицы.
+function _annular_block!(A,block,t,d)
+    copyto!(A,block)
+    for i in eachindex(d)
+        A[i,i] -= t*d[i]
+    end
+    return A
+end
+
+function _annular_side(cell,t,side,A)
+    (;blocks,rates,d,frame,hop) = cell
+    n,m = length(blocks),length(d)
+    entry,exit = side==1 ? (1,m) : (m,1)
+    rows = side==1 ? (1:n÷2) : (n:-1:n÷2+2)
+    tail = zero(ComplexF64)
+    feeds = (0.,0.)
+    rhs = zeros(ComplexF64,m)
+    rhs[exit] = 1.
+    for i in rows
+        _annular_block!(A,blocks[i],t,d)
+        A[entry,entry] -= tail
+        y = transpose(lu!(A))\rhs
+        v = frame'*conj.(y)
+        feeds = ntuple(2) do c
+            hop^2*(real(dot(v,rates[i][c],v))+abs2(y[entry])*feeds[c])
+        end
+        tail = hop^2*y[exit]
+    end
+    return (;tail,feeds)
+end
+
+function _annular_sample(cell,t;check=false)
+    (;blocks,rates,d,frame) = cell
+    i = length(blocks)÷2+1
+    A = similar(blocks[i])
+    a,b = _annular_side(cell,t,1,A),_annular_side(cell,t,2,A)
+    _annular_block!(A,blocks[i],t,d)
+    A[1,1] -= a.tail
+    A[end,end] -= b.tail
+    G = inv(A)
+    W = G*frame
+    edges = G[:,[1,end]]
+    L,P = ntuple(2) do c
+        Y = Diagonal([a.feeds[c],b.feeds[c]])
+        (W*rates[i][c])*W'+(edges*Y)*edges'
+    end
+    flow(side,j) = imag(conj(side.tail)*real(L[j,j])+side.feeds[1]*G[j,j])
+    seams = (-flow(a,1),flow(b,length(d)))
+    energy = cell.axis===:k2 ? cell.energy : cell.top-t
+    value = _annular_observables(cell,G,L,P,seams,energy)
+    check || return value
+    # Для точной подстановки D=0. Величина D измеряет расхождение
+    # двух оценок L и P по отдельности. Она не корректирует ни одну из них.
+    D = im*(G-G')-L-P
+    boundary(side,j) = abs(imag(side.tail)*real(D[j,j])) +
+        abs((sum(side.feeds)+2imag(side.tail))*imag(G[j,j]))
+    seam_error = (-boundary(a,1),boundary(b,length(d)))
+    change = _annular_observables(cell,-.5im*D,D,D,seam_error,energy)
+    return _ResonanceSample(value,_resonance_norm(change))
+end
+
+function _annular_observables(cell,G,L,P,seams,energy)
+    (;p,frame,scale,rates,voltage,links,mass) = cell
+    profile = (scale/p.target_dimless)*real.(diag(L))
+    flow = [seams[1];links.*imag.(diag(L,1));seams[2]]
+    current = (2scale*p.current_scale)*flow
+    spectrum = (im*mass)*(frame'*(G-G')*frame)
+    n,h = rates[length(rates)÷2+1]
+    collision = real(dot(n,frame'*P*frame)-dot(h,frame'*L*frame))
+    power = scale*p.current_scale*p.energy_scale_eV*(energy-voltage/2)*collision
+    return (;number=sum(profile),profile,current,spectrum,power)
+end
+
+"""
+    linked_annular_resolution(ctx, X, k, j; κ, axis=:k2, depth=24, radius=2.5,
+        pole_tolerance=1e-8, method=:auto, kwargs...)
+
+Проверка одной ячейки вещественной оси БДД при фиксированных `U,r,n,p`.
+`k,j` — индексы с единицы в матрицах источников, `κ` — исходные
+безразмерные радиусы. При `axis=:k2` энергия фиксирована в центре,
+при `axis=:energy` фиксирован радиус исходного узла. Возвращает
+вклад в число и профиль в долях N₀, ток на всех гранях в А/см²,
+спектральную матрицу кольца и мощность в Вт/см² за период.
+`kwargs` передаются в [`linked_resonance_integral`](@ref).
+"""
+function linked_annular_resolution(ctx,X,k,j;κ,axis=:k2,depth=24,radius=2.5,
+        pole_tolerance=1.e-8,method=:auto,kwargs...)
+    cell = _annular_cell(ctx,X,k,j,κ,axis)
+    (;blocks,d,hop,lo,hi,top) = cell
+    if method===:auto
+        probe = _annular_poles(blocks,d,hop,lo,hi;depth,radius,tol=pole_tolerance)
+        poles,unresolved = probe.poles,probe.unresolved
+        # Отклонённые кандидаты не входят в знаменатель формулы.
+        # Их координаты служат дополнительными границами прямой проверки.
+        hints = [real(v.p) for v in probe.rejected if lo<real(v.p)<hi]
+    else
+        probe = nothing
+        poles,unresolved,hints = ComplexF64[],0,Float64[]
+    end
+    if axis===:energy
+        z = top .- poles
+        result = linked_resonance_integral(E->_annular_sample(cell,top-E;check=true),top-hi,top;
+            axis,method,poles=z,hints=top .- hints,unresolved,kwargs...)
+    else
+        result = linked_resonance_integral(t->_annular_sample(cell,t;check=true),lo,hi;
+            axis,method,poles,hints,unresolved,kwargs...)
+    end
+    index = hasproperty(ctx,:rule) ? ctx.rule.first+j-1 : nothing
+    return (;result...,k,j,index,cell.energy,probe,physical_validation=:pending)
+end
+
+"""
+    linked_annular_reference(ctx, X, k, j; κ, max_dimension=2048)
+
+Независимый интеграл по площади кольца на полной матрице конечной
+цепи. Требует устойчивого разложения и памяти порядка квадрата числа
+ячеек всей цепи. Сохраняет полюсы, обусловленность, невязку разложения
+и замыкание спектральной меры. Для локального контроля `axis=:k2`.
+"""
+function linked_annular_reference(ctx,X,k,j;κ,max_dimension=2048)
+    n,m = ctx.chain.periods,size(ctx.chain.frame,1)
+    max_dimension isa Int && 0<n*m<=max_dimension ||
+        throw(ArgumentError("превышен бюджет размерности матричной опоры"))
+    cell = _annular_cell(ctx,X,k,j,κ,:k2)
+    (;frame,blocks,hop,rates,d,lo,hi,energy) = cell
+    r = size(frame,2)
+    M = zeros(ComplexF64,n*m,n*m)
+    N,P = ntuple(_->zeros(ComplexF64,n*r,n*r),2)
+    for i in 1:n
+        offset = (i-1)*m
+        rows = offset+1:offset+m
+        cols = (i-1)*r+1:i*r
+        M[rows,rows] = blocks[i]
+        N[cols,cols],P[cols,cols] = rates[i]
+        if i>1
+            M[offset,offset+1] = M[offset+1,offset] = -hop
+        end
+    end
+    E = kron(Matrix{Float64}(I,n,n),frame)
+    start = (n÷2)*m
+    avg = _annular_resolvent(M,repeat(d,n),E,(N,P),start:start+m+1,lo,hi)
+    G = avg.G[2:end-1,2:end-1]
+    L,H = avg.kinetics
+    seams = (hop*imag(L[1,2]),hop*imag(L[end-1,end]))
+    inside(A) = view(A,2:m+1,2:m+1)
+    v = _annular_observables(cell,G,inside(L),inside(H),seams,energy)
+    spectrum = im*(avg.G-avg.G')
+    closure = norm(spectrum-L-H)/max(1.,norm(spectrum))
+    return (;value=_resonance_scale(v,(hi-lo)/2),avg.poles,avg.back,
+        avg.conditioning,closure,k,j,lo,hi,energy)
+end

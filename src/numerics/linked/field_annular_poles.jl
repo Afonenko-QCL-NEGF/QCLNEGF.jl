@@ -84,7 +84,7 @@ function _annular_poles(blocks,d,hop,lo,hi;depth=24,radius=2.5,tol=1.e-8)
     end
     F = eigen(H[1:used,1:used])
     good = NamedTuple[]
-    unresolved = 0
+    rejected = NamedTuple[]
     for (j,θ) in enumerate(F.values)
         iszero(θ) && continue
         p = z+h/θ
@@ -92,7 +92,7 @@ function _annular_poles(blocks,d,hop,lo,hi;depth=24,radius=2.5,tol=1.e-8)
         dist<=radius || continue
         r = abs(H[used+1,used]*F.vectors[end,j]/θ)
         if r>tol
-            unresolved += 1
+            push!(rejected,(;p,r,dist))
             continue
         end
         if imag(p)<=0
@@ -103,5 +103,5 @@ function _annular_poles(blocks,d,hop,lo,hi;depth=24,radius=2.5,tol=1.e-8)
     end
     sort!(good;by=x->x.dist)
     return (;poles=ComplexF64[t.p for t in good],error=Float64[t.r for t in good],
-        radius=Float64[t.dist for t in good],used,unresolved,z)
+        radius=Float64[t.dist for t in good],used,unresolved=length(rejected),rejected,z)
 end
