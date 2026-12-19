@@ -23,7 +23,8 @@ end
 
 # Тепловой полюс остаётся на прежних μ, U и моментах. Удлинение
 # не меняет фазу и узлы центрального окна.
-function _field_mass_zero(ctx,r,w,kT,g,plan,observe)
+function _field_mass_zero(ctx,r,w,kT,g,plan,observe;max_steps=72)
+    max_steps isa Int && max_steps>0 || throw(ArgumentError("неверный предел итераций опоры"))
     (;thermal,chain,basis,op,workers) = ctx
     z = w.upper
     H = _field_mass_pad(ctx.H0,g)
@@ -31,7 +32,7 @@ function _field_mass_zero(ctx,r,w,kT,g,plan,observe)
     fixed = _contour_scatter!(similar(H),plan,op,reg,true,workers)
     previous = nothing
     free = 0
-    for step in 1:72
+    for step in 1:max_steps
         sol = _field_chain(chain,basis,z,H,thermal.potential,r.step,0,workers;projected_only=true)
         fresh = _contour_scatter!(similar(H),plan,op,sol.green,false,workers)
         fresh .+= fixed

@@ -16,13 +16,15 @@ function _field_numerical(state)
         minimum(check.minimum_psd)>=-1e-10
 end
 
-function _field_equations(state)
-    b = state.currents.balance
-    return _field_numerical(state) &&
-        max(b.spread,b.seam_L1,b.continuity_L1,abs(b.collision_used),abs(b.collision_fresh))<=.05 &&
-        max(abs(b.energy_continuity),abs(b.seam_power),abs(b.field_plus_used),
-            abs(b.field_plus_fresh))<=5e-5
+function _field_balances(b)
+    particles = max(b.spread,b.seam_L1,b.continuity_L1,abs(b.collision_used),
+        abs(b.collision_fresh))<=.05
+    energy = max(abs(b.energy_continuity),abs(b.seam_power),abs(b.field_plus_used),
+        abs(b.field_plus_fresh))<=5e-5
+    return (;particles,energy)
 end
+
+_field_equations(state) = _field_numerical(state) && all(_field_balances(state.currents.balance))
 
 function _field_record(state,step,mode,free_count,prediction)
     (;charge,transfer,gauss,currents,errors,check,jump_error) = state

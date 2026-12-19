@@ -209,11 +209,16 @@ end
 
 function _field_free_checks(ctx,used,fresh,data)
     (;chain,basis,w,workers) = ctx
-    (;S,G,L,P) = data
     # Меняем только источник. Ретардированная матрица и потенциал
     # принадлежат измеряемому входу, включая оба конца цепи.
-    test = _field_chain(chain,basis,w.lower,S,used.U,w.step,w.stride,workers;
+    test = _field_chain(chain,basis,w.lower,data.S,used.U,w.step,w.stride,workers;
         sources=_field_sources(fresh,w),projected_only=true)
+    return _field_free_checks(ctx,used,fresh,data,test)
+end
+
+function _field_free_checks(ctx,used,fresh,data,test)
+    (;w,workers) = ctx
+    (;G,L,P) = data
     function residual(A,j)
         X = view(test.kinetics[j].green,:,:,w.centre,:)
         num = den = 0.

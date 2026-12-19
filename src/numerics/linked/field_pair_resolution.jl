@@ -43,13 +43,18 @@ end
         h=extend(X.h),U=copy(X.U))
 end
 
-function _field_pair_context(p,chain,thermal,op,rule,kT,stride,S,H,midS,X,workers;observe=identity)
+function _field_pair_context(p,chain,thermal,op,rule,kT,stride,S,H,midS,X,workers;
+        observe=identity,max_steps=72,require_upper::Bool=true)
     other=(;rule...,phase=0.)
     mw=_field_split_weights(other,thermal.mu,kT,0)
     plan=_contour_plan(op,other,mw.upper,thermal.mu,kT)
     basis=_field_frame(chain)
-    reference=_field_mass_zero((;thermal,chain,basis,op,workers,H0=H),other,mw,kT,0,plan,observe)
-    isnothing(reference) && error("нет независимого решения опоры")
+    reference=_field_mass_zero((;thermal,chain,basis,op,workers,H0=H),other,mw,kT,0,plan,observe;
+        max_steps)
+    if isnothing(reference)
+        require_upper && error("нет независимого решения опоры")
+        return nothing
+    end
     h2=_field_pair_half(rule)
     half=_field_context(p,chain,thermal,op,h2,kT,2stride,_field_pair_weave(midS,S),
         _field_pair_weave(reference.H,H),workers)
