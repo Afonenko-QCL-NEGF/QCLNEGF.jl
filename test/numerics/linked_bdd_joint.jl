@@ -43,9 +43,31 @@ end
     # опора и контакты не перестраиваются по полученному току.
     replay(x;kw...) = LT.linked_bdd_replay(p,chain,thermal,lower;args...,
         stride=1,workers=2,state=x,kw...)
+    κ = args.electrostatics.grids.κ
+    rule = (;length=size(state.r,3),pad=2)
+    estimate(c=chain,w=rule;kw...) = LT.linked_bdd_annular_plan(p,c,w;κ,kw...)
+    report = estimate(;workers=1)
+    @test report.method===:annular && report.source===:constant_in_ring
+    @test report.reference===:nodes && report.workers==1
+    @test diff(report.edges_k2)./(4π) ≈ p.wk
+    @test report.required_bytes==report.work_bytes+report.lines_bytes>0
+    bigchain = (;chain...,periods=101)
+    full = bigchain.periods*p.nz
+    compact = estimate(bigchain;workers=1)
+    expanded = estimate(bigchain;workers=1,max_dimension=full)
+    @test expanded.full && !compact.full && expanded.work_bytes>compact.work_bytes
+    @test expanded.lines_bytes==compact.lines_bytes
+    @test_throws ArgumentError estimate(bigchain;max_dimension=p.nz+23)
+    @test_throws ArgumentError estimate(;workers=0)
+    @test_throws ArgumentError estimate(;max_dimension=true)
+    @test_throws ArgumentError estimate(chain,(;rule...,pad=typemax(Int)))
+    @test_throws ArgumentError estimate((;chain...,periods=4))
+    @test_throws ArgumentError estimate((;chain...,diagonal=-chain.diagonal))
     @test_throws ArgumentError replay(state;annular_limit=64)
     @test_throws ArgumentError replay(state;mode=:annular,annular_limit=0)
     area = replay(state;mode=:annular)
+    @test area.annular_plan.edges_k2==report.edges_k2
+    @test area.annular_plan.max_dimension==area.annular.max_dimension==256
     @test area.changed===:annular && area.physical_validation===:pending
     @test iszero(area.transfer.amount) && area.check.r_identity<1.e-8
     @test all(v->v.method!==:pending,area.annular.lower)

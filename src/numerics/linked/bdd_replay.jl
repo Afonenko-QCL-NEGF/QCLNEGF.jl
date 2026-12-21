@@ -1,4 +1,55 @@
-export linked_bdd_replay
+export linked_bdd_replay, linked_bdd_annular_plan
+
+"""
+    linked_bdd_annular_plan(p, chain, rule; κ, max_dimension=256,
+        workers=Threads.nthreads(:default))
+
+Мера и дополнительная память операции `linked_bdd_replay` в режиме
+`:annular`. Радиусы κ в обратных единицах L₀, грани `edges_k2` в κ².
+Мера на спин равна Δ(κ²)/(4π). На обеих линиях Σ внутри кольца
+постоянна, нулевые опоры остаются узловыми.
+
+`required_bytes` оценивает дополнительные массивы относительно обычного
+шага. Учтены одновременные обращения с четырьмя инжекциями. JIT, память
+библиотек и хранение результатов наблюдателем в эту оценку не входят.
+При запрете полной цепи непрошедшие проекции останавливают измерение.
+"""
+function linked_bdd_annular_plan(p::LinkedProblem,chain,rule;κ,max_dimension=256,
+        workers=Threads.nthreads(:default))
+    (;nz,r,nk,wk) = p
+    (;periods) = chain
+    max_dimension isa Int && max_dimension>0 && periods isa Int && isodd(periods) &&
+        periods>=3 && rule.length isa Int && rule.length>0 && rule.pad isa Int && rule.pad>=0 ||
+        throw(ArgumentError("неверный план проверки площади БДД"))
+    size(chain.frame)==(nz,r) && size(chain.diagonal)==(nz,nk) ||
+        throw(DimensionMismatch("цепь и рама проверки площади БДД"))
+    radial = _field_annular_rule(chain,κ,wk,0)
+    m = big(nz)*periods
+    full = m<=max_dimension
+    # При недоступной прямой задаче нужны хотя бы два первых порядка.
+    full || max_dimension>=nz+2*12 ||
+        throw(ArgumentError("не помещаются два порядка проекции БДД"))
+    blocks = (big(rule.length)+2big(rule.pad))*nk
+    slots = _matsubara_resolvent_workers(workers,Int(min(blocks,typemax(Int))))
+    # Удерживаем прежнюю верхнюю линию, среднее, один узел квадратуры,
+    # проверочную нижнюю линию и отчёт для каждого участка с запасами.
+    lines = 16blocks*(8big(r)^2+16nz+16)+8*128big(nk)*(nz+3)
+    # В каждом потоке есть блоки периодов, оба контактных базиса и
+    # исключение торцов. Размер полной задачи учитывается только когда
+    # она разрешена. В проекции не более 64 столбцов с каждого края.
+    order = min(64,(max_dimension-nz)÷2)
+    dim = full ? m : big(nz)+2order
+    sources = full ? big(r)*periods : dim
+    contact = 16m*(6nz+4order+4r)
+    # M, C, V, W, K, обе стороны преобразования, итерационное уточнение,
+    # невязки, факторы источников и четыре исходные кинетики.
+    dense = 16*(14dim^2+5dim*sources+5sources^2)
+    work = slots*(contact+dense)
+    lines+work<=typemax(Int) || throw(ArgumentError("переполнение бюджета площади БДД"))
+    return (;method=:annular,source=:constant_in_ring,reference=:nodes,
+        edges_k2=radial.faces.^2,max_dimension,full,workers=slots,
+        lines_bytes=Int(lines),work_bytes=Int(work),required_bytes=Int(lines+work))
+end
 
 # Замена применяется ровно в одной точке графа вычисления. Нельзя
 # подменить результат, не оставив исходные операторы для прямого контроля.
@@ -110,9 +161,11 @@ function linked_bdd_replay(p::LinkedProblem,chain,thermal,lower;
             observe,observe_step,spectrum)
     end
     if mode===:annular
+        plan = linked_bdd_annular_plan(p,centred,rule;κ=electrostatics.grids.κ,
+            workers,max_dimension=something(annular_limit,256))
         step = _annular_step(ctx,state,electrostatics;
-            max_dimension=something(annular_limit,256),observe,measure)
-        return (;step...,changed=:annular)
+            max_dimension=plan.max_dimension,observe,measure)
+        return (;step...,changed=:annular,annular_plan=plan)
     end
     if mode===:step
         result = _bdd_replay_step(ctx,state,electrostatics,operator,measure)
