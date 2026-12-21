@@ -116,6 +116,17 @@ end
     end
     wrong = (;ref...,matrices=(;ref.matrices...,G=ref.matrices.G+I))
     @test isnothing(LT._annular_positive(cell,wrong,LT._CONTACT_LIMITS,1.e-8))
+    # Дополнительная узкая мода с нулевым весом в центре. Только
+    # разбиение меняется, контроль обеих кинетик сохраняется.
+    poles = [filter(z->cell.lo<=real(z)<=cell.hi,ref.poles); .135+2.e-10im]
+    panels(r) = LT._annular_positive_orders(cell,r,LT._CONTACT_LIMITS,1.e-8,poles,:panels,(12,16,32))
+    u = panels(bad)
+    @test !isnothing(u)
+    if !isnothing(u)
+        @test u.error.method===:panels && u.error.calls>u.n
+        @test maximum(map(LT._annular_distance,u.a.matrices,ref.matrices))<1.e-8
+    end
+    @test isnothing(panels(wrong))
 end
 
 @testset "Отказ короткой проекции и предел прямой опоры" begin

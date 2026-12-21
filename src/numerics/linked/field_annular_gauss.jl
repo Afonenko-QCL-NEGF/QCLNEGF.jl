@@ -3,20 +3,25 @@
 # https://arxiv.org/pdf/math/9307223
 # На u ∈ [0,1] строим правило для du / |D(u)|² и возвращаем множитель
 # |D|² на узлах. Сложная квадратура ниже применяется только к скалярам.
-function _annular_support(poles,probe)
-    cuts = Float64[0,1]
+function _annular_cuts(poles,lo,hi)
+    cuts = Float64[lo,hi]
+    h = hi-lo
     for z in poles
-        a = clamp(real(z),0.,1.)
+        a = clamp(real(z),lo,hi)
         width = abs(z-a)
-        width>=128eps(Float64) || throw(ArgumentError("неразрешимый полюс"))
+        width>=128eps(Float64)*h || throw(ArgumentError("неразрешимый полюс"))
         push!(cuts,a)
-        while width<1
-            a>width && push!(cuts,a-width)
-            1-a>width && push!(cuts,a+width)
+        while width<h
+            a-lo>width && push!(cuts,a-width)
+            hi-a>width && push!(cuts,a+width)
             width *= 3
         end
     end
-    sort!(unique!(cuts))
+    return sort!(unique!(cuts))
+end
+
+function _annular_support(poles,probe)
+    cuts = _annular_cuts(poles,0.,1.)
     u,w = Float64[],Float64[]
     for i in 2:length(cuts)
         l = cuts[i-1]
@@ -27,6 +32,51 @@ function _annular_support(poles,probe)
         end
     end
     return u,w
+end
+
+# Запасная составная формула. Для узкой линии далеко от t=0 даже
+# округление lo+h*x заметно сдвигает узел в единицах ширины. Интегрируем
+# полиномы Лежандра на тех узлах, на которых действительно обратим БДД.
+function _annular_panel_rule(p,lo,hi,n)
+    0<=lo<hi && isfinite(hi) && 0<length(p)<64 && n in (12,16,32) &&
+        all(z->isfinite(z) && lo<=real(z)<=hi && imag(z)>0,p) ||
+        throw(ArgumentError("неверная область составной квадратуры"))
+    cuts = _annular_cuts(p,lo,hi)
+    x = gauss_rule(n).nodes
+    P = ones(n,n)
+    rhs = zeros(n)
+    rhs[1] = 1
+    nodes,weights = Float64[],Float64[]
+    for i in 2:length(cuts)
+        a,b = cuts[i-1],cuts[i]
+        h = (b-a)/2
+        t = @. a+h*(x+1)
+        a<first(t) && last(t)<b && all(>(0),diff(t)) ||
+            throw(ArgumentError("недостаточно представимых узлов"))
+        for j in eachindex(t)
+            y = (t[j]-a)/h-1
+            P[2,j] = y
+            for k in 2:n-1
+                P[k+1,j] = ((2k-1)*y*P[k,j]-(k-1)*P[k-1,j])/k
+            end
+        end
+        w = P\rhs
+        all(isfinite,w) && all(>(0),w) && norm(P*w-rhs,Inf)<=128eps(Float64) ||
+            throw(ArgumentError("не подтверждены положительные веса участка"))
+        append!(nodes,t)
+        append!(weights,((b-a)/(hi-lo)).*w)
+    end
+    g,K = _annular_factors(p,lo,hi)
+    V = inv.(p .- transpose(nodes))
+    kernels = (V.*transpose(weights))*V'
+    # Каждая пара имеет собственный масштаб. Широкая линия не должна
+    # теряться в норме ядра с одной очень узкой линией.
+    h = hi-lo
+    check = max(abs(sum(weights)-1),
+        maximum(abs.(V*weights-g)./max.(1/h,abs.(g))),
+        maximum(abs.(kernels-K)./max.(1/h^2,abs.(K))))
+    check<=1.e-9 || throw(ArgumentError("не подтверждены моменты участков, ошибка $check"))
+    return (;nodes,weights,check)
 end
 
 function _annular_gauss(p,lo,hi,n;probe=gauss_rule(32))

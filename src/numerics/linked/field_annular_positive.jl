@@ -62,14 +62,23 @@ end
 function _annular_positive(cell,ref,limits,rtol)
     (;lo,hi) = cell
     poles = filter(z->lo<=real(z)<=hi,ref.poles)
+    v = _annular_positive_orders(cell,ref,limits,rtol,poles,:rational,(8,16,32,64))
+    !isnothing(v) && return v
+    0<length(poles)<64 || return nothing
+    return _annular_positive_orders(cell,ref,limits,rtol,poles,:panels,(12,16,32))
+end
+
+function _annular_positive_orders(cell,ref,limits,rtol,poles,method,orders)
+    (;lo,hi) = cell
     prior = nothing
-    for n in (8,16,32,64)
-        length(poles)<n || continue
+    for n in orders
+        method===:rational && length(poles)>=n && continue
         rule = try
-            _annular_gauss(poles,lo,hi,n)
+            method===:rational ? _annular_gauss(poles,lo,hi,n) : _annular_panel_rule(poles,lo,hi,n)
         catch ex
-            ex isa ArgumentError || rethrow()
-            return nothing
+            ex isa Union{ArgumentError,LinearAlgebra.SingularException} || rethrow()
+            prior = nothing
+            continue
         end
         q = _annular_port_average(cell,rule)
         a = _annular_observe_average(cell,q.G,Base.tail(values(q)),ref)
@@ -84,7 +93,8 @@ function _annular_positive(cell,ref,limits,rtol)
             scalar = max(_resonance_score(diff,limits),_resonance_score(anchor,limits))
             if scalar<=1 && max(maximum(matrices),g,spectral,skew,prior.closure,a.closure,
                     rule.check)<=rtol
-                return (;a,n,error=(;diff,anchor,matrices,g,spectral,skew,rule.check))
+                return (;a,n,error=(;diff,anchor,matrices,g,spectral,skew,rule.check,
+                    method,calls=length(rule.nodes)))
             end
         end
         prior = a

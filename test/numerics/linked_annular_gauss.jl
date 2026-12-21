@@ -26,6 +26,28 @@ import QCLNEGF.LinkedTransport as LT
         @test_throws ArgumentError LT._annular_gauss(poles,lo,hi,8)
     end
 end
+@testset "Представимые узлы узких линий вдали от нуля" begin
+    lo,hi = 32.49,36.
+    p = [34.304880301120114+1.57296649e-9im,34.58465+.40397im,
+        35.0972308707468+1.12004586e-9im,35.12532+.74995im]
+    for n in (12,16,32)
+        q = LT._annular_panel_rule(p,lo,hi,n)
+        @test q.check<=1.e-9
+        @test length(q.nodes)>n && all(>(0),q.weights)
+        @test lo<first(q.nodes)<last(q.nodes)<hi && all(>(0),diff(q.nodes))
+        y = (q.nodes .-lo)./(hi-lo)
+        @test all(j->abs(sum(q.weights.*y.^j)-1/(j+1))<2.e-13,0:n-1)
+        for z in p
+            a = (log(z-lo)-log(z-hi))/(hi-lo)
+            @test sum(q.weights./(z .- q.nodes))≈a rtol=2.e-10
+            @test sum(q.weights./abs2.(z .- q.nodes))≈-imag(a)/imag(z) rtol=2.e-10
+        end
+    end
+    for poles in (ComplexF64[],[lo+0im],[34+1.e-15im],[34-.1im],[hi+1+.1im])
+        @test_throws ArgumentError LT._annular_panel_rule(poles,lo,hi,16)
+    end
+    @test_throws ArgumentError LT._annular_panel_rule([1.e15+.05+.002im],1.e15,1.e15+1,12)
+end
 @testset "Обратная цепь и ритцевы значения" begin
     d,h = [.12,.24,.31],-.01
     A = [.05+.03im .014im -.02;-.014im .16+.023im .016;-.02 .016 .07+.088im]
