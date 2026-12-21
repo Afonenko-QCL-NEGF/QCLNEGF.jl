@@ -1,0 +1,80 @@
+module LinkedAnnularContactsTests
+include("../support/common.jl")
+import QCLNEGF.LinkedTransport as LT
+
+# Комплексные несимметричные элементы и разные N,P различают сопряжение
+# и транспонирование. Сдвиг вдоль цепи даёт разные плечи в поле.
+function contact_case(;periods=33,hop=-.065,stride=0)
+    κ = [0.,1.]
+    chain = (;frame=Matrix{Float64}(I,2,2),diagonal=[.1 .85;.2 1.1],
+        links=[-.047],x=[.25,.75],periods,hop,left=-.1,right=-.06)
+    n = 41
+    w = (;lower=complex.(.01 .* collect(0:n-1)),step=.01,centre=1:n,stride,
+        voltage=.01stride)
+    p = (;wk=[.25,.75]./(4π),spin_degeneracy=2.,target_dimless=.02,
+        current_scale=1.e3,energy_scale_eV=.1,nz=2,nk=2,r=2)
+    rep(A) = repeat(complex.(A),1,1,n,2)
+    X = (;r=rep([0. .013im;-.013im .001]),n=rep([.04 .012im;-.012im .035]),
+        p=rep([.015 -.007;-.007 .05]),U=[.001,-.002])
+    return (;p,chain,w),X,κ
+end
+
+@testset "Оба контакта, интеграл и прямая подстановка" begin
+    for stride in (-1,0,1)
+        ctx,X,κ = contact_case(;stride)
+        k,j = 1,21
+        cell = LT._annular_cell(ctx,X,k,j,κ,:k2)
+        ref = LT._annular_full(cell)
+        a = LT.linked_annular_contacts(ctx,X,k,j;κ,orders=(22,26,30,31))
+        @test a.accepted && a.physical_validation===:pending
+        @test a.method===:contacts && a.reason===:tolerance
+        @test a.closure<1.e-10
+        for key in (:G,:L,:P)
+            @test size(a.matrices[key])==(4,4)
+            @test a.matrices[key]≈ref.matrices[key] rtol=1.e-8
+        end
+        for key in keys(a.value)
+            @test norm(a.value[key]-ref.value[key])<=LT._CONTACT_LIMITS[key]
+        end
+        @test !isnothing(a.error) && a.error.sampled.current<1.e-6
+        @test minimum(eigvals(Hermitian(a.matrices.L))) > -1.e-12
+        @test minimum(eigvals(Hermitian(a.matrices.P))) > -1.e-12
+        # Альтернативная прямая квадратура не использует спектральные множители.
+        rule = LT.gauss_rule(96)
+        v = mapreduce(LT._resonance_add,eachindex(rule.nodes)) do i
+            h = cell.hi-cell.lo
+            t = cell.lo+.5h*(1+rule.nodes[i])
+            LT._resonance_scale(LT._annular_sample(cell,t),.25h*rule.weights[i])
+        end
+        @test v.current≈a.value.current atol=1.e-8
+        @test v.profile≈a.value.profile atol=1.e-10
+        @test v.spectrum≈a.value.spectrum atol=1.e-10
+    end
+end
+
+@testset "Отказ короткой проекции и предел прямой опоры" begin
+    ctx,X,κ = contact_case(;stride=1)
+    probe(;kwargs...) = LT.linked_annular_contacts(ctx,X,1,21;κ,kwargs...)
+    short = probe(;orders=(1,2),max_dimension=6)
+    @test !short.accepted && short.reason===:order && short.fallback===:dimension
+    @test short.error.diff.current>1.e-6
+    @test short.closure<1.e-10
+    a = probe(;orders=(1,2))
+    @test a.accepted && a.method===:full && a.fallback===:order
+    ref = LT.linked_annular_reference(ctx,X,1,21;κ)
+    @test a.value.current≈ref.value.current
+    @test norm(short.value.current-ref.value.current,Inf)>1.e-5
+    b = probe(;max_dimension=3)
+    @test !b.accepted && isnothing(b.value) && b.reason===:dimension
+    for args in ((;orders=(2,2)),(;orders=(2,1)),(;orders=(0,2)),
+            (;atol=-1.),(;matrix_rtol=0.),(;max_dimension=0))
+        @test_throws ArgumentError probe(;args...)
+    end
+    u,x,q = contact_case(;periods=3)
+    @test LT.linked_annular_contacts(u,x,1,21;κ=q).fallback===:small
+    u,x,q = contact_case(;hop=0.)
+    h = LT.linked_annular_contacts(u,x,1,21;κ=q)
+    @test h.accepted && h.fallback===:breakdown && h.method===:full
+    @test iszero(h.value.current[1]) && iszero(h.value.current[end])
+end
+end

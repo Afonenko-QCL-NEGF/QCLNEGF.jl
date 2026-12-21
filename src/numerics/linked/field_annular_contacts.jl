@@ -1,0 +1,201 @@
+# Связь между соседними периодами БДД имеет ранг один. В выходную
+# строку G входит столбец сопряжённой резольвенты от узла контакта.
+# Вначале строим комплексно-сопряжённый базис, используя тот же ход
+# исключения, что и при поиске полюсов. Порядок ячеек в обеих цепях прямой.
+function _annular_contact_basis(cell,side,order)
+    (;blocks,hop,d,lo,hi) = cell
+    m,b = length(d),length(blocks)÷2
+    periods = side==1 ? (1:b) : (b+2:2b+1)
+    port = side==1 ? b*m : 1
+    z = lo+(hi-lo)*(.5-.125im)
+    action! = _annular_inverse(transpose.(blocks[periods]),d,hop,z)
+    V = zeros(ComplexF64,m*b,order)
+    V[port,1] = 1.
+    tmp = zeros(ComplexF64,order)
+    for j in 2:order
+        y = view(V,:,j)
+        action!(y,view(V,:,j-1))
+        scale = norm(y)
+        basis = view(V,:,1:j-1)
+        w = view(tmp,1:j-1)
+        for rep in 1:2
+            mul!(w,basis',y)
+            mul!(y,basis,w,-1.,1.)
+        end
+        β = norm(y)
+        # Малый вектор сам по себе не доказывает инвариантность подпространства.
+        β>128eps(Float64)*scale || return nothing
+        y ./= β
+    end
+    # В метрике D столбцы W ортонормированы, первый точно сохраняет
+    # значение на физической границе, у остальных оно равно нулю.
+    W = conj!(V)
+    W ./= repeat(sqrt.(d),b)
+    return (;W,periods,amplitude=real(W[port,1]))
+end
+
+# Одна конгруэнция применяется к M, N и P. В частности, первая граница
+# левого плеча и последняя правого сохраняют исходные концевые условия.
+function _annular_contact_projection(cell,basis)
+    (;W,periods,amplitude) = basis
+    (;frame,blocks,rates,d,hop) = cell
+    m,k = length(d),size(W,2)
+    M = zeros(ComplexF64,k,k)
+    sources = ntuple(_->zeros(ComplexF64,k,k),length(first(rates)))
+    tmp = similar(W,m,k)
+    Z = similar(W,size(frame,2),k)
+    prod = similar(Z)
+    for (l,i) in enumerate(periods)
+        q = (l-1)*m
+        B = view(W,q+1:q+m,:)
+        mul!(tmp,blocks[i],B)
+        mul!(M,B',tmp,1.,1.)
+        if l>1
+            for j in 1:k, a in 1:k
+                M[a,j] -= hop*(conj(W[q,a])*W[q+1,j]+conj(W[q+1,a])*W[q,j])
+            end
+        end
+        mul!(Z,frame',B)
+        for (src,rate) in zip(sources,rates[i])
+            mul!(prod,rate,Z)
+            mul!(src,Z',prod,1.,1.)
+        end
+    end
+    return (;M,sources,amplitude)
+end
+
+# Вложенные порядки берутся из первых k столбцов уже построенного базиса.
+function _annular_contact_matrices(cell,sides,k)
+    (;frame,blocks,rates,d,hop) = cell
+    m,a = length(d),length(blocks)÷2+1
+    n = m+2k
+    mid = k+1:k+m
+    M = zeros(ComplexF64,n,n)
+    M[mid,mid] = blocks[a]
+    sources = map(rates[a]) do rate
+        A = zeros(ComplexF64,n,n)
+        A[mid,mid] = (frame*rate)*frame'
+        A
+    end
+    for (side,part) in enumerate(sides)
+        ix = side==1 ? (1:k) : (k+m+1:n)
+        j = side==1 ? first(mid) : last(mid)
+        M[ix,ix] = view(part.M,1:k,1:k)
+        M[j,first(ix)] = M[first(ix),j] = -hop*part.amplitude
+        for (dst,src) in zip(sources,part.sources)
+            dst[ix,ix] = view(src,1:k,1:k)
+        end
+    end
+    rows = [1;mid;k+m+1]
+    amplitudes = [sides[1].amplitude;ones(m);sides[2].amplitude]
+    return (;M,sources,rows,amplitudes,d=[ones(k);d;ones(k)])
+end
+
+function _annular_contact_integral(cell,pencil)
+    (;M,d,sources,rows,amplitudes) = pencil
+    avg = _annular_resolvent(M,d,Matrix{Float64}(I,size(M)),sources,rows,cell.lo,cell.hi)
+    back(A) = amplitudes .* A .* transpose(amplitudes)
+    return _annular_observe_average(cell,back(avg.G),map(back,avg.kinetics),avg)
+end
+
+# Независимый контроль между узлами. В полном операторе используется
+# исключение от стенок, в уменьшенном — прямое решение без разложения по полюсам.
+function _annular_contact_check(cell,pencil,t,ref)
+    (;M,d,sources,rows,amplitudes) = pencil
+    rhs = zeros(ComplexF64,size(M,1),length(rows))
+    for (j,i) in enumerate(rows)
+        rhs[i,j] = amplitudes[j]
+    end
+    H = ((M-t*Diagonal(d))'\rhs)'
+    G = H*rhs
+    L,P = map(A->(H*A)*H',sources)
+    seams = (cell.hop*imag(L[1,2]),cell.hop*imag(L[end-1,end]))
+    inside(A) = view(A,2:size(A,1)-1,2:size(A,2)-1)
+    v = _annular_observables(cell,inside(G),inside(L),inside(P),seams,cell.energy)
+    return _resonance_norm(_resonance_scale(_resonance_sub(v,ref),(cell.hi-cell.lo)/2))
+end
+
+const _CONTACT_LIMITS = (;number=1.e-10,profile=1.e-10,current=1.e-6,spectrum=1.e-6,power=5.e-5)
+
+function _annular_contact_result(a,accepted,reason,order,error,method,fallback)
+    return (;accepted,reason,method,order,error,fallback,
+        value=isnothing(a) ? nothing : a.value,
+        matrices=isnothing(a) ? nothing : a.matrices,
+        closure=isnothing(a) ? nothing : a.closure,
+        conditioning=isnothing(a) ? nothing : a.conditioning,
+        back=isnothing(a) ? nothing : a.back,physical_validation=:pending)
+end
+
+function _annular_contacts(cell;orders=(8,12,16,24),atol=_CONTACT_LIMITS,
+        matrix_rtol=1.e-8,max_dimension=256)
+    m = length(cell.d)
+    full = m*length(cell.blocks)
+    max_dimension isa Int && max_dimension>0 && 0<matrix_rtol<1 &&
+        (orders isa Tuple || orders isa AbstractVector) && length(orders)>=2 &&
+        all(k->k isa Int && 0<k<=typemax(Int)÷2,orders) &&
+        issorted(orders) && allunique(orders) ||
+        throw(ArgumentError("неверная размерность или допуск проекции"))
+    limits = _resonance_limit(map(zero,_CONTACT_LIMITS),atol,0.)
+    function direct(reason,k=0,err=nothing,prev=nothing)
+        if full>max_dimension
+            return _annular_contact_result(prev,false,reason,k,err,:contacts,:dimension)
+        end
+        a = _annular_full(cell)
+        ok = a.closure<=matrix_rtol
+        return _annular_contact_result(a,ok,ok ? :full : :closure,k,err,:full,reason)
+    end
+    # Размер уже доступной полной задачи не увеличиваем проекцией.
+    full<=m+2min(first(orders),full) && return direct(:small)
+    steps = filter(k->k<=(min(max_dimension,full-1)-m)÷2,orders)
+    length(steps)>=2 || return direct(:dimension)
+    bases = map(i->_annular_contact_basis(cell,i,last(steps)),(1,2))
+    any(isnothing,bases) && return direct(:breakdown)
+    sides = map(b->_annular_contact_projection(cell,b),bases)
+    t = cell.lo+.6317*(cell.hi-cell.lo)
+    ref = _annular_sample(cell,t)
+    previous = err = nothing
+    for k in steps
+        pencil = _annular_contact_matrices(cell,sides,k)
+        a = try
+            _annular_contact_integral(cell,pencil)
+        catch ex
+            ex isa Union{ArgumentError,LinearAlgebra.SingularException} || rethrow()
+            return direct(:decomposition,k,err,previous)
+        end
+        if !isnothing(previous)
+            diff = _resonance_norm(_resonance_sub(a.value,previous.value))
+            relative(x,y) = norm(x-y)/max(norm(x),norm(y),eps(Float64))
+            matrices = map(relative,a.matrices,previous.matrices)
+            sampled = _annular_contact_check(cell,pencil,t,ref)
+            err = (;diff,matrices,sampled)
+            if max(_resonance_score(diff,limits),_resonance_score(sampled,limits))<=1 &&
+                    max(maximum(matrices),a.closure,previous.closure)<=matrix_rtol
+                return _annular_contact_result(a,true,:tolerance,k,err,:contacts,nothing)
+            end
+        end
+        previous = a
+    end
+    return direct(:order,last(steps),err,previous)
+end
+
+"""
+    linked_annular_contacts(ctx, X, k, j; κ, orders=(8,12,16,24),
+        atol, matrix_rtol=1e-8, max_dimension=256)
+
+Локальный интеграл вещественной линии по площади кольца на входе БДД.
+Центральный период целиком сохраняется. Оба плеча проецируются из узлов
+их стыков. Сравниваются два последовательных порядка и прямая подстановка
+между узлами. При отказе используется полная опора, если она помещается
+в предел размерности матрицы `max_dimension`. Проверяйте `accepted`.
+
+`value` имеет единицы и меру [`linked_annular_reference`](@ref). В
+`matrices` возвращаются средние по кольцу `G,L,P` без веса площади,
+включая по одному узлу за обеими границами центрального периода.
+`error` содержит индикаторы изменения проекции до возврата на опору.
+Совпадение двух порядков не гарантирует обнаружения скрытой линии.
+"""
+function linked_annular_contacts(ctx,X,k,j;κ,kwargs...)
+    cell = _annular_cell(ctx,X,k,j,κ,:k2)
+    a = _annular_contacts(cell;kwargs...)
+    return (;a...,k,j,cell.lo,cell.hi,cell.energy)
+end

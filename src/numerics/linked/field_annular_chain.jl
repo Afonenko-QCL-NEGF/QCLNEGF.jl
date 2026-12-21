@@ -188,7 +188,13 @@ function linked_annular_reference(ctx,X,k,j;κ,max_dimension=2048)
     max_dimension isa Int && 0<n*m<=max_dimension ||
         throw(ArgumentError("превышен бюджет размерности матричной опоры"))
     cell = _annular_cell(ctx,X,k,j,κ,:k2)
-    (;frame,blocks,hop,rates,d,lo,hi,energy) = cell
+    a = _annular_full(cell)
+    return (;a.value,a.poles,a.back,a.conditioning,a.closure,k,j,cell.lo,cell.hi,cell.energy)
+end
+
+function _annular_full(cell)
+    (;frame,blocks,hop,rates,d,lo,hi) = cell
+    n,m = length(blocks),length(d)
     r = size(frame,2)
     M = zeros(ComplexF64,n*m,n*m)
     N,P = ntuple(_->zeros(ComplexF64,n*r,n*r),2)
@@ -205,13 +211,19 @@ function linked_annular_reference(ctx,X,k,j;κ,max_dimension=2048)
     E = kron(Matrix{Float64}(I,n,n),frame)
     start = (n÷2)*m
     avg = _annular_resolvent(M,repeat(d,n),E,(N,P),start:start+m+1,lo,hi)
-    G = avg.G[2:end-1,2:end-1]
-    L,H = avg.kinetics
+    return _annular_observe_average(cell,avg.G,avg.kinetics,avg)
+end
+
+# Физические строки в порядке «левый сосед, центр целиком, правый сосед».
+# Среднее матриц не содержит вес площади, вклад в наблюдаемые содержит.
+function _annular_observe_average(cell,G,kinetics,avg)
+    (;hop,lo,hi,energy) = cell
+    L,H = kinetics
     seams = (hop*imag(L[1,2]),hop*imag(L[end-1,end]))
-    inside(A) = view(A,2:m+1,2:m+1)
-    v = _annular_observables(cell,G,inside(L),inside(H),seams,energy)
-    spectrum = im*(avg.G-avg.G')
+    inside(A) = view(A,2:size(A,1)-1,2:size(A,2)-1)
+    v = _annular_observables(cell,inside(G),inside(L),inside(H),seams,energy)
+    spectrum = im*(G-G')
     closure = norm(spectrum-L-H)/max(1.,norm(spectrum))
     return (;value=_resonance_scale(v,(hi-lo)/2),avg.poles,avg.back,
-        avg.conditioning,closure,k,j,lo,hi,energy)
+        avg.conditioning,closure,matrices=(;G,L,P=H))
 end
