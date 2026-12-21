@@ -58,6 +58,13 @@ end
         @test norm(reference.anti)>1.e-6
         @test changed.line.anti≈reference.anti rtol=2.e-10
         @test iszero(changed.line.anti[:,setdiff(axes(reference.anti,2),w.centre),:])
+        # Соседние исполнители одновременно переходят к разным k.
+        # Сопоставляем и матрицы, и строки до проекции в раму.
+        for workers in (2,4)
+            parallel = LT._annular_lower((;c...,workers),X,κ;extra=Y)
+            @test parallel.report==test.report
+            @test parallel.line==test.line
+        end
         for key in (:green,:diagonal,:anti)
             @test got.line[key]≈expected[key] rtol=2.e-10
             @test test.line[key]≈expected[key] rtol=2.e-10

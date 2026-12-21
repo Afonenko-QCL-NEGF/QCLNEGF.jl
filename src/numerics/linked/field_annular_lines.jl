@@ -74,8 +74,9 @@ function _annular_lower(ctx,X,κ;extra=nothing,max_dimension=256,
     out = _field_chain_output(nz,r,n,nk,nkin,false,false)
     pending = (;method=:pending,order=0,reason=:pending,fallback=:none,closure=Inf)
     report = fill(pending,n,nk)
-    function evaluate(row,steps,limit)
-        k,e = cld(row,n),mod1(row,n)
+    # k и e передаются по значению. Индексы отдельного участка
+    # не должны захватывать переменные диагностики отказа между потоками.
+    function evaluate(row,k,e,steps,limit)
         j = e-first(w.centre)+1
         cell = _annular_cell(ctx,X,k,j,κ,:k2;padded=true,rule)
         a = _annular_contacts(_annular_extra(cell,w,k,j,extra);
@@ -95,7 +96,8 @@ function _annular_lower(ctx,X,κ;extra=nothing,max_dimension=256,
         slots = _matsubara_resolvent_workers(workers,count)
         N._production_worker_ranges!(slots,slots;nested=true) do slot,_,_
             for idx in slot:slots:count
-                evaluate(ids[idx],steps,limit)
+                row = ids[idx]
+                evaluate(row,cld(row,n),mod1(row,n),steps,limit)
             end
         end
         filter!(i->report[i].method===:pending,ids)
@@ -103,8 +105,8 @@ function _annular_lower(ctx,X,κ;extra=nothing,max_dimension=256,
         isempty(ids) && return (;line=_field_chain_valid(out),report)
     end
     i = first(ids)
-    k,j = cld(i,n),mod1(i,n)-first(w.centre)+1
-    throw(ArgumentError("не проверены $(length(ids)) участков, первый k=$k, j=$j, $(report[i].reason)"))
+    failed_k,failed_j = cld(i,n),mod1(i,n)-first(w.centre)+1
+    throw(ArgumentError("не проверены $(length(ids)) участков, первый k=$failed_k, j=$failed_j, $(report[i].reason)"))
 end
 
 function _annular_upper_mean(ctx,X,κ,order)
