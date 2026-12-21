@@ -30,6 +30,7 @@ LinkedTransport.LinkedProblem
 LinkedTransport.LocalCollisionKernels
 LinkedTransport.linked_reference_geometry
 LinkedTransport.linked_sheet_profiles
+LinkedTransport.linked_impurity_debye_nm_inv
 LinkedTransport.linked_gauss_radial
 LinkedTransport.linked_reference_kernels
 LinkedTransport.linked_reference_problem
@@ -52,6 +53,51 @@ LinkedTransport.linked_equilibrium_problem
 LinkedTransport.linked_equilibrium
 LinkedTransport.linked_free_step
 ```
+
+## Экранирование и периоды доноров
+
+Ключ `impurity_model` у `linked_reference_kernels`, `linked_bdd_axes`,
+`linked_bdd_quadrature_plan` и `linked_bdd_quadrature` выбирает модель
+ионизованных примесей. По умолчанию действует `:single_2d`. В ней
+источники принадлежат расчётному периоду, а зависимость потенциала
+от переданного импульса q равна exp(−q|x−d|)/(q+q_s).
+
+В варианте `:periodic_debye` доноры всех периодов независимы.
+Для ионизованной дозы N₀, длины периода L и температуры решётки T
+обратная длина экранирования определяется равенством
+λ² = e²N₀/(ε₀ ε_s L k_B T). Входы q_s и qᴸᴼ_s на λ не влияют.
+Канал LO сохраняет своё экранирование. Ниже q и Q выражены в 1/L₀,
+расстояния в L₀, а доза N_d каждой ячейки в м⁻². При Q² = q² + (λL₀)²
+используется безразмерная ковариация
+
+```math
+C_{xy}(q) =
+\left(\frac{e^2}{2\varepsilon_0\varepsilon_s E_0 Q}\right)^2
+\sum_d N_d \sum_{n\in\mathbb Z}
+\exp\left[-Q\left(|x-d-nL|+|y-d-nL|\right)\right].
+```
+
+Для n ≥ 1 и n ≤ −1 суммы геометрические со знаменателем
+1 − exp(−2QL). Это сумма ковариаций отдельных доноров. Оба конца
+пространственного блока остаются в одном расчётном периоде. При переносе
+начала периода сохраняются диагональ и блоки пар точек, которые сместились
+совместно. Межпериодная самоэнергия здесь по-прежнему отсутствует.
+См. [Nelander и Wacker, формулы 8, 12 и 13](https://arxiv.org/pdf/0908.4159#page=3)
+о статическом трёхмерном экранировании.
+
+Обе модели допускают `impurity_radial=:node` и `:cell_pair`. Парное
+среднее нормировано на площади обоих колец. Вес k dk/(2π) применяется
+один раз при свёртке. При изменении границ колец пересоберите парное ядро.
+В периодической модели `restrict_linked_radial` отвергает такой перенос.
+Выбор `ifr_vertex` независим от модели примесей.
+
+При явном `:periodic_debye` план содержит `options.impurity_model` и
+`axes.impurity_debye_nm_inv`. На выходе `linked_bdd_axes` и в
+`report.axes` проверяйте `impurity.model` и `impurity.debye_nm_inv`.
+В ядре, состоянии Мацубары, нижней опоре и контрольной точке поля
+проверяются `impurity_model` и `impurity_debye_nm_inv` в нм⁻¹.
+Для прежней модели в планах, осях и состояниях этих ключей нет.
+При изменении модели и экрана заново получите тепловое равновесие.
 
 ## Шероховатость на реальной сетке
 

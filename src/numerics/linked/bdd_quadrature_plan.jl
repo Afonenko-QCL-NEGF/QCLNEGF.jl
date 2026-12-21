@@ -54,13 +54,16 @@ end
     linked_bdd_quadrature_plan(p,s,g,base; rank,max_bytes=typemax(Int),
         cutoff=19u"meV",vertex=:cell,nangle=32,order=16,phase_limit=8.,
         workers=1,roughness=:gaussian,lo_longitudinal=:axis,impurity_radial=:node,
-        ifr_vertex=:amplitude,
+        ifr_vertex=:amplitude,impurity_model=:single_2d,
         grid=:standard,atol=1e-12,rtol=1e-6,max_depth=2,impurity_order=24,controls=(;))
 
 Подготовить неизменяемый план пяти каналов без построения ковариаций.
 `ifr_vertex=:local_product` интерполирует произведение огибающих на
 каждой границе. По умолчанию `:amplitude` интерполирует каждую из них
 отдельно. `roughness` задаёт спектр в плоскости для обоих вариантов.
+`impurity_model=:periodic_debye` включает все периоды с объёмным
+экранированием для обеих мер `impurity_radial`. Обратная длина в нм⁻¹
+входит в `axes.impurity_debye_nm_inv`. Для `:single_2d` метка отсутствует.
 `base` включает LO, примеси, шероховатость и сплав, место упругой акустики
 занимает неупругая LA. `controls` задаёт отдельные пределы интегралов
 `lo_angle,lo_qz,la_angle,la_qz,impurity,ifr` через поля `initial,maximum,
@@ -71,12 +74,13 @@ atol,rtol,max_depth`. Для аналитического LO настройка 
 function linked_bdd_quadrature_plan(p,s,g,base;rank,max_bytes=typemax(Int),
         cutoff=19u"meV",vertex=:cell,nangle=32,order=16,phase_limit=8.,
         workers=1,roughness=:gaussian,lo_longitudinal=:axis,impurity_radial=:node,
-        ifr_vertex=:amplitude,
+        ifr_vertex=:amplitude,impurity_model=:single_2d,
         grid=:standard,atol=1.e-12,rtol=1.e-6,max_depth=2,impurity_order=24,controls=(;))
     base.LO && !base.acoustic && base.impurity && base.IFR && base.alloy ||
         throw(ArgumentError("нужны четыре канала и свободное место неупругой LA"))
     nz,nk,ne = length(g.x),length(g.κ),length(g.ε)
     _check_linked_period(p,s,g,nz)
+    screening = _impurity_screening(p,impurity_model)
     rank isa Int && 1<=rank<=nz && workers isa Int && workers>0 &&
         max_bytes isa Integer && 0<=max_bytes<=typemax(Int) &&
         max_depth isa Int && 0<=max_depth<=12 && isfinite(atol) && atol>=0 &&
@@ -127,6 +131,15 @@ function linked_bdd_quadrature_plan(p,s,g,base;rank,max_bytes=typemax(Int),
     digest(x) = bytes2hex(sha256(reinterpret(UInt8,collect(Float64,x))))
     axes = (;energy=digest(g.ε),radial=digest(g.κ),weights=digest(g.wᵏ),
         positions=digest(g.x),widths=digest(g.wˣ),qmax=continuum ? 0. : last(g.qᶻ))
+    if !isnothing(screening)
+        options = (;options...,impurity_model)
+        axes = (;axes...,impurity_debye_nm_inv=screening)
+        # Два дополнительных столбца матрицы Грама и данные всех доноров.
+        extra = 8big(nz)*5
+        total = bytes.required_bytes + extra
+        total<=typemax(Int) || throw(ArgumentError("переполнение бюджета примесей"))
+        bytes = (;bytes...,static=Int(bytes.static+extra),required_bytes=Int(total))
+    end
     la = (;a.kT,a.hv,a.cap,a.qmax,a.scale)
     return (;options,controls=rules,axes,la,rank,nz,nk,ne,step,stride,cutoff_meV,
         groups=a.shifts+1,bytes,bytes.required_bytes,max_bytes=Int(max_bytes),

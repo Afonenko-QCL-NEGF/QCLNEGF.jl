@@ -16,18 +16,51 @@ struct LocalCollisionKernels{LO,IMP}
     # Строка D — диагональ одной локальной вершины в физических координатах.
     # Амплитудные зонды и D не могут действовать одновременно.
     interface_products::Union{Nothing,Matrix{Float64}}
+    impurity_model::Symbol
+    impurity_debye_nm_inv::Union{Nothing,Float64}
+    impurity_radial::Symbol
 end
 
 # Обратная совместимость для прямого конструктора прежних амплитудных ядер.
 LocalCollisionKernels(q,w,a,b,P,R,L,I,plus,minus,n,la) =
     LocalCollisionKernels(q,w,a,b,P,R,L,I,plus,minus,n,la,nothing)
+LocalCollisionKernels(q,w,a,b,P,R,L,I,plus,minus,n,la,D) =
+    LocalCollisionKernels(q,w,a,b,P,R,L,I,plus,minus,n,la,D,:single_2d,nothing,:node)
+LocalCollisionKernels{LO,IMP}(q,w,a,b,P,R,L,I,plus,minus,n,la,D) where {LO,IMP} =
+    LocalCollisionKernels{LO,IMP}(q,w,a,b,P,R,L,I,plus,minus,n,la,D,:single_2d,nothing,:node)
 
 _ifr_vertex(v) = isnothing(v.interface_products) ? :amplitude : :local_product
-_mark_ifr_vertex(state,v) = _ifr_vertex(v)===:amplitude ? state : (;state...,ifr_vertex=:local_product)
+
+# Входы Мацубары, нижней опоры и рестарта уже используют эту общую
+# проверку. Для архивного варианта форма состояния остаётся прежней.
+function _mark_ifr_vertex(state,v)
+    if _ifr_vertex(v)===:local_product
+        state = (;state...,ifr_vertex=:local_product)
+    end
+    v.impurity_model===:single_2d && return state
+    return (;state...,v.impurity_model,v.impurity_debye_nm_inv)
+end
 
 function _check_ifr_vertex(state,v)
     get(state,:ifr_vertex,:amplitude)===_ifr_vertex(v) ||
         throw(ArgumentError("изменилась пространственная вершина шероховатости"))
+    if v.impurity_model===:single_2d
+        !haskey(state,:impurity_model) && !haskey(state,:impurity_debye_nm_inv) ||
+            throw(ArgumentError("в состоянии задана другая модель примесей"))
+    else
+        get(state,:impurity_model,nothing)===v.impurity_model &&
+            get(state,:impurity_debye_nm_inv,nothing)===v.impurity_debye_nm_inv ||
+            throw(ArgumentError("изменились модель или экранирование примесей"))
+    end
+    return true
+end
+
+function _check_impurity_transfer(a,b)
+    a.impurity_model===b.impurity_model===:single_2d && return nothing
+    a.impurity_model===b.impurity_model && a.impurity_debye_nm_inv===b.impurity_debye_nm_inv &&
+        a.impurity_radial===b.impurity_radial ||
+        throw(ArgumentError("для переноса нужны прежние модель и мера примесей"))
+    return nothing
 end
 
 function _interface_gram(v)
@@ -45,7 +78,8 @@ end
 function _kernels_with_lo_transfers(v, plus, minus)
     return typeof(v)(v.coordinate_frame, v.weights_k, v.acoustic, v.alloy,
         v.interface_probes, v.interface_pair, v.lo_covariance, v.impurity_covariance,
-        plus, minus, v.bose, v.la, v.interface_products)
+        plus, minus, v.bose, v.la, v.interface_products,
+        v.impurity_model,v.impurity_debye_nm_inv,v.impurity_radial)
 end
 
 """Build local kernels from device-supplied spatial vertices and energy translations.
@@ -54,10 +88,20 @@ Covariances use (z,z′,incoming k,outgoing k), before multiplication by wk.
 Interface rows are interpolation probes in the physical coordinate period.
 When restoring archived probes already expressed in the columns of `q`,
 pass `projected_interface_probes=true` to keep their recorded representation.
+
+Для восстановленных ковариаций примесей задайте исходную меру
+`impurity_radial` и модель `impurity_model`. Только для `:periodic_debye`
+нужна также исходная `impurity_debye_nm_inv` в нм⁻¹.
 """
 function LocalCollisionKernels(q, wk, acoustic, alloy, interface_sites, interface_pair,
         lo_covariance, impurity_covariance, lo_plus, lo_minus, bose;
-        projected_interface_probes::Bool=false)
+        projected_interface_probes::Bool=false,impurity_model=:single_2d,
+        impurity_debye_nm_inv=nothing,impurity_radial=:node)
+    impurity_radial in (:node,:cell_pair) &&
+        ((impurity_model===:single_2d && isnothing(impurity_debye_nm_inv)) ||
+         (impurity_model===:periodic_debye && impurity_debye_nm_inv isa Float64 &&
+            isfinite(impurity_debye_nm_inv) && impurity_debye_nm_inv>0)) ||
+        throw(ArgumentError("несогласованные модель, экран и мера примесей"))
     nz,r = size(q)
     nk = length(wk)
     expected_probe_columns = projected_interface_probes ? r : nz
@@ -79,7 +123,8 @@ function LocalCollisionKernels(q, wk, acoustic, alloy, interface_sites, interfac
     return LocalCollisionKernels(Matrix{ComplexF64}(q), collect(Float64,wk),
         collect(Float64,acoustic),collect(Float64,alloy),Matrix{ComplexF64}(probes),
         Matrix{Float64}(interface_pair),lo_covariance,impurity_covariance,
-        sparse(Float64.(lo_plus)),sparse(Float64.(lo_minus)),Float64(bose),nothing)
+        sparse(Float64.(lo_plus)),sparse(Float64.(lo_minus)),Float64(bose),nothing,nothing,
+        impurity_model,impurity_debye_nm_inv,impurity_radial)
 end
 
 function contract_spatial!(dest, fields, cov, weights, k_out)
@@ -522,5 +567,6 @@ function with_inelastic_la(v::LocalCollisionKernels,la::InelasticLA;lo_thermal_e
         throw(ArgumentError("incorrect LO population for the requested optical bath"))
     return typeof(v)(v.coordinate_frame,v.weights_k,v.acoustic,v.alloy,
         v.interface_probes,v.interface_pair,v.lo_covariance,v.impurity_covariance,
-        t.plus,t.minus,v.bose,la,v.interface_products)
+        t.plus,t.minus,v.bose,la,v.interface_products,
+        v.impurity_model,v.impurity_debye_nm_inv,v.impurity_radial)
 end

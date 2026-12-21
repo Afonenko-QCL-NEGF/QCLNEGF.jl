@@ -74,6 +74,8 @@ end
 function _linked_reference_problem(route,geometry,p,s,grids,kernels,anchor)
     geometry.local_frame == kernels.coordinate_frame ||
         throw(ArgumentError("linked covariance frame differs from reference geometry"))
+    kernels.impurity_debye_nm_inv===_impurity_screening(p,kernels.impurity_model) ||
+        throw(ArgumentError("нужно пересобрать примеси при смене экранирования"))
     physics = N._scaled_physics(p,s)
     geometry.voltage == physics.Eᵖ ||
         throw(ArgumentError("linked geometry bias differs from the physical point"))

@@ -76,6 +76,7 @@ end
 function _bdd_static_rules(p,s,g,profiles,frame,base,plan)
     (;controls,options) = plan
     (;roughness,lo_longitudinal,impurity_radial) = options
+    impurity_model = get(options,:impurity_model,:single_2d)
     continuum = lo_longitudinal===:continuum
     paired = impurity_radial===:cell_pair
     rules = (;controls.lo_angle,controls.lo_qz,controls.impurity,controls.ifr)
@@ -86,6 +87,7 @@ function _bdd_static_rules(p,s,g,profiles,frame,base,plan)
             (;impurity_angular_order=order)
         return linked_reference_kernels(p,s,grid,profiles,frame,channels;roughness,
             ifr_vertex=channels.IFR ? get(plan.options,:ifr_vertex,:amplitude) : :amplitude,
+            impurity_model=channels.impurity ? impurity_model : :single_2d,
             lo_longitudinal=longitudinal,channel_angles=angles,
             impurity_radial=channels.impurity ? impurity_radial : :node,kwargs...)
     end

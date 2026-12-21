@@ -30,6 +30,7 @@ function check_linked_radial_models(old, target, common)
         old.density_scale == target.density_scale && old.target_dimless == target.target_dimless ||
         throw(ArgumentError("radial transfer requires the same linked geometry, basis and scales"))
     a,b = old.v,target.v
+    _check_impurity_transfer(a,b)
     a.acoustic == b.acoustic && a.alloy == b.alloy &&
         a.interface_probes == b.interface_probes && a.interface_products == b.interface_products &&
         a.bose == b.bose &&

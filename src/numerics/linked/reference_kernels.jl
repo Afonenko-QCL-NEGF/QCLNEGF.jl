@@ -38,7 +38,8 @@ function _local_interface_product(v,sites,widths)
     all(isfinite,D) || throw(ArgumentError("нечисловая вершина IFR"))
     return typeof(v)(v.coordinate_frame,v.weights_k,v.acoustic,v.alloy,
         zeros(ComplexF64,0,r),v.interface_pair,v.lo_covariance,v.impurity_covariance,
-        v.lo_plus,v.lo_minus,v.bose,v.la,D)
+        v.lo_plus,v.lo_minus,v.bose,v.la,D,
+        v.impurity_model,v.impurity_debye_nm_inv,v.impurity_radial)
 end
 
 function _continuum_lo_covariance(distance, q, screening, lo_scale)
@@ -91,7 +92,7 @@ end
     linked_reference_kernels(physical, scales, grids, profiles, frame, scattering;
                              angular_tolerance=nothing, angular_depth=14,
                              longitudinal_tolerance=nothing, roughness=:gaussian,
-                             lo_longitudinal=:axis, impurity_radial=:node,
+                             lo_longitudinal=:axis, impurity_radial=:node, impurity_model=:single_2d,
                              impurity_angular_order=nothing, impurity_pair_order=nothing,
                              channel_angles=(;), ifr_vertex=:amplitude)
 
@@ -113,6 +114,12 @@ population and independent interface roughness.
 всей прямой при тех же координатах узлов. Возвращаемые ось и веса в
 этом случае пусты. Правило по азимутальному углу задаётся независимо.
 
+При `impurity_model=:single_2d` учитываются доноры текущего периода
+с потенциалом exp(−q|x−d|)/(q+q_s). Для `:periodic_debye` нужны примеси
+с полной ионизованной дозой. Потенциал exp(−Q|x−d−nL|)/Q использует
+Q²=q²+λ², где λ задана [`linked_impurity_debye_nm_inv`](@ref).
+Ковариации от всех независимых периодов n суммируются до проекции.
+
 Для примесей `impurity_radial=:node` использует узлы исходной сетки.
 При `:cell_pair` ковариация усредняется по двум кольцевым ячейкам.
 Их площади определяются из накопленных радиальных весов. Функции
@@ -129,9 +136,12 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
         longitudinal_tolerance::Union{Nothing,Real}=nothing,roughness::Symbol=:gaussian,
         lo_longitudinal::Symbol=:axis,impurity_radial::Symbol=:node,
         impurity_angular_order=nothing,impurity_pair_order=nothing,channel_angles=(;),
-        ifr_vertex::Symbol=:amplitude)
+        ifr_vertex::Symbol=:amplitude,impurity_model=:single_2d)
     ifr_vertex===:amplitude || (ifr_vertex===:local_product && scattering.IFR) ||
         throw(ArgumentError("неверный выбор пространственной вершины IFR"))
+    impurity_model===:single_2d || scattering.impurity ||
+        throw(ArgumentError("для выбора модели требуется канал примесей"))
+    impurity_debye_nm_inv = _impurity_screening(p,impurity_model)
     averaged = impurity_radial === :cell_pair
     impurity_radial === :node || (averaged && scattering.impurity) ||
         throw(ArgumentError("для усреднения по кольцам нужны примеси и правило :cell_pair"))
@@ -177,11 +187,13 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
     phonon = ustrip(u"J",p.ħωᴸᴼ)
     lo_scale = e^2*phonon/(2ε0)*(1/p.ε_∞-1/p.ε_s)/(2π*E0^2*L0)
     (!scattering.LO || (physics.qᴸᴼ_s>0 && lo_scale>=0)) &&
-        (!scattering.impurity || physics.q_s>0) ||
+        (!scattering.impurity || !isnothing(impurity_debye_nm_inv) || physics.q_s>0) ||
         throw(ArgumentError("linked Coulomb vertices need positive screening and a nonnegative polar strength"))
     donor = widths .* profiles.Nᴰ ./ L0^2
     all(>=(0),donor) || throw(ArgumentError("linked donor measure cannot be negative"))
     sites = findall(>(0),donor)
+    periodic = isnothing(impurity_debye_nm_inv) ? nothing :
+        _periodic_impurity_data(p,s,grids,donor,sites,impurity_debye_nm_inv)
     distances = abs.(grids.x .- transpose(grids.x[sites]))
     impurity_scale = e^2/(2ε0*p.ε_s*E0)
     lo_weights(q) = lo_scale .* grids.wᑫᶻ ./ (q^2 .+ grids.qᶻ.^2 .+ physics.qᴸᴼ_s^2)
@@ -189,6 +201,7 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
     lo_at(q) = continuum ?
         _continuum_lo_covariance(separation,q,physics.qᴸᴼ_s,lo_scale) : lo_form(lo_weights(q))
     function impurity_at(q)
+        isnothing(periodic) || return _periodic_impurity(q,periodic,distances,impurity_scale)
         factor = exp.(-q .* distances) .* transpose(sqrt.(donor[sites]))
         return (impurity_scale/(q+physics.q_s))^2 .* (factor * factor')
     end
@@ -229,7 +242,7 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
     transfer = linked_energy_transfers(grids.ε,physics.ħωᴸᴼ)
     bose = scattering.LO ? RefOps._thermal_lo_occupation(p) : 0.
     kernel = LocalCollisionKernels(frame,grids.wᵏ,acoustic,alloy,probes,ifr,lo,impurity,
-        transfer.plus,transfer.minus,bose)
+        transfer.plus,transfer.minus,bose;impurity_model,impurity_debye_nm_inv,impurity_radial)
     if ifr_vertex===:local_product
         _check_linked_period(p,s,grids,nz)
         kernel = _local_interface_product(kernel,probes,grids.wˣ)

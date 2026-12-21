@@ -140,6 +140,12 @@ function _bdd_quadrature_report(g,plan,static,acoustic,action)
     impurity = paired ? (;method=:cell_pair,faces=_annular_faces(g),
         rule=gauss_rule(applied.impurity),panels=:tangencies_and_endpoints) :
         (;method=:gauss_squared,_linked_gl_angle(applied.impurity)...)
+    v = primary.kernel
+    v.impurity_model===get(plan.options,:impurity_model,:single_2d) &&
+        v.impurity_debye_nm_inv===get(plan.axes,:impurity_debye_nm_inv,nothing) &&
+        v.impurity_radial===plan.options.impurity_radial ||
+        throw(ArgumentError("фактическая модель примесей отличается от плана"))
+    impurity = _impurity_axis(impurity,v.impurity_model,v.impurity_debye_nm_inv)
     n = la.nangle
     groups = (;angle_nodes=[π*(j-.5)/n for j in 1:n],angle_weights=fill(inv(n),n),
         order=la.order,phase_limit=phase,rule=gl,panels=:hat_phase_and_bend,

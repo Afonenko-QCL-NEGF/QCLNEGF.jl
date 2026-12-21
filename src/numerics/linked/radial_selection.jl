@@ -30,6 +30,8 @@ end
 Reconstruct a retained radial mesh by indexing operators already evaluated
 on the supplied candidate rings and recomputing their annular weights.
 Both endpoints must be retained. This operation leaves the cutoff fixed.
+При `impurity_model=:periodic_debye` с `impurity_radial=:cell_pair`
+для других границ колец требуется новая сборка.
 """
 function restrict_linked_radial(candidate::LinkedProblem,candidate_nodes,retained_nodes)
     linked_ring_edges(candidate_nodes,candidate.wk)
@@ -41,10 +43,13 @@ function restrict_linked_radial(candidate::LinkedProblem,candidate_nodes,retaine
     weights = diff(linked_ring_area_edges(retained_nodes)) .* sum(candidate.wk)
     v = candidate.v
     isnothing(v.la) || throw(ArgumentError("rebuild LA on the retained radial grid"))
+    v.impurity_model===:single_2d || v.impurity_radial===:node ||
+        throw(ArgumentError("при смене границ колец пересоберите парную ковариацию примесей"))
     lo,impurity = v.lo_covariance[:,:,indices,indices],v.impurity_covariance[:,:,indices,indices]
     kernels = LocalCollisionKernels{typeof(lo),typeof(impurity)}(v.coordinate_frame,weights,
         v.acoustic,v.alloy,v.interface_probes,v.interface_pair[indices,indices],lo,impurity,
-        v.lo_plus,v.lo_minus,v.bose,nothing,v.interface_products)
+        v.lo_plus,v.lo_minus,v.bose,nothing,v.interface_products,
+        v.impurity_model,v.impurity_debye_nm_inv,v.impurity_radial)
     return LinkedProblem(candidate.en,candidate.we,weights,candidate.geo.modes,candidate.nb,
         candidate.geo.offsets,candidate.geo.voltage,candidate.geo.reach,candidate.h[:,:,indices],
         candidate.hops[:,indices],candidate.const_by_channel[:,:,indices,:],kernels;
