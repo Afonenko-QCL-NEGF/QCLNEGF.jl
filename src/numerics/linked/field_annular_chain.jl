@@ -1,6 +1,6 @@
 # Один вход БДД. Исходные r,n,p постоянны внутри каждой ячейки.
 # Индекс по энергии отсчитывается от первой физической ячейки без запаса.
-function _annular_cell(ctx,X,k,j,κ,axis)
+function _annular_cell(ctx,X,k,j,κ,axis;padded=false,rule=nothing)
     (;chain,w,p) = ctx
     (;periods,diagonal,links,x,frame,left,right,hop) = chain
     axis in (:energy,:k2) || throw(ArgumentError("неизвестная ось"))
@@ -10,10 +10,11 @@ function _annular_cell(ctx,X,k,j,κ,axis)
         size(diagonal)==(nz,nk) && length(X.U)==length(x)==nz &&
         length(links)==nz-1 && nz>=2 && isodd(periods) && periods>=3 ||
         throw(DimensionMismatch("матрицы на входе проверки кольца"))
-    1<=k<=nk && 1<=j<=n || throw(BoundsError(X.r,(:,:,j,k)))
-    grid = _field_annular_rule(chain,κ,p.wk,0)
+    index = padded ? first(w.centre)+j-1 : w.centre[j]
+    1<=k<=nk && 1<=index<=length(w.lower) || throw(BoundsError(X.r,(:,:,j,k)))
+    grid = isnothing(rule) ? _field_annular_rule(chain,κ,p.wk,0) : rule
     slope = (diagonal[:,end]-diagonal[:,1])./last(κ)^2
-    energy = real(w.lower[w.centre[j]])
+    energy = real(w.lower[index])
     voltage = w.voltage
     w.step>0 && isfinite(energy) && voltage==w.stride*w.step &&
         all(>(0),(p.target_dimless,p.current_scale,p.energy_scale_eV,p.spin_degeneracy)) ||
@@ -66,9 +67,9 @@ function _annular_side(cell,t,side,A)
     entry,exit = side==1 ? (1,m) : (m,1)
     rows = side==1 ? (1:n÷2) : (n:-1:n÷2+2)
     tail = zero(ComplexF64)
-    feeds = (0.,0.)
+    feeds = map(_->0.,first(rates))
     port = zero(ComplexF64)
-    injection = (0.,0.)
+    injection = feeds
     rhs = zeros(ComplexF64,m)
     rhs[exit] = 1.
     for i in rows
@@ -76,7 +77,7 @@ function _annular_side(cell,t,side,A)
         A[entry,entry] -= tail
         y = transpose(lu!(A))\rhs
         v = frame'*conj.(y)
-        injection = ntuple(2) do c
+        injection = ntuple(length(feeds)) do c
             real(dot(v,rates[i][c],v))+abs2(y[entry])*feeds[c]
         end
         port = y[exit]
@@ -120,7 +121,7 @@ function _annular_sample(cell,t;check=false)
     # двух оценок L и P по отдельности. Она не корректирует ни одну из них.
     D = im*(G-G')-L-P
     boundary(side,j) = abs(imag(side.tail)*real(D[j,j])) +
-        abs((sum(side.feeds)+2imag(side.tail))*imag(G[j,j]))
+        abs((side.feeds[1]+side.feeds[2]+2imag(side.tail))*imag(G[j,j]))
     seam_error = (-boundary(a,1),boundary(b,length(d)))
     change = _annular_observables(cell,-.5im*D,D,D,seam_error,energy)
     return _ResonanceSample(value,_resonance_norm(change))
@@ -205,22 +206,28 @@ function _annular_full(cell;width=:rates)
     n,m = length(blocks),length(d)
     r = size(frame,2)
     M = zeros(ComplexF64,n*m,n*m)
-    N,P = ntuple(_->zeros(ComplexF64,n*r,n*r),2)
+    sources = map(_->zeros(ComplexF64,n*r,n*r),first(rates))
     for i in 1:n
         offset = (i-1)*m
         rows = offset+1:offset+m
         cols = (i-1)*r+1:i*r
         M[rows,rows] = blocks[i]
-        N[cols,cols],P[cols,cols] = rates[i]
+        for (A,R) in zip(sources,rates[i])
+            A[cols,cols] = R
+        end
         if i>1
             M[offset,offset+1] = M[offset+1,offset] = -hop
         end
     end
     E = kron(Matrix{Float64}(I,n,n),frame)
     start = (n÷2)*m
-    avg = _annular_resolvent(M,repeat(d,n),E,(N,P),start:start+m+1,lo,hi;width)
+    avg = _annular_resolvent(M,repeat(d,n),E,sources,start:start+m+1,lo,hi;
+        width,loss_rates=(sources[1],sources[2]))
     return _annular_observe_average(cell,avg.G,avg.kinetics,avg)
 end
+
+_annular_blocks(G,L,P) = (;G,L,P)
+_annular_blocks(G,L,P,L2,P2) = (;G,L,P,L2,P2)
 
 # Физические строки в порядке «левый сосед, центр целиком, правый сосед».
 # Среднее матриц не содержит вес площади, вклад в наблюдаемые содержит.
@@ -233,5 +240,5 @@ function _annular_observe_average(cell,G,kinetics,avg)
     spectrum = im*(G-G')
     closure = norm(spectrum-L-H)/max(1.,norm(spectrum))
     return (;value=_resonance_scale(v,(hi-lo)/2),avg.poles,avg.back,
-        avg.conditioning,avg.loss,closure,matrices=(;G,L,P=H))
+        avg.conditioning,avg.loss,closure,matrices=_annular_blocks(G,kinetics...))
 end

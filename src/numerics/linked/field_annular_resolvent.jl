@@ -69,7 +69,7 @@ function _annular_rate_poles(C,H,rates,λ,V,W,Z,lo,hi,conditioning)
     return poles,(;method=:rates,count,gap,change,identity=defect/scale)
 end
 
-function _annular_resolvent(M,d,E,rates,rows,lo,hi; width=:rates)
+function _annular_resolvent(M,d,E,rates,rows,lo,hi; width=:rates,loss_rates=rates)
     width in (:rates,:eigen) || throw(ArgumentError("неизвестный способ расчёта ширины"))
     n,m = size(E)
     n==length(d) && size(M)==(n,n) && !isempty(rows) &&
@@ -90,7 +90,7 @@ function _annular_resolvent(M,d,E,rates,rows,lo,hi; width=:rates)
     H = s .* E
     Z = W * H
     poles,loss = width===:rates ?
-        _annular_rate_poles(C,H,rates,λ,V,W,Z,lo,hi,conditioning) :
+        _annular_rate_poles(C,H,loss_rates,λ,V,W,Z,lo,hi,conditioning) :
         (λ,(;method=:eigen))
     g,K = _annular_factors(poles,lo,hi)
     Y = s[rows] .* V[rows,:]

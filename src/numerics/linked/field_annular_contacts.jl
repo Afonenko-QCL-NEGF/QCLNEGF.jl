@@ -93,7 +93,8 @@ end
 
 function _annular_contact_integral(cell,pencil;width=:rates)
     (;M,d,sources,rows,amplitudes) = pencil
-    avg = _annular_resolvent(M,d,Matrix{Float64}(I,size(M)),sources,rows,cell.lo,cell.hi;width)
+    avg = _annular_resolvent(M,d,Matrix{Float64}(I,size(M)),sources,rows,cell.lo,cell.hi;
+        width,loss_rates=(sources[1],sources[2]))
     back(A) = amplitudes .* A .* transpose(amplitudes)
     return _annular_observe_average(cell,back(avg.G),map(back,avg.kinetics),avg)
 end

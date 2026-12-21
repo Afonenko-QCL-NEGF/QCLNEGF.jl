@@ -25,23 +25,23 @@ function _annular_port_point(cell,t)
     T[end,end] += 1
     G = hcat(a.port.*T[:,1],V,b.port.*T[:,2])
     W = V*frame
-    L,P = ntuple(2) do i
+    kinetic = ntuple(length(rates[j])) do i
         D = Diagonal([a.injection[i],b.injection[i]])
         (W*rates[j][i])*W' + (T*D)*T'
     end
-    return (;G,L,P)
+    return _annular_blocks(G,kinetic...)
 end
 
 function _annular_port_average(cell,rule)
     m = length(cell.d)+2
-    G,L,P = ntuple(_->zeros(ComplexF64,m,m),3)
+    acc = _annular_blocks(ntuple(_->zeros(ComplexF64,m,m),1+length(first(cell.rates)))...)
     for (t,w) in zip(rule.nodes,rule.weights)
         p = _annular_port_point(cell,t)
-        G .+= w.*p.G
-        L .+= w.*p.L
-        P .+= w.*p.P
+        for (A,V) in zip(acc,p)
+            A .+= w.*V
+        end
     end
-    return (;G,L,P)
+    return acc
 end
 
 _annular_distance(x,y) = norm(x-y)/max(norm(x),norm(y),eps(Float64))
@@ -52,7 +52,7 @@ function _annular_skew(cell,a)
         H = cell.frame'*B*cell.frame
         return max(_annular_distance(A,A'),_annular_distance(H,H'))
     end
-    return max(defect(a.matrices.L),defect(a.matrices.P))
+    return maximum(defect,Base.tail(values(a.matrices)))
 end
 
 # Прямой контроль с двумя положительными правилами. Каждый полюс
@@ -72,7 +72,7 @@ function _annular_positive(cell,ref,limits,rtol)
             return nothing
         end
         q = _annular_port_average(cell,rule)
-        a = _annular_observe_average(cell,q.G,(q.L,q.P),ref)
+        a = _annular_observe_average(cell,q.G,Base.tail(values(q)),ref)
         if !isnothing(prior)
             err(v) = _resonance_norm(_resonance_sub(a.value,v.value))
             diff,anchor = err(prior),err(ref)

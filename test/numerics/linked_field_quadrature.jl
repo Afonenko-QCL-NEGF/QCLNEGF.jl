@@ -20,6 +20,52 @@ function fixture()
     return (;κ,wk,chain,r,μ,kT,ctx,X)
 end
 
+@testset "Зависимость переноса и свежих источников от энергии соседей" begin
+    (;κ,wk,chain,r,μ,kT,ctx,X) = fixture()
+    p = (;wk,r=3,nk=3,nz=3,spin_degeneracy=2.,target_dimless=.02,
+        current_scale=1.e3,energy_scale_eV=.1)
+    for stride in (-1,1)
+        w = LT._field_split_weights(r,μ,kT,stride)
+        c = (;ctx...,w,p)
+        Y = (;X...,n=1.2X.n,p=.7X.p)
+        # Отдельные прямые решения при том же Gᴿ. Первые два
+        # источника задают ширину также в проверке свежих кинетик.
+        quadrature = LT._field_annular_rule(chain,κ,wk,128)
+        function integrated(source,fit)
+            a = nothing
+            for (block,weight) in zip(quadrature.blocks,quadrature.weights)
+                b = LT._field_chain(block,c.basis,w.lower,LT._field_full_sigma(X),
+                    X.U,w.step,stride,1;sources=LT._field_sources(source,w),fit)
+                isnothing(a) && (a=b)
+                LT._field_add_ring!(a,b,weight)
+            end
+            return a
+        end
+        expected = integrated(X,true)
+        fresh = integrated(Y,false)
+        got = LT._annular_lower(c,X,κ;extra=:transfer)
+        test = LT._annular_lower(c,X,κ;extra=Y)
+        @test size(got.report)==(length(w.lower),p.nk)
+        @test all(x->x.method===:full,got.report)
+        for key in (:green,:diagonal,:anti)
+            @test got.line[key]≈expected[key] rtol=2.e-10
+            @test test.line[key]≈expected[key] rtol=2.e-10
+        end
+        for key in (:green,:density,:flow), i in 1:4
+            @test got.line.kinetics[i][key]≈expected.kinetics[i][key] rtol=2.e-9 atol=5.e-13
+            ref = i<=2 ? expected.kinetics[i] : fresh.kinetics[i-2]
+            @test test.line.kinetics[i][key]≈ref[key] rtol=2.e-9 atol=5.e-13
+        end
+        simple = LT._annular_lower(c,X,κ)
+        @test length(simple.line.kinetics)==2
+        @test simple.line.green≈expected.green rtol=2.e-10
+        # Сдвиг центрального f на все периоды испортил бы перенос.
+        bad = got.line.kinetics[1].density.*reshape(w.fb,1,:,1)
+        @test norm(bad-got.line.kinetics[3].density)>1.e-6
+        @test_throws ArgumentError LT._annular_lower(c,X,κ;extra=:unknown)
+    end
+end
+
 @testset "Площадь кольца на общей кинетике и матричном резольвенте" begin
     (;κ,wk,chain,ctx,X) = fixture()
     rule(n) = LT._field_annular_rule(chain,κ,wk,n)
