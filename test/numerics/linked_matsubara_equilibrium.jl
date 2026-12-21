@@ -42,6 +42,27 @@ end
     @test first_step.history[1].number ≈ 1. atol=1e-11
     @test sum(first_step.raw_profile) ≈ 1. atol=2e-11
     @test !iszero(first_step.fresh)
+    @test !hasproperty(first_step,:annular_order)
+    @test_throws ArgumentError solve(;annular_order=1,contour=true)
+    @test_throws ArgumentError solve(;annular_order=-1)
+    @test_throws ArgumentError solve(;annular_order=129)
+    trial_radial = solve(;workers=2,max_dress=1,annular_order=4)
+    @test trial_radial.status===:budget && trial_radial.annular_order==4
+    @test abs(sum(trial_radial.profile)-1)<1.e-11
+    @test norm(trial_radial.profile-trial_radial.raw_profile,1)<=2e-11
+    @test abs(trial_radial.mu-first_step.mu)>1e-8
+    radial_trace = NamedTuple[]
+    radial = solve(;workers=2,annular_order=4,observe=x->push!(radial_trace,x))
+    @test radial.status===:converged && radial.control.passed
+    @test length(radial.control.indices)==33
+    @test radial_trace==radial.history && all(t->t.annular_order==4,radial_trace)
+    @test radial.free_count==8 && any(t->t.action===:poisson,radial_trace)
+    @test norm(radial.profile-radial.raw_profile,1)<=2e-11
+    @test abs(sum(radial.profile)-1)<1e-11
+    @test all(t->t.action===:free && t.r_P<=1.e-9 && t.r_sigma<=1.e-12 &&
+        t.r_green<=1.e-11,radial_trace[end-7:end])
+    @test norm(radial.used-radial.fresh)<1e-10
+    @test !hasproperty(radial,:contour)
     trace = NamedTuple[]
     out = solve(;observe=x->push!(trace,x),workers=1)
     @test out.status===:converged && out.control.passed

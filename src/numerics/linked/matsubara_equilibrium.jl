@@ -152,7 +152,8 @@ end
         electrostatics, grid=:standard, max_dress=210, free_steps=8,
         poisson_steps=40, tolerance=1e-12, poisson_tolerance=1e-7,
         workers=Threads.nthreads(:default), compress=false, observe=identity,
-        contour=false, observe_contour=identity, spectral_charge=false)
+        contour=false, observe_contour=identity, spectral_charge=false,
+        annular_order=0)
 
 Нуль поля на открытой цепи БДД при единой температуре. Начальные U и все
 пять Σ нулевые. Химический потенциал свободной цепи определяется дозой.
@@ -163,6 +164,13 @@ end
 После свободного участка проверяются пять общих и 28 дополнительных
 частот. Статус `:converged` относится только к этой дискретной задаче.
 Он не гарантирует вещественный спектр, ток или независимость от сетки.
+
+При `annular_order=0` берётся исходная сетка κ. Для диагностики при
+`annular_order=1:128` оставляем одну Σ на кольцо и усредняем резольвенту,
+обе диагонали и свободное заполнение по κ² положительной квадратурой.
+Порядок 1 соответствует середине площади. Узлы вершин рассеяния остаются
+исходными. Выбранный порядок входит в результат и каждое событие.
+Такая постановка пока доступна только на мнимой оси без `contour`.
 
 При `contour=true` после сходимости заново решить уравнения на двух
 сдвинутых контурах при фиксированных U и μ. Сопоставить интегральные
@@ -179,8 +187,12 @@ function linked_matsubara_equilibrium(p::LinkedProblem,chain;
         thermal_energy,phonon_energy,electrostatics,grid=:standard,max_dress::Int=210,
         free_steps::Int=8,poisson_steps::Int=40,tolerance=1e-12,poisson_tolerance=1e-7,
         workers::Int=Threads.nthreads(:default),compress::Bool=false,observe=identity,
-        contour::Bool=false,observe_contour=identity,spectral_charge::Bool=false)
+        contour::Bool=false,observe_contour=identity,spectral_charge::Bool=false,
+        annular_order::Int=0)
     spectral_charge && !contour && throw(ArgumentError("для спектральной оценки нужны оба контура"))
+    0<=annular_order<=128 || throw(ArgumentError("неверный порядок кольца"))
+    contour && !iszero(annular_order) &&
+        throw(ArgumentError("узловой контур несовместим с усреднением на мнимой оси"))
     kT = Float64(thermal_energy)
     max_dress>0 && free_steps>=8 && poisson_steps>0 && workers>0 &&
         all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
@@ -198,7 +210,10 @@ function linked_matsubara_equilibrium(p::LinkedProblem,chain;
     t = op.transfer
     weights = p.spin_degeneracy/p.target_dimless*p.wk
     U = zeros(p.nz)
-    ctx = _matsubara_chain(chain,U;workers)
+    radial(V) = iszero(annular_order) ? _matsubara_chain(chain,V;workers) :
+        _matsubara_radial_chain(chain,V,grids.κ,p.wk,annular_order;workers)
+    ctx = radial(U)
+    measure = iszero(annular_order) ? (;) : (;annular_order)
     μ = bare_mu = _matsubara_mu(ctx,kT,weights)
     S = zeros(ComplexF64,p.r,p.r,length(t.indices),p.nk,length(COLLISION_CHANNELS))
     B = Matrix{Float64}(I,p.nz,p.nz)
@@ -253,7 +268,7 @@ function linked_matsubara_equilibrium(p::LinkedProblem,chain;
         free_count = action===:free && !isempty(history) && last(history).action===:free ?
             free_count+1 : 0
         record = (;step,action,mu=μ,number,raw_number,profile_L1,r_sigma,r_green,
-            channel_residuals,free_count,delta_mu=nextμ-μ,audit[]...,checks...)
+            channel_residuals,free_count,delta_mu=nextμ-μ,audit[]...,checks...,measure...)
         push!(history,record)
         observe(record)
         if free_count>=free_steps || step==max_dress || (action===:poisson && outer==poisson_steps)
@@ -262,7 +277,7 @@ function linked_matsubara_equilibrium(p::LinkedProblem,chain;
             status = isnothing(control) ? :budget : control.passed ? :converged : :unresolved
             out = (;status,mu=μ,bare_mu,potential=U,used=S,fresh=X,G=R.G,previous,
                 history,free_count,t.indices,t.omega,t.moment,t.check,charge.profile,
-                charge.raw_profile,control,chain_check=ctx.check,dyson_check=R.check)
+                charge.raw_profile,control,chain_check=ctx.check,dyson_check=R.check,measure...)
             out = _mark_ifr_vertex(out,p.v)
             contour && status===:converged || return out
             audit_pair = _contour_pair(p,ctx,op,out,kT,phonon_energy,electrostatics,
@@ -271,7 +286,7 @@ function linked_matsubara_equilibrium(p::LinkedProblem,chain;
         end
         if action===:poisson
             outer += 1
-            ctx = _matsubara_chain(chain,nextU;workers)
+            ctx = radial(nextU)
         end
         if action===:chemical && abs(number-1)>.15
             X .= .5 .* (X .+ S)
