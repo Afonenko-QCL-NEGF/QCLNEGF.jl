@@ -20,6 +20,22 @@ include("../support/bdd_joint.jl")
     @test !LT._field_equations((;x...,errors=(;r_n=nextfloat(1e-8),),currents=(;balance=b)))
 end
 
+@testset "Собственный нуль локальной вершины и подмена нижней линии" begin
+    (;p,chain,thermal,lower,state,args) = joint_input(;ifr_vertex=:local_product)
+    @test thermal.ifr_vertex===lower.ifr_vertex===:local_product
+    old = Base.structdiff(lower,(;ifr_vertex=:local_product))
+    opts = (;args...,stride=1,workers=2)
+    @test_throws ArgumentError LT.linked_bdd_joint(p,chain,thermal,old;
+        opts...,state,seed=.005,max_bytes=2^30)
+    @test_throws ArgumentError LT.linked_bdd_replay(p,chain,thermal,old;opts...,state)
+    @test_throws ArgumentError LT.linked_matsubara_field(p,chain,thermal;opts...,
+        seed=.005,steps=1,restart=(;ifr_vertex=:local_product,lower=old))
+    x = LT.linked_bdd_replay(p,chain,thermal,lower;opts...,state)
+    y = LT.linked_bdd_replay(p,chain,thermal,lower;opts...,state=x.fresh)
+    @test max(x.check.r_identity,y.check.r_identity)<1.e-10
+    @test y.used.U==x.fresh.U && y.used.n==x.fresh.n
+end
+
 @testset "Четыре меры на одном входе, затем полное обновление БДД" begin
     (;p,chain,thermal,lower,state,args) = joint_input()
     original = deepcopy(state)
@@ -27,6 +43,8 @@ end
     plan = LT.linked_bdd_joint_plan(p,chain,thermal;opts...)
     @test plan.fits && plan.steps==8 && plan.samples==12
     joint(;kw...) = LT.linked_bdd_joint(p,chain,thermal,lower;opts...,seed=.005,state,kw...)
+    @test_throws ArgumentError LT.linked_bdd_joint(p,chain,thermal,(;lower...,ifr_vertex=:local_product);
+        opts...,state,seed=.005)
     for bad in ((;workers=0),(;stride=0),(;seed=0.),(;order=1),(;max_bytes=-1),
             (;max_steps=-1),(;max_dress=0),(;max_upper=0),(;grid=:unknown))
         @test_throws ArgumentError joint(;bad...)

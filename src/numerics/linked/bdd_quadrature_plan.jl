@@ -54,9 +54,13 @@ end
     linked_bdd_quadrature_plan(p,s,g,base; rank,max_bytes=typemax(Int),
         cutoff=19u"meV",vertex=:cell,nangle=32,order=16,phase_limit=8.,
         workers=1,roughness=:gaussian,lo_longitudinal=:axis,impurity_radial=:node,
+        ifr_vertex=:amplitude,
         grid=:standard,atol=1e-12,rtol=1e-6,max_depth=2,impurity_order=24,controls=(;))
 
 Подготовить неизменяемый план пяти каналов без построения ковариаций.
+`ifr_vertex=:local_product` интерполирует произведение огибающих на
+каждой границе. По умолчанию `:amplitude` интерполирует каждую из них
+отдельно. `roughness` задаёт спектр в плоскости для обоих вариантов.
 `base` включает LO, примеси, шероховатость и сплав, место упругой акустики
 занимает неупругая LA. `controls` задаёт отдельные пределы интегралов
 `lo_angle,lo_qz,la_angle,la_qz,impurity,ifr` через поля `initial,maximum,
@@ -67,6 +71,7 @@ atol,rtol,max_depth`. Для аналитического LO настройка 
 function linked_bdd_quadrature_plan(p,s,g,base;rank,max_bytes=typemax(Int),
         cutoff=19u"meV",vertex=:cell,nangle=32,order=16,phase_limit=8.,
         workers=1,roughness=:gaussian,lo_longitudinal=:axis,impurity_radial=:node,
+        ifr_vertex=:amplitude,
         grid=:standard,atol=1.e-12,rtol=1.e-6,max_depth=2,impurity_order=24,controls=(;))
     base.LO && !base.acoustic && base.impurity && base.IFR && base.alloy ||
         throw(ArgumentError("нужны четыре канала и свободное место неупругой LA"))
@@ -76,7 +81,7 @@ function linked_bdd_quadrature_plan(p,s,g,base;rank,max_bytes=typemax(Int),
         max_bytes isa Integer && 0<=max_bytes<=typemax(Int) &&
         max_depth isa Int && 0<=max_depth<=12 && isfinite(atol) && atol>=0 &&
         0<=rtol<1 && max(atol,rtol)>0 && isfinite(phase_limit) && phase_limit>0 &&
-        vertex in (:cell,:point) && roughness in (:gaussian,:exponential) &&
+        ifr_vertex in (:amplitude,:local_product) && vertex in (:cell,:point) && roughness in (:gaussian,:exponential) &&
         lo_longitudinal in (:axis,:continuum) && impurity_radial in (:node,:cell_pair) &&
         controls isa NamedTuple && all(k->k in _BDD_QUADRATURE_AXES,keys(controls)) ||
         throw(ArgumentError("неверные настройки пяти каналов БДД"))
@@ -110,6 +115,14 @@ function linked_bdd_quadrature_plan(p,s,g,base;rank,max_bytes=typemax(Int),
     options = (;rank,max_bytes=Int(max_bytes),vertex,nangle,order,phase_limit=Float64(phase_limit),
         workers,roughness,lo_longitudinal,impurity_radial,grid,atol=Float64(atol),rtol=Float64(rtol),
         max_depth,impurity_order,controls)
+    # Архивные планы без ключа сохраняют прежнюю вершину и прежнюю форму.
+    if ifr_vertex===:local_product
+        options = (;options...,ifr_vertex)
+        extra = 8*(4big(nz)*length(p.interfaces)+8big(nz)^2+4big(rank)^2)
+        total = bytes.required_bytes + extra
+        total<=typemax(Int) || throw(ArgumentError("переполнение бюджета IFR"))
+        bytes = (;bytes...,static=Int(bytes.static+extra),required_bytes=Int(total))
+    end
     # Хэш исходных численных осей исключает перенос плана на сетку того же размера.
     digest(x) = bytes2hex(sha256(reinterpret(UInt8,collect(Float64,x))))
     axes = (;energy=digest(g.ε),radial=digest(g.κ),weights=digest(g.wᵏ),

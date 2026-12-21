@@ -2,13 +2,17 @@ module LinkedFieldZeroAuditTests
 using Test, LinearAlgebra
 import QCLNEGF.LinkedTransport as LT
 
-function input(;n=8)
+function input(;n=8,product=false)
     pad,step=3,.031
     theta=.073
     frame = [1. 0.;0. .6;0. .8]
     op = (;frame,wk=[.07,.2],alloy=[.005,.027,.014],probes=[1. 0.;.08 .47],
         interfaces=[.4 .3;.3 .22],shifts=step.*[0,1,3],
         covariance=[(1+(i==j))*a*b/1000 for i in 1:3,j in 1:3,a in 1:4,b in 1:3])
+    if product
+        D = [1. .3 0.;0. .2 .5]
+        op = (;op...,probes=zeros(0,2),ifr=D'*D)
+    end
     grid = (;pad,step,length=n)
     z = ((1:n+2pad).-pad.-n/2).*step
     scatter = LT._field_scatter_plan(op,grid,z,.013,theta)
@@ -29,6 +33,13 @@ function input(;n=8)
     D=LT._field_scatter(scatter,op,P,nothing,:p,1)
     data=(;G,S=copy(G),L=L[:,:,centre,:],P=P[:,:,centre,:])
     return (;w,scatter,op,workers=1),(;data,fresh=(;n=N,p=D))
+end
+
+@testset "Нуль с локальным произведением и потеря четвёртого канала" begin
+    ctx,state=input(;product=true)
+    @test LT._field_zero_audit(ctx,state).passed
+    wrong = (;ctx...,op=(;ctx.op...,ifr=nothing))
+    @test LT._field_zero_audit(wrong,state).split_error>1e-6
 end
 
 @testset "Нуль при раздельной проверке пяти каналов" begin

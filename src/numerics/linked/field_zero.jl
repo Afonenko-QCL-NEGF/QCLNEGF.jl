@@ -146,7 +146,7 @@ function _field_zero_real(p,chain,thermal,op,rule,kT,seed,steps,workers;observe=
         push!(history,row)
         observe(row)
         if stop
-            return (;used=S,free_count,history,passed=free_count>=8)
+            return _mark_ifr_vertex((;used=S,free_count,history,passed=free_count>=8),p.v)
         end
         previous = inner
     end

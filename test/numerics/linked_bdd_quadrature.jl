@@ -94,7 +94,20 @@ end
     @test !missing.report.plan.fits
     @test missing.report.plan.required_bytes == a.required_bytes
 
+    @test plan(ifr_vertex=:amplitude)==a
+    @test_throws ArgumentError plan(ifr_vertex=:unknown)
+    localplan = plan(ifr_vertex=:local_product)
+    @test localplan.options.ifr_vertex===:local_product
+    @test localplan.required_bytes>a.required_bytes
+    corrected = assemble(localplan)
+    @test corrected.accepted && corrected.report.matsubara.passed
+    @test corrected.report.matsubara.relative.IFR<1.e-12
+    @test corrected.report.matsubara.ifr_moment.closure<1.e-12
+    @test corrected.kernel.interface_products !== nothing
+    @test isempty(corrected.thermal.problem.v.interface_probes)
     out = assemble(a)
+    @test out.kernel.interface_products===nothing
+    @test corrected.kernel.interface_pair==out.kernel.interface_pair
     report = out.report
     @test out.kernel===out.thermal.problem.v
     @test out.kernel.la.weights_k==out.kernel.weights_k==g.wᵏ

@@ -69,6 +69,7 @@ function linked_bdd_joint(p::LinkedProblem,chain,thermal,lower;thermal_energy,ph
     plan = linked_bdd_joint_plan(p,chain,thermal;thermal_energy,phonon_energy,electrostatics,
         stride,max_bytes,order,max_steps,max_dress,max_upper,workers,grid)
     (;rule,shift) = plan
+    _check_ifr_vertex(lower,p.v)
     H,S = thermal.contour.rules[1].used,lower.used
     kT,Ω,v = _matsubara_real_input.((thermal_energy,phonon_energy,seed))
     v>0 && lower.passed && lower.free_count>=8 && size(S)==size(H) && all(isfinite,S) ||

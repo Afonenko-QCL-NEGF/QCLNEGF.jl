@@ -10,6 +10,22 @@ function _bdd_intermediate_moment(Q,vertices,scale)
         relative=norm(tail)/den,closure=norm(full-kept-tail)/den)
 end
 
+function _bdd_product_moment(Q,D)
+    r = size(Q,2)
+    full,kept,tail = ntuple(_->zeros(r,r),3)
+    for d in eachrow(D)
+        B = d.*Q
+        projected = Q'*B
+        residual = B-Q*projected
+        full .+= B'*B
+        kept .+= projected'*projected
+        tail .+= residual'*residual
+    end
+    den = max(norm(full),floatmin(Float64))
+    return (;full=norm(full),kept=norm(kept),discarded=norm(tail),
+        relative=norm(tail)/den,closure=norm(full-kept-tail)/den)
+end
+
 # Проверка действия именно тех пространственных блоков, которые получит
 # _matsubara_scattering. Независимый расчёт использует исходные вершины
 # и явные полные матрицы периода. У всех групп одна пробная матрица,
@@ -21,6 +37,9 @@ function _bdd_quadrature_action(p,s,g,profiles,thermal,sites,grid)
     la = v.la
     op = _matsubara_scattering(problem,phonon_energy,thermal_energy;grid)
     Q = op.frame
+    product = !isnothing(v.interface_products)
+    # Отдельная плотная опора. Не использовать собранное DᵀD при проверке.
+    diagonal = [Diagonal((sum(a.*sqrt.(g.wˣ))).*a./sqrt.(g.wˣ)) for a in eachrow(sites)]
     nz,r = size(Q)
     nk = length(g.κ)
     op.wk==v.weights_k==la.weights_k==g.wᵏ && la.radii==g.κ &&
@@ -63,8 +82,14 @@ function _bdd_quadrature_action(p,s,g,profiles,thermal,sites,grid)
                 expected[:,:,3] .+= v.impurity_covariance[:,:,ki,ko] .* M
                 # Каждый интерфейс вносит отдельное произведение.
                 # Суммирование амплитуд разных интерфейсов недопустимо.
-                for a in eachrow(sites)
-                    expected[:,:,4] .+= (v.interface_pair[ki,ko]*dot(a,M,a)) .* a .* transpose(a)
+                if product
+                    for V in diagonal
+                        expected[:,:,4] .+= v.interface_pair[ki,ko].*(V*M*V)
+                    end
+                else
+                    for a in eachrow(sites)
+                        expected[:,:,4] .+= (v.interface_pair[ki,ko]*dot(a,M,a)) .* a .* transpose(a)
+                    end
                 end
                 for i in 1:nz
                     expected[i,i,5] += alloy[i]*M[i,i]
@@ -85,9 +110,17 @@ function _bdd_quadrature_action(p,s,g,profiles,thermal,sites,grid)
         for i in axes(sites,1)]
     leverage = vec(sum(abs2,Q;dims=2))
     spatial_loss = sum(alloy.*(1 .- leverage))/max(sum(alloy),floatmin(Float64))
-    projection = norm(op.probes-probes)/max(norm(probes),floatmin(Float64))
+    projection = if product
+        # В локальном варианте проверять сами вершины, включая опору каждой строки.
+        D = reduce(vcat,[transpose(V.diag) for V in diagonal])
+        loss = [norm(V*Q-Q*(Q'*(V*Q)))/max(norm(V*Q),floatmin(Float64)) for V in diagonal]
+        norm(v.interface_products-D)/max(norm(D),floatmin(Float64))
+    else
+        norm(op.probes-probes)/max(norm(probes),floatmin(Float64))
+    end
     detailed = maximum(abs,la.absorption .- la.emission.*exp.(-la.step.*(0:groups-1)./la.kT))
-    ifr_moment = _bdd_intermediate_moment(Q,sites,ones(size(sites,1)))
+    ifr_moment = product ? _bdd_product_moment(Q,v.interface_products) :
+        _bdd_intermediate_moment(Q,sites,ones(size(sites,1)))
     alloy_moment = _bdd_intermediate_moment(Q,Matrix{Float64}(I,nz,nz),alloy)
     passed = maximum(err)<=1.e-10 && projection<=1.e-12 && detailed<=1.e-12 &&
         max(ifr_moment.closure,alloy_moment.closure)<=1.e-12

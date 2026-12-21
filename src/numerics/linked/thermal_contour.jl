@@ -72,6 +72,9 @@ function _contour_plan(op,rule,z,μ,kT)
             C[ix+g,ko,a] = op.wk[ki]*op.covariance[i,j,g,pair]
         end
         C[ix+1,ko,a] += op.wk[ki]*(op.covariance[i,j,ng+1,pair]+(i==j ? op.alloy[i] : 0.))
+        if !isnothing(get(op,:ifr,nothing))
+            C[ix+1,ko,a] += op.wk[ki]*op.interfaces[ki,ko]*op.ifr[i,j]
+        end
     end
     shifts = round.(Int,op.shifts./step)
     maximum(shifts)==pad && first(shifts)==0 &&

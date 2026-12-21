@@ -33,6 +33,7 @@ function _field_bridge_measure(zero,thermal,state)
 end
 
 function _field_contour(thermal,p,chain,electrostatics,kT,Ω,stride)
+    _check_ifr_vertex(thermal,p.v)
     thermal.status===:converged && hasproperty(thermal,:contour) && thermal.contour.passed ||
         throw(ArgumentError("нужны согласованные мнимая ось и обе верхние линии"))
     (;grids,profiles) = electrostatics
@@ -155,6 +156,8 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     voltage = shift*rule.step
     resume = !isnothing(restart)
     lower = if resume
+        _check_ifr_vertex(restart,p.v)
+        _check_ifr_vertex(restart.lower,p.v)
         restart.rule==rule && restart.shift==shift &&
             restart.potential==thermal.potential && restart.mu==thermal.mu &&
             restart.lower.passed && restart.lower.free_count>=8 ||
@@ -164,7 +167,7 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
         _field_zero_real(p,chain,thermal,op,rule,kT,Float64(seed),max_dress,workers;
             observe=q->observe((;stage=:lower,q...)))
     end
-    info = (;rule,shift,voltage,lower,resume)
+    info = _mark_ifr_vertex((;rule,shift,voltage,lower,resume),p.v)
     empty = (;history=NamedTuple[],free_count=0,prepared=nothing)
     lower.passed || return (;info...,empty...,status=:zero_budget)
     ctx = _field_context(p,chain,thermal,op,rule,kT,shift,lower.used,H,workers)
@@ -181,7 +184,7 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
         return cell_charge ? (;stop...,cell_charge=(;zero=cells,field=nothing)) : stop
     end
     X = resume ? restart.prepared : trial.next
-    save(x) = checkpoint((;rule,shift,thermal.potential,thermal.mu,lower,prepared=x))
+    save(x) = checkpoint(_mark_ifr_vertex((;rule,shift,thermal.potential,thermal.mu,lower,prepared=x),p.v))
     window = _FieldWindow()
     result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,window,free_state,free_record,checkpoint=save,
         observe=q->observe((;stage=:field,q...)))

@@ -13,13 +13,39 @@ struct LocalCollisionKernels{LO,IMP}
     lo_minus::SparseMatrixCSC{Float64,Int}
     bose::Float64
     la::Union{Nothing,InelasticLA}
+    # Строка D — диагональ одной локальной вершины в физических координатах.
+    # Амплитудные зонды и D не могут действовать одновременно.
+    interface_products::Union{Nothing,Matrix{Float64}}
 end
+
+# Обратная совместимость для прямого конструктора прежних амплитудных ядер.
+LocalCollisionKernels(q,w,a,b,P,R,L,I,plus,minus,n,la) =
+    LocalCollisionKernels(q,w,a,b,P,R,L,I,plus,minus,n,la,nothing)
+
+_ifr_vertex(v) = isnothing(v.interface_products) ? :amplitude : :local_product
+_mark_ifr_vertex(state,v) = _ifr_vertex(v)===:amplitude ? state : (;state...,ifr_vertex=:local_product)
+
+function _check_ifr_vertex(state,v)
+    get(state,:ifr_vertex,:amplitude)===_ifr_vertex(v) ||
+        throw(ArgumentError("изменилась пространственная вершина шероховатости"))
+end
+
+function _interface_gram(v)
+    D = v.interface_products
+    isnothing(D) && return nothing
+    isempty(v.interface_probes) && size(D,2)==size(v.coordinate_frame,1) &&
+        size(D,1)>0 && all(isfinite,D) || throw(ArgumentError("неверная локальная вершина IFR"))
+    C = D'*D
+    all(isfinite,C) || throw(ArgumentError("переполнение ковариации IFR"))
+    return C
+end
+
 
 # Reuse the already validated vertices and projected interface probes.
 function _kernels_with_lo_transfers(v, plus, minus)
     return typeof(v)(v.coordinate_frame, v.weights_k, v.acoustic, v.alloy,
         v.interface_probes, v.interface_pair, v.lo_covariance, v.impurity_covariance,
-        plus, minus, v.bose, v.la)
+        plus, minus, v.bose, v.la, v.interface_products)
 end
 
 """Build local kernels from device-supplied spatial vertices and energy translations.
@@ -73,8 +99,9 @@ function _collision_workspace(ker;spatial=true)
     nz,r = size(ker.coordinate_frame)
     nk = length(ker.weights_k)
     faces = size(ker.interface_probes,1)
-    block = spatial ? nz : 0
-    return (;zbuf=zeros(ComplexF64,block,block),reduced=zeros(ComplexF64,r,r),
+    ifr = _interface_gram(ker)
+    block = spatial || !isnothing(ifr) ? nz : 0
+    return (;ifr,zbuf=zeros(ComplexF64,block,block),reduced=zeros(ComplexF64,r,r),
         qtemp=zeros(ComplexF64,nz,r),site_temp=zeros(ComplexF64,faces,r),
         fields=Array{ComplexF64}(undef,block,block,nk),
         occupation=zeros(ComplexF64,r,r),z_charge=zeros(Float64,nz),
@@ -101,7 +128,7 @@ function _scatter_elastic!(dest,green,ker,ws,c,e;spatial=true)
     @views for kin in eachindex(wk)
         unpack_hermitian!(occupation,green[:,c,e,kin])
         mul!(qtemp,q,occupation)
-        if spatial
+        if spatial || !isnothing(ws.ifr)
             mul!(fields[:,:,kin],qtemp,q')
             for z in eachindex(z_charge)
                 z_charge[z] += wk[kin]*real(fields[z,z,kin])
@@ -125,12 +152,22 @@ function _scatter_elastic!(dest,green,ker,ws,c,e;spatial=true)
         end
     end
     @views for kout in eachindex(wk)
-        fill!(charge,0)
-        for kin in eachindex(wk)
-            charge .+= wk[kin]*ker.interface_pair[kin,kout].*face_charge[:,kin]
+        if isnothing(ws.ifr)
+            fill!(charge,0)
+            for kin in eachindex(wk)
+                charge .+= wk[kin]*ker.interface_pair[kin,kout].*face_charge[:,kin]
+            end
+            site_temp .= charge.*site
+            mul!(reduced,site',site_temp)
+        else
+            fill!(zbuf,0)
+            for kin in eachindex(wk)
+                zbuf .+= (wk[kin]*ker.interface_pair[kin,kout]).*fields[:,:,kin]
+            end
+            zbuf .*= ws.ifr
+            mul!(qtemp,zbuf,q)
+            mul!(reduced,q',qtemp)
         end
-        site_temp .= charge.*site
-        mul!(reduced,site',site_temp)
         pack_hermitian!(dest[:,c,e,kout,4],reduced)
         spatial || continue
         contract_spatial!(zbuf,fields,ker.impurity_covariance,wk,kout)
@@ -485,5 +522,5 @@ function with_inelastic_la(v::LocalCollisionKernels,la::InelasticLA;lo_thermal_e
         throw(ArgumentError("incorrect LO population for the requested optical bath"))
     return typeof(v)(v.coordinate_frame,v.weights_k,v.acoustic,v.alloy,
         v.interface_probes,v.interface_pair,v.lo_covariance,v.impurity_covariance,
-        t.plus,t.minus,v.bose,la)
+        t.plus,t.minus,v.bose,la,v.interface_products)
 end

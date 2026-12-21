@@ -79,7 +79,7 @@ function _bdd_tail_operator(v,Ω)
     covariance = _matsubara_kernels((;nz,nk,v))
     shifts = [v.la.step.*(0:length(v.la.emission)-1);Ω]
     return (;frame=real.(v.coordinate_frame),wk=v.weights_k,shifts,covariance,
-        probes=real.(v.interface_probes),interfaces=v.interface_pair,alloy=v.alloy)
+        probes=real.(v.interface_probes),interfaces=v.interface_pair,alloy=v.alloy,ifr=_interface_gram(v))
 end
 
 function _bdd_tail_response!(X,states,inner,z,shift,kT,part)

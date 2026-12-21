@@ -259,6 +259,7 @@ function linked_matsubara_equilibrium(p::LinkedProblem,chain;
             out = (;status,mu=μ,bare_mu,potential=U,used=S,fresh=X,G=R.G,previous,
                 history,free_count,t.indices,t.omega,t.moment,t.check,charge.profile,
                 charge.raw_profile,control,chain_check=ctx.check,dyson_check=R.check)
+            out = _mark_ifr_vertex(out,p.v)
             contour && status===:converged || return out
             audit_pair = _contour_pair(p,ctx,op,out,kT,phonon_energy,electrostatics,
                 weights,workers,observe_contour;spectral_charge)

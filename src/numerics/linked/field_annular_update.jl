@@ -21,7 +21,9 @@
         for z in 1:nz
             C[4][z,z] += op.alloy[z]*B[z,z]
         end
-        if !isempty(P)
+        if !isnothing(get(op,:ifr,nothing))
+            ifr .+= op.interfaces[a,k].*(transpose(Q)*(op.ifr.*B)*Q)
+        elseif !isempty(P)
             y = P*G[:,:,w.centre[j],a]*transpose(P)
             ifr .+= (op.wk[a]*op.interfaces[a,k]).*(transpose(P)*Diagonal(real.(diag(y)))*P)
         end

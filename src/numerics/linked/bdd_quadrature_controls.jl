@@ -85,6 +85,7 @@ function _bdd_static_rules(p,s,g,profiles,frame,base,plan)
         kwargs = isnothing(order) ? (;) : paired ? (;impurity_pair_order=order) :
             (;impurity_angular_order=order)
         return linked_reference_kernels(p,s,grid,profiles,frame,channels;roughness,
+            ifr_vertex=channels.IFR ? get(plan.options,:ifr_vertex,:amplitude) : :amplitude,
             lo_longitudinal=longitudinal,channel_angles=angles,
             impurity_radial=channels.impurity ? impurity_radial : :node,kwargs...)
     end

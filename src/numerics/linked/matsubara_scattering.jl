@@ -163,7 +163,7 @@ function _matsubara_scattering(p::LinkedProblem,phonon_energy,kT;
     transfer = _matsubara_transfer(kT,shifts;grid,dest_indices)
     compression = compress ? _matsubara_compression(transfer,kT,shifts,covariance,frame,v.weights_k) : nothing
     return (;transfer,frame,shifts,covariance,compression,wk=copy(v.weights_k),alloy=copy(v.alloy),
-        probes=real.(v.interface_probes),interfaces=copy(v.interface_pair))
+        probes=real.(v.interface_probes),interfaces=copy(v.interface_pair),ifr=_interface_gram(v))
 end
 
 function _matsubara_parts(G,r,n,nk)
@@ -249,9 +249,19 @@ end
         _matsubara_add!(S[:,:,e,ko,5],w.local_block,part)
     end
     for ko in eachindex(op.wk)
-        mul!(w.face_sum,w.faces,op.interfaces[:,ko])
-        w.probe_tmp .= w.face_sum.*P
-        mul!(w.local_block,transpose(P),w.probe_tmp)
+        if isnothing(get(op,:ifr,nothing))
+            mul!(w.face_sum,w.faces,op.interfaces[:,ko])
+            w.probe_tmp .= w.face_sum.*P
+            mul!(w.local_block,transpose(P),w.probe_tmp)
+        else
+            fill!(w.block,0.)
+            for ki in eachindex(op.wk)
+                w.block .+= (op.wk[ki]*op.interfaces[ki,ko]).*w.spatial[:,:,ki]
+            end
+            w.block .*= op.ifr
+            mul!(w.tmp,w.block,Q)
+            mul!(w.local_block,transpose(Q),w.tmp)
+        end
         _matsubara_add!(S[:,:,e,ko,4],w.local_block,part)
     end
 end

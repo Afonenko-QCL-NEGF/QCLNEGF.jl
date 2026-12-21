@@ -16,6 +16,8 @@ end
 function _bdd_replay_operator(op,change)
     isnothing(change) && return op
     k = _bdd_replay_replacement(change)
+    k===:probes && !isnothing(get(op,:ifr,nothing)) &&
+        throw(ArgumentError("амплитудные зонды не применяются при локальной вершине IFR"))
     a,b = getproperty(op,k),getproperty(change,k)
     b isa typeof(a) && size(a)==size(b) && all(isfinite,b) ||
         throw(ArgumentError("изменились оси или тип оператора БДД"))
@@ -76,6 +78,7 @@ function linked_bdd_replay(p::LinkedProblem,chain,thermal,lower;
         throw(ArgumentError("кеш требует полного шага и явных численных допусков"))
     kT,Ω = Float64(thermal_energy),Float64(phonon_energy)
     rule,shift,H = _field_contour(thermal,p,chain,electrostatics,kT,Ω,stride)
+    _check_ifr_vertex(lower,p.v)
     size(lower.used)==size(H) && all(isfinite,lower.used) ||
         throw(ArgumentError("неверная нижняя линия"))
     if mode===:poisson

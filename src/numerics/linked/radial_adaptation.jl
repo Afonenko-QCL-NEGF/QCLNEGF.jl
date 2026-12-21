@@ -31,7 +31,8 @@ function check_linked_radial_models(old, target, common)
         throw(ArgumentError("radial transfer requires the same linked geometry, basis and scales"))
     a,b = old.v,target.v
     a.acoustic == b.acoustic && a.alloy == b.alloy &&
-        a.interface_probes == b.interface_probes && a.bose == b.bose &&
+        a.interface_probes == b.interface_probes && a.interface_products == b.interface_products &&
+        a.bose == b.bose &&
         a.lo_plus == b.lo_plus && a.lo_minus == b.lo_minus ||
         throw(ArgumentError("radial transfer requires unchanged local vertices and LO translation"))
     @views for (i,j) in enumerate(common)

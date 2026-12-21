@@ -135,6 +135,10 @@ end
                 end
             end
         end
+        if !isnothing(get(op,:ifr,nothing))
+            u = weight*op.interfaces[k,ko]
+            _zero_pair!(packed[:,:,4],buf,op.ifr,nz,k,e-lo+1,u,u,u)
+        end
         for b in 1:nz
             l = b*(b+1)÷2
             a = weight*op.alloy[b]
@@ -148,7 +152,7 @@ end
 @views function _zero_lower!(parts,packed,op,data,e,k,B,T)
     Q = op.frame
     nz,r = size(Q)
-    for c in (1,2,3,5), l in 1:3
+    for c in 1:5, l in 1:3
         t = 0
         for j in 1:nz, i in 1:j
             t += 1
@@ -158,7 +162,6 @@ end
         mul!(T,B,Q)
         mul!(parts[:,:,l,c],transpose(Q),T)
     end
-    parts[:,:,:,4] .= 0
     for v in eachrow(op.probes), h in eachindex(op.wk)
         w = op.wk[h]*op.interfaces[h,k]
         x = w*real(dot(v,data.L[:,:,e,h],v))
