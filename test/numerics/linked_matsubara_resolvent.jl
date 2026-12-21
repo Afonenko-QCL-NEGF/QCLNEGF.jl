@@ -37,6 +37,68 @@ function source()
     return S
 end
 
+@testset "Одна Σ на кольцо. Та же мера в свободной и полной цепи" begin
+    c = example(3)
+    κ = [0.,1.]
+    wk = [.21,.79]./(4π)
+    F = c.frame
+    S = source()
+    ctx = LT._matsubara_radial_chain(c,U,κ,wk,16;workers=2)
+    saved = deepcopy(ctx)
+    r = LT._matsubara_dyson(ctx,μ,ω,S;workers=2)
+    q = LT._matsubara_bare(ctx,μ,kT)
+    @test ctx.check.eigen_residual<=1e-10
+    @test ctx.check.centre_error<=1e-11
+    @test r.check.solve_residual<=TOL
+    @test r.check.min_G>0 && r.check.min_S>=-TOL
+    @test r.check.min_boundary>64eps() && r.check.min_system>64eps()
+    @test r.check.reciprocity<=TOL
+    @test !isapprox(q,LT._matsubara_bare(LT._matsubara_chain(c,U),μ,kT);rtol=1.e-3)
+    # Полная матрица и независимое правило на каждом интервале.
+    # На каждом повторении скалярный вес входит только один раз.
+    rule = LT.gauss_rule(32)
+    D = repeat(c.diagonal[:,2]-c.diagonal[:,1],3)
+    h0 = direct(c,U,1)
+    mid = 5:8
+    for (k,(lo,hi)) in enumerate(((0.,.21),(.21,1.)))
+        n = zeros(4)
+        G = zeros(ComplexF64,4,4,length(ω))
+        bare = similar(G)
+        fill!(bare,0.)
+        for (u,w) in zip(rule.nodes,rule.weights)
+            H = h0 + Diagonal((lo+(hi-lo)*(1+u)/2)*D)
+            n .+= (w/2).*diag(inv(I+exp((H-μ*I)/kT)))[mid]
+            for (j,v) in enumerate(ω)
+                M = complex(μ,v)*I-H
+                source3 = kron(Matrix(I,3,3),F*S[:,:,j,k]*F')
+                G[:,:,j] .+= (w/2).*inv(M-source3)[mid,mid]
+                bare[:,:,j] .+= (w/2).*inv(M)[mid,mid]
+            end
+        end
+        @test norm(q[:,k]-n,1)<TOL
+        for j in eachindex(ω)
+            @test norm(r.G[:,:,j,k]-F'*G[:,:,j]*F)<TOL
+            @test norm(r.diagonal[:,j,k]-diag(G[:,:,j]))<TOL
+            @test norm(r.free[:,j,k]-diag(bare[:,:,j]))<TOL
+        end
+    end
+    weights = wk.*10
+    m = LT._matsubara_mu(ctx,kT,weights)
+    @test abs(sum(LT._matsubara_bare(ctx,m,kT)*weights)-1)<TOL
+    @test LT._matsubara_dyson(saved,μ,ω,S;workers=1).G≈r.G atol=TOL
+    @test_throws ArgumentError LT._matsubara_dyson(ctx,μ,ω,conj.(S))
+    for order in (-1,129,true)
+        @test_throws ArgumentError LT._matsubara_radial_chain(c,U,κ,wk,order)
+    end
+    @test_throws ArgumentError LT._matsubara_radial_chain(c,U,κ,wk./2,2)
+    @test_throws ArgumentError LT._matsubara_radial_chain(
+        (;c...,diagonal=reverse(c.diagonal;dims=2)),U,κ,wk,2)
+    ordinary = LT._matsubara_radial_chain(c,U,κ,wk,0)
+    @test LT._matsubara_bare(ordinary,μ,kT)==LT._matsubara_bare(LT._matsubara_chain(c,U),μ,kT)
+    centre = LT._matsubara_radial_chain(c,U,κ,wk,1)
+    @test norm(LT._matsubara_bare(centre,μ,kT)-q)>1.e-6
+end
+
 @testset "Мацубара. Все периоды в прямом обращении и матричная функция Ферми" begin
     for p in (1,3,7,21)
         chain = example(p)

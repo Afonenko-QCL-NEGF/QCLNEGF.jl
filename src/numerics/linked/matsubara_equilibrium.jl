@@ -43,10 +43,14 @@ function _matsubara_minimum(A)
     return smallest
 end
 
+function _matsubara_energy_interval(ctx)
+    return minimum(x->first(x.energy),ctx.bare),maximum(x->last(x.energy),ctx.bare)
+end
+
 function _matsubara_mu(ctx,kT,weights)
     charge(μ) = dot(vec(sum(_matsubara_bare(ctx,μ,kT);dims=1)),weights)-1.
-    left = minimum(x->first(x.energy),ctx.bare)-80kT
-    right = maximum(x->last(x.energy),ctx.bare)+80kT
+    low,high = _matsubara_energy_interval(ctx)
+    left,right = low-80kT,high+80kT
     charge(left)<0<charge(right) || throw(ArgumentError("target outside bare-chain Fermi bracket"))
     μ = find_zero(charge,(left,right),Bisection())
     abs(charge(μ))<=1e-11 || error("unresolved Fermi bracket for bare chain")
