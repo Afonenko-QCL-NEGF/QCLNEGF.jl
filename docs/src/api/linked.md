@@ -563,6 +563,26 @@ QCLNEGF.LinkedTransport.linked_bdd_window
 
 ## Повторное измерение БДД
 
+При `mode=:annular` обе кинетики интегрируются по κ² вместе с Gᴿ
+до проекции и сложения по кольцам. Нулевые опоры остаются узловыми.
+На каждом кольце используются сохранённые Σ и прежние ковариации.
+Смещение резонанса при изменении Σ между узлами в такой контроль
+не входит. Результат одной подстановки имеет статус `:pending`.
+
+```julia
+plan = LT.linked_bdd_annular_plan(p,chain,rule;κ=electrostatics.grids.κ)
+area = LT.linked_bdd_replay(p,chain,thermal,lower;
+    thermal_energy,phonon_energy,electrostatics,stride,state,
+    mode=:annular,annular_limit=plan.max_dimension)
+```
+
+Для каждого участка вещественной линии `area.annular.lower` указывает
+способ решения, порядок, причину перехода и ошибку замыкания.
+Оба запаса входят в первую ось. Верхняя линия проверяется целиком
+по последовательным порядкам. Полная цепь доступна, когда в плане
+`full=true`. Если ни один допустимый способ не прошёл проверки,
+измерение завершается ошибкой.
+
 В режиме `:step` прямой путь доступен при `cache=nothing`. Он заново строит
 операторы, исходные линии и выполняет весь шаг при фиксированном входе
 `r, n, p, h, U`. При последовательном чтении состояний из одного массива
@@ -612,5 +632,6 @@ end
 
 ```@docs
 QCLNEGF.LinkedTransport.LinkedBDDReplayCache
+QCLNEGF.LinkedTransport.linked_bdd_annular_plan
 QCLNEGF.LinkedTransport.linked_bdd_replay
 ```
