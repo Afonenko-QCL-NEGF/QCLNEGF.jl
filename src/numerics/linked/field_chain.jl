@@ -347,21 +347,29 @@ function _field_chain(chain,basis,z,S,U,step,stride,workers; sources=nothing,fit
             length(sources.f)==n==length(sources.fb) ||
             throw(DimensionMismatch("источники кинетики на вещественной оси"))
     end
-    # При подготовке нулевой линии и проверке r_K используются только
-    # матрицы в раме. В основных проходах обязательны все локальные поля.
+    out = _field_chain_output(nz,r,m,nk,nkin,projected_only,monitor)
+    _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sources)
+    return _field_chain_valid(out)
+end
+
+# При подготовке нулевой линии и проверке r_K используются только
+# матрицы в раме. В основных проходах обязательны все локальные поля.
+function _field_chain_output(nz,r,m,nk,nkin,projected_only,monitor)
     local_output(T,n) = projected_only ? nothing : Array{T}(undef,n,m,nk)
-    valid(A) = isnothing(A) || all(isfinite,A)
     kin = ntuple(nkin) do a
         (;green=Array{ComplexF64}(undef,r,r,m,nk),density=local_output(Float64,nz),
             flow=local_output(Float64,nz+1))
     end
     monitor && projected_only && throw(ArgumentError("для строк контакта нужен полный проход"))
     tap = monitor ? _field_window_tap(r,m,nk,nkin) : nothing
-    out = (;tap,green=Array{ComplexF64}(undef,r,r,m,nk),diagonal=local_output(ComplexF64,nz),
+    return (;tap,green=Array{ComplexF64}(undef,r,r,m,nk),diagonal=local_output(ComplexF64,nz),
         anti=local_output(ComplexF64,nz-1),kinetics=kin)
-    _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sources)
+end
+
+function _field_chain_valid(out)
+    valid(A) = isnothing(A) || all(isfinite,A)
     all(isfinite,out.green) && valid(out.diagonal) && valid(out.anti) &&
-        all(x->all(isfinite,x.green) && valid(x.density) && valid(x.flow),kin) ||
+        all(x->all(isfinite,x.green) && valid(x.density) && valid(x.flow),out.kinetics) ||
         error("нечисловая подстановка цепи БДД")
     return out
 end

@@ -253,6 +253,12 @@ function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,w
     lo = _field_chain(chain,basis,w.lower,S,X.U,w.step,w.stride,workers;
         sources=_field_sources(X,w),fit,monitor)
     hi = _field_chain(chain,basis,w.upper,X.h,X.U,w.step,w.stride,workers;monitor)
+    return _field_map_result(ctx,X,electrostatics,lo,hi;fit,previous,audit,window,measure)
+end
+
+function _field_map_result(ctx,X,electrostatics,lo,hi;fit=false,previous=nothing,
+        audit=!fit,window=nothing,measure=nothing,checks=_field_free_checks)
+    (;p,chain,w) = ctx
     used,charge,transfer = _field_prepare(p,w,X,lo,hi,fit)
     U,gauss = _field_poisson(electrostatics,used.U,p.target_dimless,charge.profile)
     new,jump_error,boundary = _field_fresh(ctx,lo,hi)
@@ -260,7 +266,7 @@ function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,w
     currents = _field_moments(p,w,chain,lo,hi,used,fresh)
     data = _field_data(ctx,used,lo,hi)
     errors = _field_stationary(ctx,used,fresh,data,previous)
-    check = audit ? _field_free_checks(ctx,used,fresh,data) : nothing
+    check = audit ? checks(ctx,used,fresh,data) : nothing
     state = (;used,fresh,charge,transfer,gauss,currents,data,errors,check,jump_error,boundary)
     isnothing(window) || _field_window_capture!(window,ctx,state,lo,hi)
     isnothing(measure) || measure(ctx,state,lo)
