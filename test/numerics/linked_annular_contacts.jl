@@ -100,6 +100,14 @@ end
     bad = (;ref...,matrices=(;ref.matrices...,P=p))
     @test LT._annular_skew(cell,bad)>1.e-8
     @test norm(p-ref.matrices.P)<1.e-10
+    guard(a) = LT._annular_contact_guard(cell,a,ref,
+        map(LT._annular_distance,a.matrices,ref.matrices),1.e-8)
+    @test guard(bad)
+    @test !guard((;bad...,matrices=(;bad.matrices...,G=ref.matrices.G+I)))
+    @test !guard((;bad...,matrices=(;bad.matrices...,L=ref.matrices.L+I)))
+    # Две эрмитовы матрицы с разными нормами не являются
+    # основанием обходить проверку кинетик двух порядков.
+    @test !guard((;ref...,matrices=(;ref.matrices...,P=2*ref.matrices.P)))
     q = LT._annular_positive(cell,bad,LT._CONTACT_LIMITS,1.e-8)
     @test !isnothing(q)
     if !isnothing(q)

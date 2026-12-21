@@ -128,6 +128,16 @@ function _annular_contact_result(a,accepted,reason,order,error,method,fallback)
         back=isnothing(a) ? nothing : a.back,physical_validation=:pending)
 end
 
+# Разногласие отдельной кинетики ещё можно проверить прямым
+# интегрированием. Для этого нужны согласованные G и спектр, а также
+# наблюдаемый дефект эрмитовости. Саму проекцию в таком случае не берём.
+function _annular_contact_guard(cell,a,b,distances,rtol)
+    maximum(distances)<=rtol && return true
+    distances.G<=rtol && _annular_skew(cell,a)>rtol || return false
+    x,y = a.matrices,b.matrices
+    return _annular_distance(x.L+x.P,y.L+y.P)<=rtol
+end
+
 function _annular_contacts(cell;orders=(8,12,16,24),atol=_CONTACT_LIMITS,
         matrix_rtol=1.e-8,max_dimension=256,width=:rates)
     width in (:rates,:eigen) || throw(ArgumentError("неизвестный способ расчёта ширины"))
@@ -142,8 +152,8 @@ function _annular_contacts(cell;orders=(8,12,16,24),atol=_CONTACT_LIMITS,
     function checked(a,k,err,method,fallback)
         skew = _annular_skew(cell,a)
         if skew<=matrix_rtol
-            reason = method===:full ? :full : :tolerance
-            return _annular_contact_result(a,true,reason,k,err,method,fallback)
+            status = method===:full ? :full : :tolerance
+            return _annular_contact_result(a,true,status,k,err,method,fallback)
         end
         q = _annular_positive(cell,a,limits,matrix_rtol)
         if isnothing(q)
@@ -171,27 +181,39 @@ function _annular_contacts(cell;orders=(8,12,16,24),atol=_CONTACT_LIMITS,
     t = cell.lo+.6317*(cell.hi-cell.lo)
     ref = _annular_sample(cell,t)
     previous = err = nothing
+    rejected = Int[]
+    reason = :order
     for k in steps
         pencil = _annular_contact_matrices(cell,sides,k)
         a = try
             _annular_contact_integral(cell,pencil;width)
         catch ex
             ex isa Union{ArgumentError,LinearAlgebra.SingularException} || rethrow()
-            return direct(:decomposition,k,err,previous)
+            # Не сопоставляем разные стороны пропущенного порядка.
+            # Оба новых последовательных порядка должны пройти заново.
+            push!(rejected,k)
+            reason = :decomposition
+            previous = nothing
+            err = (;rejected)
+            continue
         end
         if !isnothing(previous)
             diff = _resonance_norm(_resonance_sub(a.value,previous.value))
             matrices = map(_annular_distance,a.matrices,previous.matrices)
             sampled = _annular_contact_check(cell,pencil,t,ref)
-            err = (;diff,matrices,sampled)
+            err = (;diff,matrices,sampled,rejected)
+            reason = :order
             if max(_resonance_score(diff,limits),_resonance_score(sampled,limits))<=1 &&
-                    max(maximum(matrices),a.closure,previous.closure)<=matrix_rtol
-                return checked(a,k,err,:contacts,nothing)
+                    max(a.closure,previous.closure)<=matrix_rtol &&
+                    _annular_contact_guard(cell,a,previous,matrices,matrix_rtol)
+                probe = checked(a,k,err,:contacts,nothing)
+                probe.accepted && return probe
+                reason,err = probe.reason,probe.error
             end
         end
         previous = a
     end
-    return direct(:order,last(steps),err,previous)
+    return direct(reason,last(steps),err,previous)
 end
 
 """
@@ -202,8 +224,9 @@ end
 Центральный период целиком сохраняется. Оба плеча проецируются из узлов
 их стыков. Для внутренних полюсов `width=:rates` проверяет согласие ширин по
 двум наборам собственных векторов, `width=:eigen` использует мнимые
-части собственных значений. Сравниваются два порядка и прямая подстановка
-между узлами. При отказе используется полная опора, если она помещается
+части собственных значений. Сравниваются два соседних успешных порядка
+и прямая подстановка между узлами. После отказа разложения сравнение
+начинается заново. Исчерпав порядки, используем полную опору, если она помещается
 в предел размерности матрицы `max_dimension`. Проверяйте `accepted`.
 
 `value` имеет единицы и меру [`linked_annular_reference`](@ref). В
@@ -211,8 +234,10 @@ end
 включая по одному узлу за обеими границами центрального периода.
 `error` содержит индикаторы изменения проекции до возврата на опору.
 Совпадение двух порядков не гарантирует обнаружения скрытой линии.
-Если отдельная кинетика теряет эрмитовость, ответ проверяется прямым
-интегрированием с положительными весами на двух порядках. При успехе
+При потере эрмитовости отдельной кинетики и согласованных G, L+P
+и наблюдаемых обе кинетики интегрируются напрямую с положительными
+весами на двух порядках. По каждому из источников заново проверяется
+матричный допуск. При успехе
 `method=:positive`, `order` означает число узлов старшего порядка.
 При отказе `accepted=false`, `reason=:kinetic_skew`.
 """
