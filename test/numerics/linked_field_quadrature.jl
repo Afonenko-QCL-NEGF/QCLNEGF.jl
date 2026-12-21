@@ -47,6 +47,17 @@ end
         test = LT._annular_lower(c,X,κ;extra=Y)
         @test size(got.report)==(length(w.lower),p.nk)
         @test all(x->x.method===:full,got.report)
+        @test iszero(got.line.anti)
+        # Несимметричный ретардированный блок даёт ненулевой вклад.
+        # Торцы за пределами центрального окна сохраняют точный нуль.
+        skew = deepcopy(X)
+        skew.r[2,1,2,1] = .003im
+        skew.r[1,2,2,1] = -.003im
+        changed = LT._annular_lower(c,skew,κ)
+        reference = LT._field_ring_pair(c,quadrature,skew).lo
+        @test norm(reference.anti)>1.e-6
+        @test changed.line.anti≈reference.anti rtol=2.e-10
+        @test iszero(changed.line.anti[:,setdiff(axes(reference.anti,2),w.centre),:])
         for key in (:green,:diagonal,:anti)
             @test got.line[key]≈expected[key] rtol=2.e-10
             @test test.line[key]≈expected[key] rtol=2.e-10

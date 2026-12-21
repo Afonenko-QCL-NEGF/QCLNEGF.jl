@@ -23,14 +23,21 @@ end
 
 # Как в узловой цепи, две внешние строки входят в шов, а диагонали
 # и внутренние потоки считаются до проекции в раму Q.
-function _annular_store!(out,chain,e,k,matrices)
+function _annular_store!(out,chain,e,k,matrices,symmetric)
     (;frame,hop) = chain
     G = matrices.G
     mid = 2:size(G,1)-1
     B = view(G,mid,mid)
     out.green[:,:,e,k] = frame'*B*frame
     out.diagonal[:,e,k] = diag(B)
-    out.anti[:,e,k] = diag(B,1)-diag(B,-1)
+    # Торцы после исключения дают только диагональные поправки.
+    # При точной симметрии центрального блока разность соседних
+    # элементов равна нулю для каждого t, в том числе в запасе.
+    if symmetric
+        fill!(view(out.anti,:,e,k),0.)
+    else
+        out.anti[:,e,k] = diag(B,1)-diag(B,-1)
+    end
     parts = Base.tail(values(matrices))
     length(parts)==length(out.kinetics) || throw(DimensionMismatch("кинетики кольца"))
     for (m,D) in zip(out.kinetics,parts)
@@ -73,7 +80,11 @@ function _annular_lower(ctx,X,κ;extra=nothing,max_dimension=256,
         cell = _annular_cell(ctx,X,k,j,κ,:k2;padded=true,rule)
         a = _annular_contacts(_annular_extra(cell,w,k,j,extra);
             orders=steps,max_dimension=limit)
-        a.accepted && _annular_store!(out,chain,e,k,a.matrices)
+        if a.accepted
+            symmetric = !(1<=j<=length(w.centre)) ||
+                all(A->issymmetric(view(A,:,:,j,k)),(X.r,X.n,X.p))
+            _annular_store!(out,chain,e,k,a.matrices,symmetric)
+        end
         report[row] = (;method=a.accepted ? a.method : :pending,a.order,a.reason,
             fallback=something(a.fallback,:none),closure=something(a.closure,Inf))
         return nothing
