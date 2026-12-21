@@ -138,13 +138,27 @@ function _annular_contacts(cell;orders=(8,12,16,24),atol=_CONTACT_LIMITS,
         issorted(orders) && allunique(orders) ||
         throw(ArgumentError("неверная размерность или допуск проекции"))
     limits = _resonance_limit(map(zero,_CONTACT_LIMITS),atol,0.)
+    function checked(a,k,err,method,fallback)
+        skew = _annular_skew(cell,a)
+        if skew<=matrix_rtol
+            reason = method===:full ? :full : :tolerance
+            return _annular_contact_result(a,true,reason,k,err,method,fallback)
+        end
+        q = _annular_positive(cell,a,limits,matrix_rtol)
+        if isnothing(q)
+            return _annular_contact_result(a,false,:kinetic_skew,k,(;skew,prior=err),method,fallback)
+        end
+        report = (;q.error...,original_skew=skew,prior=err)
+        return _annular_contact_result(q.a,true,:tolerance,q.n,report,:positive,:kinetic_skew)
+    end
     function direct(reason,k=0,err=nothing,prev=nothing)
         if full>max_dimension
             return _annular_contact_result(prev,false,reason,k,err,:contacts,:dimension)
         end
         a = _annular_full(cell;width)
-        ok = a.closure<=matrix_rtol
-        return _annular_contact_result(a,ok,ok ? :full : :closure,k,err,:full,reason)
+        a.closure<=matrix_rtol ||
+            return _annular_contact_result(a,false,:closure,k,err,:full,reason)
+        return checked(a,k,err,:full,reason)
     end
     # Размер уже доступной полной задачи не увеличиваем проекцией.
     full<=m+2min(first(orders),full) && return direct(:small)
@@ -166,13 +180,12 @@ function _annular_contacts(cell;orders=(8,12,16,24),atol=_CONTACT_LIMITS,
         end
         if !isnothing(previous)
             diff = _resonance_norm(_resonance_sub(a.value,previous.value))
-            relative(x,y) = norm(x-y)/max(norm(x),norm(y),eps(Float64))
-            matrices = map(relative,a.matrices,previous.matrices)
+            matrices = map(_annular_distance,a.matrices,previous.matrices)
             sampled = _annular_contact_check(cell,pencil,t,ref)
             err = (;diff,matrices,sampled)
             if max(_resonance_score(diff,limits),_resonance_score(sampled,limits))<=1 &&
                     max(maximum(matrices),a.closure,previous.closure)<=matrix_rtol
-                return _annular_contact_result(a,true,:tolerance,k,err,:contacts,nothing)
+                return checked(a,k,err,:contacts,nothing)
             end
         end
         previous = a
@@ -197,6 +210,10 @@ end
 включая по одному узлу за обеими границами центрального периода.
 `error` содержит индикаторы изменения проекции до возврата на опору.
 Совпадение двух порядков не гарантирует обнаружения скрытой линии.
+Если отдельная кинетика теряет эрмитовость, ответ проверяется прямым
+интегрированием с положительными весами на двух порядках. При успехе
+`method=:positive`, `order` означает число узлов старшего порядка.
+При отказе `accepted=false`, `reason=:kinetic_skew`.
 """
 function linked_annular_contacts(ctx,X,k,j;κ,kwargs...)
     cell = _annular_cell(ctx,X,k,j,κ,:k2)

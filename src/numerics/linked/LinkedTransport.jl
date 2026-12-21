@@ -91,6 +91,7 @@ export linked_resonance_integral, linked_resonance_budget,
     linked_annular_contacts
 include("field_annular_control.jl")
 include("field_annular_chain.jl")
+include("field_annular_positive.jl")
 include("field_annular_contacts.jl")
 include("field_annular_budget.jl")
 include("field_annular_update.jl")

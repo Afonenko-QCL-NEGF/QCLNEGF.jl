@@ -57,6 +57,59 @@ end
     end
 end
 
+@testset "Две внешние строки и независимые источники" begin
+    for stride in (-1,0,1), hop in (-.065,0.)
+        ctx,X,κ = contact_case(;periods=5,hop,stride)
+        cell = LT._annular_cell(ctx,X,1,21,κ,:k2)
+        rows = 4:7
+        # Прямые 10 строк без исключения. Несимметричная запаздывающая
+        # матрица отличает решение строки от решения столбца.
+        M,N,P = ntuple(_->zeros(ComplexF64,10,10),3)
+        for i in 1:5
+            k = 2i-1:2i
+            M[k,k] = cell.blocks[i]
+            N[k,k],P[k,k] = cell.rates[i]
+            if i>1
+                M[2i-2,2i-1] = M[2i-1,2i-2] = -hop
+            end
+        end
+        for t in (cell.lo,.076,cell.hi)
+            g = inv(M-t*Diagonal(repeat(cell.d,5)))[rows,:]
+            a = LT._annular_port_point(cell,t)
+            @test a.G≈g[:,rows] rtol=2e-13
+            @test a.L≈g*N*g' rtol=2e-13
+            @test a.P≈g*P*g' rtol=2e-13
+        end
+        ref = LT._annular_full(cell)
+        pos = LT._annular_positive(cell,ref,LT._CONTACT_LIMITS,1.e-8)
+        @test !isnothing(pos)
+        if !isnothing(pos)
+            @test pos.error.skew<1.e-12
+            @test maximum(map(LT._annular_distance,pos.a.matrices,ref.matrices))<1.e-8
+        end
+    end
+end
+
+@testset "Почти пустая кинетика" begin
+    ctx,X,κ = contact_case(;periods=3)
+    X.p .*= 1.e-12
+    cell = LT._annular_cell(ctx,X,1,1,κ,:k2)
+    ref = LT._annular_full(cell)
+    p = copy(ref.matrices.P)
+    p[2,2] += 1.e-4im*norm(p)
+    bad = (;ref...,matrices=(;ref.matrices...,P=p))
+    @test LT._annular_skew(cell,bad)>1.e-8
+    @test norm(p-ref.matrices.P)<1.e-10
+    q = LT._annular_positive(cell,bad,LT._CONTACT_LIMITS,1.e-8)
+    @test !isnothing(q)
+    if !isnothing(q)
+        @test q.a.matrices.P≈ref.matrices.P rtol=1.e-10
+        @test LT._annular_skew(cell,q.a)<1.e-12
+    end
+    wrong = (;ref...,matrices=(;ref.matrices...,G=ref.matrices.G+I))
+    @test isnothing(LT._annular_positive(cell,wrong,LT._CONTACT_LIMITS,1.e-8))
+end
+
 @testset "Отказ короткой проекции и предел прямой опоры" begin
     ctx,X,κ = contact_case(;stride=1)
     probe(;kwargs...) = LT.linked_annular_contacts(ctx,X,1,21;κ,kwargs...)

@@ -1,0 +1,93 @@
+# Положительная формула для малых кинетик. Произведения по собственным
+# векторам могут потерять относительную точность даже для полной цепи.
+# В каждой точке сначала исключаем окружение и только потом применяем
+# положительные источники. Сохраняем контактные строки с обеих сторон.
+function _annular_port_point(cell,t)
+    (;blocks,rates,frame,d,hop) = cell
+    j = length(blocks)÷2+1
+    m = length(d)
+    A = similar(blocks[j])
+    a,b = _annular_side(cell,t,1,A),_annular_side(cell,t,2,A)
+    _annular_block!(A,blocks[j],t,d)
+    A[1,1] -= a.tail
+    A[end,end] -= b.tail
+    g = inv(A)
+    # V содержит столбцы полной G от источников в центральном периоде.
+    # T переносит независимые флуктуации с двух свободных торцов.
+    V = similar(g,m+2,m)
+    @views begin
+        V[2:end-1,:] .= g
+        V[1,:] .= (hop*a.port).*g[1,:]
+        V[end,:] .= (hop*b.port).*g[end,:]
+    end
+    T = hop.*V[:,[1,end]]
+    T[1,1] += 1
+    T[end,end] += 1
+    G = hcat(a.port.*T[:,1],V,b.port.*T[:,2])
+    W = V*frame
+    L,P = ntuple(2) do i
+        D = Diagonal([a.injection[i],b.injection[i]])
+        (W*rates[j][i])*W' + (T*D)*T'
+    end
+    return (;G,L,P)
+end
+
+function _annular_port_average(cell,rule)
+    m = length(cell.d)+2
+    G,L,P = ntuple(_->zeros(ComplexF64,m,m),3)
+    for (t,w) in zip(rule.nodes,rule.weights)
+        p = _annular_port_point(cell,t)
+        G .+= w.*p.G
+        L .+= w.*p.L
+        P .+= w.*p.P
+    end
+    return (;G,L,P)
+end
+
+_annular_distance(x,y) = norm(x-y)/max(norm(x),norm(y),eps(Float64))
+
+function _annular_skew(cell,a)
+    function defect(A)
+        B = view(A,2:size(A,1)-1,2:size(A,2)-1)
+        H = cell.frame'*B*cell.frame
+        return max(_annular_distance(A,A'),_annular_distance(H,H'))
+    end
+    return max(defect(a.matrices.L),defect(a.matrices.P))
+end
+
+# Прямой контроль с двумя положительными правилами. Каждый полюс
+# внутри кольца включается в модифицированную меру. Малая кинетика
+# сравнивается отдельно на двух порядках. Резольвента, сумма обеих
+# кинетик и все наблюдаемые дополнительно сверяются с разложением.
+function _annular_positive(cell,ref,limits,rtol)
+    (;lo,hi) = cell
+    poles = filter(z->lo<=real(z)<=hi,ref.poles)
+    prior = nothing
+    for n in (8,16,32,64)
+        length(poles)<n || continue
+        rule = try
+            _annular_gauss(poles,lo,hi,n)
+        catch ex
+            ex isa ArgumentError || rethrow()
+            return nothing
+        end
+        q = _annular_port_average(cell,rule)
+        a = _annular_observe_average(cell,q.G,(q.L,q.P),ref)
+        if !isnothing(prior)
+            err(v) = _resonance_norm(_resonance_sub(a.value,v.value))
+            diff,anchor = err(prior),err(ref)
+            matrices = map(_annular_distance,a.matrices,prior.matrices)
+            old = ref.matrices
+            g = _annular_distance(q.G,old.G)
+            spectral = _annular_distance(q.L+q.P,old.L+old.P)
+            skew = _annular_skew(cell,a)
+            scalar = max(_resonance_score(diff,limits),_resonance_score(anchor,limits))
+            if scalar<=1 && max(maximum(matrices),g,spectral,skew,prior.closure,a.closure,
+                    rule.check)<=rtol
+                return (;a,n,error=(;diff,anchor,matrices,g,spectral,skew,rule.check))
+            end
+        end
+        prior = a
+    end
+    return nothing
+end

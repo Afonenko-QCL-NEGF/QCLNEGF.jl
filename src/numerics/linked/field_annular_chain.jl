@@ -67,6 +67,8 @@ function _annular_side(cell,t,side,A)
     rows = side==1 ? (1:n÷2) : (n:-1:n÷2+2)
     tail = zero(ComplexF64)
     feeds = (0.,0.)
+    port = zero(ComplexF64)
+    injection = (0.,0.)
     rhs = zeros(ComplexF64,m)
     rhs[exit] = 1.
     for i in rows
@@ -74,12 +76,16 @@ function _annular_side(cell,t,side,A)
         A[entry,entry] -= tail
         y = transpose(lu!(A))\rhs
         v = frame'*conj.(y)
-        feeds = ntuple(2) do c
-            hop^2*(real(dot(v,rates[i][c],v))+abs2(y[entry])*feeds[c])
+        injection = ntuple(2) do c
+            real(dot(v,rates[i][c],v))+abs2(y[entry])*feeds[c]
         end
-        tail = hop^2*y[exit]
+        port = y[exit]
+        feeds = map(q->hop^2*q,injection)
+        tail = hop^2*port
     end
-    return (;tail,feeds)
+    # До умножения на hop² нужны сами внешние контактные строки.
+    # Восстанавливать их делением нельзя при разомкнутой связи.
+    return (;tail,feeds,port,injection)
 end
 
 function _annular_sample(cell,t;check=false)
