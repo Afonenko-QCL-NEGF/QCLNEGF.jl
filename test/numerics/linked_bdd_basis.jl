@@ -60,6 +60,21 @@ end
     @test_throws ArgumentError build(recipe=nothing) # квот слоя недостаточно
     @test_throws ArgumentError build(recipe=merge(refinement,(;donor_levels=0)))
     @test_throws ArgumentError build(prof=LT.linked_sheet_profiles(p,n,s,g,6.45u"nm"))
+    @testset "Слой сохраняет дозу по пересечению каждой ячейки" begin
+        volume = refine(donor_profile=:layer)
+        @test !haskey(refinement,:donor_profile)
+        @test volume.refinement.donor_profile===:layer
+        @test volume.faces_nm == faces_nm
+        layer = build_profiles(p,n,s,g)
+        fraction = max.(0.,min.(faces_nm[2:end],9.) .- max.(faces_nm[1:end-1],3.75)) ./ 5.25
+        @test g.wˣ .* layer.Nᴰ ./ sum(mass) ≈ fraction rtol=64eps(Float64)
+        @test count(>(0),layer.Nᴰ)==10
+        @test build(recipe=volume.refinement,prof=layer).diagonal == c.diagonal
+        @test_throws ArgumentError build(recipe=volume.refinement)
+        @test_throws ArgumentError build(prof=layer)
+        @test_throws ArgumentError refine(donor_profile=:layer,donor_center=6.38u"nm")
+        @test_throws ArgumentError refine(donor_profile=:other)
+    end
     altered = deepcopy(gl)
     altered.x[1:2] .+= .001
     altered.wˣ[1:2] .+= [.002,-.002]

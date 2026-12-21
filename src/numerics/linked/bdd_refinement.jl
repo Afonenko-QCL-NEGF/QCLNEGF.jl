@@ -43,13 +43,18 @@ end
 
 """
     linked_bdd_refinement(p,n,s; max_cells, uniform_levels=0, interface_levels=0,
-                          donor_levels=0, donor_center=nothing)
+                          donor_levels=0, donor_center=nothing, donor_profile=:sheet)
 
 Сгустить исходную сетку `build_grids(p,n,s)` вложенным делением пополам.
 После общего деления на каждом локальном уровне делятся ячейки, касающиеся
 одного из `p.interfaces` или содержащие точку `donor_center` с единицей длины.
 На общей грани делятся обе ячейки, на шве также учитывается соседний период.
 Общая ячейка двух целей делится один раз за уровень.
+
+По умолчанию заданный центр относится к донорному листу. Для
+`donor_profile=:layer` он задаёт центр тяжести объёмного распределения
+из `build_profiles`. В этом случае сгущение меняет ширины ячеек,
+сохраняя постоянную концентрацию внутри легированных слоёв.
 
 Результат содержит новые `n` и `g`, грани `faces_nm` в нм, индекс исходной
 ячейки `parent` от единицы и рецепт `refinement` для [`linked_bdd_chain`](@ref).
@@ -58,7 +63,10 @@ end
 останавливает деление до выделения следующей сетки.
 """
 function linked_bdd_refinement(p,n,s; max_cells::Int, uniform_levels::Int=0,
-        interface_levels::Int=0, donor_levels::Int=0, donor_center=nothing)
+        interface_levels::Int=0, donor_levels::Int=0, donor_center=nothing,
+        donor_profile::Symbol=:sheet)
+    donor_profile in (:sheet,:layer) ||
+        throw(ArgumentError("неизвестный профиль доноров"))
     n.N_z <= max_cells && min(uniform_levels,interface_levels,donor_levels) >= 0 ||
         throw(ArgumentError("нужны неотрицательные уровни и лимит не меньше $(n.N_z) ячеек"))
     interface_levels > 0 && isempty(p.interfaces) &&
@@ -105,7 +113,16 @@ function linked_bdd_refinement(p,n,s; max_cells::Int, uniform_levels::Int=0,
         parent = collect(1:n.N_z)
     end
     _check_linked_period(p,s,g,n.N_z)
-    isnothing(donor_center_nm) || linked_sheet_profiles(p,n,s,g,donor_center_nm*u"nm")
+    if donor_profile===:layer
+        refinement = (;refinement...,donor_profile)
+        if !isnothing(donor_center_nm)
+            dose = g.wˣ .* RefOps.build_profiles(p,n,s,g).Nᴰ
+            abs(unit_nm*dot(g.x,dose)/sum(dose)-donor_center_nm) <= 16eps(Float64)*last(faces_nm) ||
+                throw(ArgumentError("центр объёмного распределения доноров не совпадает с заданным"))
+        end
+    elseif !isnothing(donor_center_nm)
+        linked_sheet_profiles(p,n,s,g,donor_center_nm*u"nm")
+    end
     return (;n,g,refinement,faces_nm,parent)
 end
 
@@ -114,14 +131,16 @@ function _bdd_rebuild_grid(p,n,s,profiles,refinement)
     (;base_nz,base_cells,uniform_levels,interface_levels,donor_levels,donor_center_nm) = refinement
     coarse = _bdd_cell_counts(n,base_nz,base_cells)
     donor_center = isnothing(donor_center_nm) ? nothing : donor_center_nm*u"nm"
+    donor_profile = get(refinement,:donor_profile,:sheet)
     target = linked_bdd_refinement(p,coarse,s; max_cells=n.N_z,
-        uniform_levels,interface_levels,donor_levels,donor_center)
+        uniform_levels,interface_levels,donor_levels,donor_center,donor_profile)
     target.n.N_z == n.N_z && target.n.spatial_layer_cells == n.spatial_layer_cells ||
         throw(ArgumentError("число ячеек по слоям не соответствует сгущению БДД"))
-    if !isnothing(donor_center)
-        expected = linked_sheet_profiles(p,n,s,target.g,donor_center)
+    if donor_profile===:layer || !isnothing(donor_center)
+        expected = donor_profile===:layer ? RefOps.build_profiles(p,n,s,target.g) :
+            linked_sheet_profiles(p,n,s,target.g,donor_center)
         isapprox(expected.Nᴰ,profiles.Nᴰ;rtol=64eps(Float64)) ||
-            throw(ArgumentError("профиль доноров не соответствует центру сгущения БДД"))
+            throw(ArgumentError("профиль доноров не соответствует рецепту сгущения БДД"))
     end
     return target.g
 end
