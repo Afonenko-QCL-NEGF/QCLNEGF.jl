@@ -39,6 +39,22 @@ end
 @testset "Четыре меры на одном входе, затем полное обновление БДД" begin
     (;p,chain,thermal,lower,state,args) = joint_input()
     original = deepcopy(state)
+    # Новая мера действует и на следующем шаге. Исходная тепловая
+    # опора и контакты не перестраиваются по полученному току.
+    replay(x;kw...) = LT.linked_bdd_replay(p,chain,thermal,lower;args...,
+        stride=1,workers=2,state=x,kw...)
+    @test_throws ArgumentError replay(state;annular_limit=64)
+    @test_throws ArgumentError replay(state;mode=:annular,annular_limit=0)
+    area = replay(state;mode=:annular)
+    @test area.changed===:annular && area.physical_validation===:pending
+    @test iszero(area.transfer.amount) && area.check.r_identity<1.e-8
+    @test all(v->v.method!==:pending,area.annular.lower)
+    @test last(area.annular.upper).passed
+    again = replay(area.fresh;mode=:annular)
+    @test again.used==area.fresh && iszero(again.transfer.amount)
+    @test again.check.r_identity<1.e-8 && again.physical_validation===:pending
+    @test abs(area.charge.direct_number-replay(state).charge.direct_number)>1.e-5
+    @test state==original
     opts = (;args...,stride=1,max_bytes=2^30,workers=2)
     plan = LT.linked_bdd_joint_plan(p,chain,thermal;opts...)
     @test plan.fits && plan.steps==8 && plan.samples==12

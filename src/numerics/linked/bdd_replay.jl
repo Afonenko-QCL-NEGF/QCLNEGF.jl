@@ -45,12 +45,18 @@ end
         electrostatics, stride, mode=:step, state=nothing, ...)
 
 Воспроизведение сохранённого состояния без подготовки и переноса заряда.
-Для `:step`, `:dyson` и `:integrate` требуется вход `state` с r, n, p, h, U.
+Для `:step`, `:annular`, `:dyson` и `:integrate` требуется вход `state` с r, n, p, h, U.
 `:poisson` решает уравнение для явного `profile` в долях донорного листа.
 `:feedback` проверяет нулевую опору и пять подстановок, ничего не передавая
 в поле. Наблюдатели `spectrum` и `observe_step` читают текущие матрицы
 до возврата из вызова. `operator` задаёт единственную замену при неизменных
 осях. Результат диагностический, без решения о физической приёмке.
+
+При `mode=:annular` обе линии и контроль свежих источников берутся
+по площади каждого кольца с заданной постоянной Σ. Тепловая опора
+остаётся исходной. Предел размерности прямого контроля на вещественной
+оси задаётся `annular_limit`, по умолчанию 256. Результат `annular`
+содержит способы вычисления и сравнение порядков верхней линии.
 
 Для `:step` по умолчанию выполняется прямое вычисление. При явном
 `cache=LinkedBDDReplayCache(...)` нужны `tolerances` в виде непустого
@@ -62,9 +68,12 @@ function linked_bdd_replay(p::LinkedProblem,chain,thermal,lower;
         thermal_energy,phonon_energy,electrostatics,stride,grid=:standard,
         workers=Threads.nthreads(:default),mode=:step,state=nothing,profile=nothing,
         operator=nothing,observe=identity,observe_step=identity,spectrum=nothing,
-        measure=nothing,cache=nothing,tolerances=(;),observe_cache=identity)
-    mode in (:step,:poisson,:dyson,:integrate,:feedback) ||
+        measure=nothing,cache=nothing,tolerances=(;),observe_cache=identity,
+        annular_limit=nothing)
+    mode in (:step,:annular,:poisson,:dyson,:integrate,:feedback) ||
         throw(ArgumentError("неизвестный режим воспроизведения БДД"))
+    isnothing(annular_limit) || (mode===:annular && annular_limit isa Int && annular_limit>0) ||
+        throw(ArgumentError("предел размерности нужен только в режиме :annular"))
     workers isa Int && workers>0 && lower.passed && lower.free_count>=8 ||
         throw(ArgumentError("нет согласованного входа нижней линии"))
     (mode===:feedback)==isnothing(state) && (mode===:poisson)==!isnothing(profile) ||
@@ -72,7 +81,8 @@ function linked_bdd_replay(p::LinkedProblem,chain,thermal,lower;
     isnothing(operator) || mode===:step ||
         throw(ArgumentError("замена оператора требует полной подстановки"))
     isnothing(spectrum) || mode===:feedback || throw(ArgumentError("спектр нужен для нуля"))
-    isnothing(measure) || mode===:step || throw(ArgumentError("измеритель требует полного шага"))
+    isnothing(measure) || mode in (:step,:annular) ||
+        throw(ArgumentError("измеритель требует полного шага"))
     isnothing(cache) || (mode===:step && cache isa LinkedBDDReplayCache &&
         tolerances isa NamedTuple && _bdd_tolerances(tolerances)) ||
         throw(ArgumentError("кеш требует полного шага и явных численных допусков"))
@@ -98,6 +108,11 @@ function linked_bdd_replay(p::LinkedProblem,chain,thermal,lower;
         X = _field_initial(lower.used,H,thermal.potential,ctx.w)
         return _field_zero_cell_feedback(ctx,thermal,X,electrostatics,kT;
             observe,observe_step,spectrum)
+    end
+    if mode===:annular
+        step = _annular_step(ctx,state,electrostatics;
+            max_dimension=something(annular_limit,256),observe,measure)
+        return (;step...,changed=:annular)
     end
     if mode===:step
         result = _bdd_replay_step(ctx,state,electrostatics,operator,measure)

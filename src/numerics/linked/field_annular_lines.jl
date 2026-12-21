@@ -95,3 +95,94 @@ function _annular_lower(ctx,X,κ;extra=nothing,max_dimension=256,
     k,j = cld(i,n),mod1(i,n)-first(w.centre)+1
     throw(ArgumentError("не проверены $(length(ids)) участков, первый k=$k, j=$j, $(report[i].reason)"))
 end
+
+function _annular_upper_mean(ctx,X,κ,order)
+    (;chain,basis,w,p,workers) = ctx
+    rule = _field_annular_rule(chain,κ,p.wk,order)
+    sample(i) = _field_chain(rule.blocks[i],basis,w.upper,X.h,X.U,w.step,w.stride,workers)
+    out = sample(1)
+    _field_add_ring!(out,out,first(rule.weights))
+    for i in 2:order
+        _field_add_ring!(out,sample(i),rule.weights[i])
+    end
+    return _field_chain_valid(out)
+end
+
+# Сначала нормы на каждой энергии, затем сложение без компенсации.
+# Поток энергии на верхней линии содержит ещё мнимую часть аргумента.
+@views function _annular_upper_error(ctx,a,b)
+    (;w,p,chain) = ctx
+    green = profile = current = power = 0.
+    for k in eachindex(p.wk), e in eachindex(w.upper)
+        A = a.green[:,:,e,k]
+        green = max(green,norm(A-b.green[:,:,e,k])/(1.e-10+1.e-8*norm(A)))
+        e in w.centre || continue
+        scale = p.spin_degeneracy*p.wk[k]*w.step/(2π)
+        z = (w.upper[e]-w.voltage/2)*p.energy_scale_eV
+        D = w.Fy[e].*(a.diagonal[:,e,k]-b.diagonal[:,e,k])
+        Y = (2scale*p.current_scale*w.Fy[e]).*chain.links.*
+            (a.anti[:,e,k]-b.anti[:,e,k])
+        profile += 2scale*norm(imag.(D),1)/p.target_dimless
+        current += norm(real.(Y),Inf)
+        power += norm(real.(z.*Y),Inf)
+    end
+    passed = green<=1 && profile<=1.e-8 && current<=1.e-5 && power<=1.e-6
+    return (;green,profile,current,power,passed)
+end
+
+function _annular_upper(ctx,X,κ;orders=(32,64,128),observe=nothing)
+    (orders isa Tuple || orders isa AbstractVector) && length(orders)>=2 &&
+        all(x->x isa Int && 1<=x<=128,orders) && issorted(orders) && allunique(orders) ||
+        throw(ArgumentError("нужны возрастающие порядки верхней линии"))
+    δ = imag(first(ctx.w.upper))
+    δ>0 && all(z->imag(z)==δ,ctx.w.upper) ||
+        throw(ArgumentError("сдвиг верхней линии должен быть положительным и постоянным"))
+    Q = ctx.chain.frame
+    q2 = 1+norm(Q'*Q-I)
+    for k in axes(X.h,4),j in axes(X.h,3)
+        A = view(X.h,:,:,j,k)
+        q2*eigmax(Hermitian((A-A')/(2im)))<δ ||
+            throw(ArgumentError("не подтверждена верхняя линия k=$k, j=$j"))
+    end
+    last_order = first(orders)
+    prior = _annular_upper_mean(ctx,X,κ,last_order)
+    report = NamedTuple[]
+    for order in orders[2:end]
+        line = _annular_upper_mean(ctx,X,κ,order)
+        delta = _annular_upper_error(ctx,line,prior)
+        row = (;previous=last_order,order,delta...)
+        push!(report,row)
+        isnothing(observe) || observe((;axis=:upper,row...))
+        delta.passed && return (;line,report)
+        prior,last_order = line,order
+    end
+    throw(ArgumentError("не сошлась верхняя линия, последняя проверка $(last(report))"))
+end
+
+function _annular_checks(ctx,used,fresh,data,κ;kwargs...)
+    (;line) = _annular_lower(ctx,used,κ;extra=fresh,kwargs...)
+    for (old,new) in ((data.G,line.green),(data.L,line.kinetics[1].green),
+            (data.P,line.kinetics[2].green))
+        test = view(new,:,:,ctx.w.centre,:)
+        _matsubara_relative(old,test)<=1.e-8 ||
+            error("при проверке свежих источников изменились измеренные матрицы")
+    end
+    test = (;line.green,kinetics=(line.kinetics[3],line.kinetics[4]))
+    return _field_free_checks(ctx,used,fresh,data,test)
+end
+
+function _annular_step(ctx,X,electrostatics;fit=false,audit=!fit,max_dimension=256,
+        upper_orders=(32,64,128),previous=nothing,observe=nothing,measure=nothing)
+    fit && audit && throw(ArgumentError("проверка свободной инжекции требует шага без переноса"))
+    g = electrostatics.grids
+    g.wᵏ==ctx.p.wk==ctx.op.wk || throw(ArgumentError("разные площади на входе поля"))
+    _field_check_input(ctx,X)
+    κ = g.κ
+    lo = _annular_lower(ctx,X,κ;extra=fit ? :transfer : nothing,max_dimension,observe)
+    hi = _annular_upper(ctx,X,κ;orders=upper_orders,observe)
+    check(c,x,y,u) = _annular_checks(c,x,y,u,κ;max_dimension,observe)
+    step = _field_map_result(ctx,X,electrostatics,lo.line,hi.line;
+        fit,audit,previous,measure,checks=check)
+    return (;step...,annular=(;lower=lo.report,upper=hi.report,max_dimension),
+        physical_validation=:pending)
+end

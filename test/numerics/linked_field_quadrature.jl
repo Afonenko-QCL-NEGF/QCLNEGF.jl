@@ -59,6 +59,22 @@ end
         simple = LT._annular_lower(c,X,κ)
         @test length(simple.line.kinetics)==2
         @test simple.line.green≈expected.green rtol=2.e-10
+        upper = LT._annular_upper(c,X,κ;orders=(16,32,64))
+        top = LT._field_ring_pair(c,quadrature,X).hi
+        @test upper.line.green≈top.green rtol=2.e-10
+        @test upper.line.diagonal≈top.diagonal rtol=2.e-10
+        @test upper.line.anti≈top.anti rtol=2.e-10
+        @test last(upper.report).passed
+        @test_throws ArgumentError LT._annular_upper(c,X,κ;orders=(1,2))
+        @test_throws ArgumentError LT._annular_upper(c,X,κ;orders=(32,32))
+        broken = deepcopy(X)
+        broken.h[1,1,1,1] = im
+        @test_throws ArgumentError LT._annular_upper(c,broken,κ)
+        # Проверяемая инжекция сама не должна изменять Gᴿ.
+        data = LT._field_data(c,X,simple.line,upper.line)
+        check = LT._annular_checks(c,X,Y,data,κ)
+        @test check.r_K_n≈.2 atol=1.e-11
+        @test check.r_K_p≈.3 atol=1.e-11
         # Сдвиг центрального f на все периоды испортил бы перенос.
         bad = got.line.kinetics[1].density.*reshape(w.fb,1,:,1)
         @test norm(bad-got.line.kinetics[3].density)>1.e-6
