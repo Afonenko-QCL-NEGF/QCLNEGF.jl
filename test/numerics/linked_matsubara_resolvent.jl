@@ -51,6 +51,10 @@ end
     @test ctx.check.centre_error<=1e-11
     @test r.check.solve_residual<=TOL
     @test r.check.min_G>0 && r.check.min_S>=-TOL
+    @test r.check.min_G≈LT._matsubara_minimum(r.G) atol=TOL
+    @test 0<r.check.min_node_G<r.check.min_G
+    @test r.check.min_node_G≈minimum(p->LT._matsubara_dyson(p,μ,ω,S).check.min_G,
+        ctx.parts) atol=TOL
     @test r.check.min_boundary>64eps() && r.check.min_system>64eps()
     @test r.check.reciprocity<=TOL
     @test !isapprox(q,LT._matsubara_bare(LT._matsubara_chain(c,U),μ,kT);rtol=1.e-3)

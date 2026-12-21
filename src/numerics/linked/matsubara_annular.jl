@@ -54,5 +54,10 @@ function _matsubara_dyson(ctx::_MatsubaraAnnular,μ,omega,S;workers=1)
             reciprocity=max(check.reciprocity,b.reciprocity),
             min_S=min(check.min_S,b.min_S),min_G=min(check.min_G,b.min_G))
     end
-    return (;G,diagonal,free,check)
+    # В файле наблюдается средняя G. Минимум спектра её потерь
+    # сверяется именно по этой матрице, минимум по узлам сохраняем отдельно.
+    inner = check.min_G
+    average = _matsubara_minimum(G)
+    average>=-1.e-10 || error("нарушена диссипация средней тепловой резольвенты")
+    return (;G,diagonal,free,check=(;check...,min_G=average,min_node_G=inner))
 end
