@@ -52,6 +52,30 @@ import QCLNEGF.LinkedTransport as LT
     @test_throws ArgumentError LT._annular_resolvent(M,-d,E,(N,P),rows,lo,hi)
 end
 
+@testset "Уточнение слабо связанной изолированной моды" begin
+    C = ComplexF64[.26 1.e-6;1.e-6 .72+.02im]
+    H = reshape([0.,1.],2,1)
+    rates = (fill(.01,1,1),fill(.03,1,1))
+    λ,V = eigen(C)
+    W = inv(V)
+    i = argmin(real.(λ))
+    # Малая абсолютная ошибка левого вектора велика в канале потерь.
+    W[i,2] += 1.e-13
+    Z = W*H
+    original = copy(λ)
+    poles,q = LT._annular_rate_poles!(C,H,rates,λ,V,W,Z,.0,.5,opnorm(V,Inf)*opnorm(W,Inf))
+    @test q.refined==1 && q.count==1 && q.gap<1.e-10
+    @test λ==original
+    @test W*V≈I atol=1.e-12
+    @test Z≈W*H rtol=1.e-12
+    @test real(poles[i])==real(λ[i])
+    @test imag(poles[i])≈.02abs2(V[2,i])/sum(abs2,V[:,i]) rtol=1.e-11
+    @test_throws ArgumentError LT._annular_inverse_pair(
+        C,H,sum(rates),fill(λ[i],2),i,V[:,i],W[i,:],0.)
+    @test_throws ArgumentError LT._annular_inverse_pair(
+        C,H,sum(rates),λ,i,V[:,i],W[i,:],1.e-5)
+end
+
 @testset "Внутренняя линия с очень малой долей потерь" begin
     # Две ортогональные моды. Малая ширина первой сравнима с ошибкой
     # диагонализации исходной матрицы. Инжекции заданы в базисе мод.
