@@ -13,7 +13,7 @@ end
 
 # Прямое обращение целой цепи и аналитический интеграл в базисе
 # собственных векторов. Матрицы контактов здесь не исключаются.
-function dense(c,U,d,z,S,lo,hi)
+function dense(c,U,d,z,S,lo,hi;projected_only=true)
     (;frame,diagonal,links,periods,left,right,hop) = c
     j = periods÷2
     m = length(U)
@@ -24,8 +24,9 @@ function dense(c,U,d,z,S,lo,hi)
     for i in m:m:size(A,1)-1
         A[i,i+1] = A[i+1,i] = -hop
     end
-    T = zeros(size(A,1),size(frame,2))
-    T[j*m+1:(j+1)*m,:] = frame
+    V0 = projected_only ? frame : Matrix{Float64}(I,m,m)
+    T = zeros(size(A,1),size(V0,2))
+    T[j*m+1:(j+1)*m,:] = V0
     B = Diagonal(inv.(sqrt.(repeat(d,periods))))
     λ,V = eigen(B*A*B)
     f = (log.(λ.-lo).-log.(λ.-hi))./(hi-lo)
@@ -41,8 +42,14 @@ end
         @test q.bound<=1.e-10
         @test q.calls>0
         @test maximum(eigvals(Hermitian((q.green-q.green')/(2im))))<=1.e-12
+        all_sites = LT._annular_homogeneous(c,U,d,z,S,.08,.91;projected_only=false)
+        @test all_sites.green≈dense(c,U,d,z,S,.08,.91;projected_only=false) rtol=2.e-11
+        @test c.frame'*all_sites.green*c.frame≈q.green rtol=2.e-11
+        @test all_sites.calls==q.calls && all_sites.bound==q.bound
+        @test minimum(-imag.(diag(all_sites.green)))>=-1.e-12
     end
     @test_throws ArgumentError LT._annular_homogeneous(c,U,d,.19,S',.08,.91)
+    @test_throws ArgumentError LT._annular_homogeneous(c,U,d,.19,S',.08,.91;projected_only=false)
     @test_throws ArgumentError LT._annular_homogeneous(c,U,d,.19,S,.91,.08)
     @test_throws ArgumentError LT._annular_homogeneous(c,U,[0.,.1,.1],.19,S,.08,.91)
 end

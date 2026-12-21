@@ -63,10 +63,13 @@ function _annular_thermal_order(scale,ρ,atol)
     return n,err
 end
 
-# Среднее QᵀGQ в кольце. Если на вещественной оси есть полюсы, интегрируем
+# Среднее QᵀGQ либо весь центральный блок G для профиля заряда.
+# Даже для полного блока S задана в раме Q. Оставляем проверку её
+# пассивности в этой раме, без нулевых мод ортогонального дополнения.
+# Если на вещественной оси есть полюсы, интегрируем
 # предел +i0 по контуру в нижней полуплоскости t. Сопряжённых функций
 # внутри интеграла нет. Это правило неприменимо к матрицам G N G†.
-function _annular_homogeneous(c,U,d,z,S,lo,hi;panel_atol=2.e-13)
+function _annular_homogeneous(c,U,d,z,S,lo,hi;panel_atol=2.e-13,projected_only::Bool=true)
     (;frame,diagonal,links,left,right,hop,periods) = c
     m,r = size(frame)
     m>=2 && m==length(U)==length(d)==size(diagonal,1) && length(links)==m-1 &&
@@ -88,11 +91,18 @@ function _annular_homogeneous(c,U,d,z,S,lo,hi;panel_atol=2.e-13)
     gap>=0 || throw(ArgumentError("не подтверждена пассивность тепловой опоры"))
     M = Matrix{ComplexF64}(z*I-SymTridiagonal(diagonal[:,1]+U,links))
     isnothing(S) || (M .-= Q*S*Q')
-    rhs = zeros(ComplexF64,m,r+2)
+    nout = projected_only ? r : m
+    rhs = zeros(ComplexF64,m,nout+2)
     rhs[1,1] = rhs[end,2] = 1
-    rhs[:,3:end] = Q
-    work = (;rhs,A=similar(M),Y=similar(rhs),small=similar(M,r+2,r+2))
-    green = zeros(ComplexF64,r,r)
+    if projected_only
+        rhs[:,3:end] = Q
+    else
+        for i in 1:m
+            rhs[i,i+2] = 1
+        end
+    end
+    work = (;rhs,A=similar(M),Y=similar(rhs),small=similar(M,nout+2,nout+2))
+    green = zeros(ComplexF64,nout,nout)
     a,b = extrema(d)
     h = hi-lo
     calls = depth = 0
