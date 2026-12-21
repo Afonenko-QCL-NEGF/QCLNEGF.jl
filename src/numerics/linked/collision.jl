@@ -56,7 +56,6 @@ function _check_ifr_vertex(state,v)
 end
 
 function _check_impurity_transfer(a,b)
-    a.impurity_model===b.impurity_model===:single_2d && return nothing
     a.impurity_model===b.impurity_model && a.impurity_debye_nm_inv===b.impurity_debye_nm_inv &&
         a.impurity_radial===b.impurity_radial ||
         throw(ArgumentError("для переноса нужны прежние модель и мера примесей"))

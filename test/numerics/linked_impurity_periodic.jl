@@ -150,6 +150,27 @@ end
     @test_throws ArgumentError axis(:node;impurity_model=:other)
     @test_throws ArgumentError assemble((;legacy...,options=(;legacy.options...,impurity_model=model)))
     raw = kernel(t)
+    # Парную меру нужно пересобирать и для одиночного листа.
+    # Проверим случай без LA, чтобы не пройти по чужому запрету.
+    anchor0 = zeros(ComplexF64,rank,rank,n.N_k,5)
+    for radial in (:node,:cell_pair)
+        v0 = LT.linked_reference_kernels(p,s,g,profiles,geo.local_frame,donors;
+            impurity_radial=radial).kernel
+        @test v0.impurity_model===:single_2d && v0.impurity_radial===radial
+        current0 = LT.linked_reference_problem(geo,p,s,g,v0,anchor0)
+        @test LT.restrict_linked_radial(current0,g.κ,copy(g.κ))===current0
+        @test isnothing(LT._check_impurity_transfer(v0,v0))
+        ends = g.κ[[1,end]]
+        if radial===:node
+            sub = LT.restrict_linked_radial(current0,g.κ,ends)
+            @test sub.v.impurity_covariance==v0.impurity_covariance[:,:,[1,end],[1,end]]
+            @test isnothing(LT._check_impurity_transfer(v0,raw))
+        else
+            @test_throws ArgumentError LT.restrict_linked_radial(current0,g.κ,ends)
+            @test_throws ArgumentError LT._check_impurity_transfer(v0,raw)
+            @test_throws ArgumentError LT._check_impurity_transfer(raw,v0)
+        end
+    end
     for radial in (:node,:cell_pair)
         node = radial===:node
         opts = (;impurity_radial=radial,impurity_model=model,ifr_vertex=:local_product)

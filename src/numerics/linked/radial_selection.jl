@@ -30,8 +30,9 @@ end
 Reconstruct a retained radial mesh by indexing operators already evaluated
 on the supplied candidate rings and recomputing their annular weights.
 Both endpoints must be retained. This operation leaves the cutoff fixed.
-При `impurity_model=:periodic_debye` с `impurity_radial=:cell_pair`
-для других границ колец требуется новая сборка.
+При `impurity_radial=:cell_pair` ковариация зависит от границ обоих
+колец даже при сохранении их узлов. Для других границ требуется
+новая сборка в любой модели примесей.
 """
 function restrict_linked_radial(candidate::LinkedProblem,candidate_nodes,retained_nodes)
     linked_ring_edges(candidate_nodes,candidate.wk)
@@ -43,7 +44,7 @@ function restrict_linked_radial(candidate::LinkedProblem,candidate_nodes,retaine
     weights = diff(linked_ring_area_edges(retained_nodes)) .* sum(candidate.wk)
     v = candidate.v
     isnothing(v.la) || throw(ArgumentError("rebuild LA on the retained radial grid"))
-    v.impurity_model===:single_2d || v.impurity_radial===:node ||
+    v.impurity_radial===:node ||
         throw(ArgumentError("при смене границ колец пересоберите парную ковариацию примесей"))
     lo,impurity = v.lo_covariance[:,:,indices,indices],v.impurity_covariance[:,:,indices,indices]
     kernels = LocalCollisionKernels{typeof(lo),typeof(impurity)}(v.coordinate_frame,weights,
