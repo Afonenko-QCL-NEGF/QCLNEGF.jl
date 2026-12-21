@@ -10,8 +10,9 @@ function _annular_thermal_point!(work,c,M,d,t)
     function tail(i,j,wall)
         g = complex(wall)
         for _ in 1:periods÷2
-            a = g*small[j,i]/(1-small[i,i]*g)
-            g = hop^2*(small[j,j]+a*small[i,j])
+            # Не захватывать a из системы для двух торцов ниже.
+            reflection = g*small[j,i]/(1-small[i,i]*g)
+            g = hop^2*(small[j,j]+reflection*small[i,j])
         end
         return g
     end
