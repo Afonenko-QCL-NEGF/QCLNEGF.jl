@@ -51,4 +51,37 @@ import QCLNEGF.LinkedTransport as LT
     @test_throws DimensionMismatch LT._annular_resolvent(M,d,E,(N,zeros(1,1)),[1],lo,hi)
     @test_throws ArgumentError LT._annular_resolvent(M,-d,E,(N,P),rows,lo,hi)
 end
+
+@testset "Внутренняя линия с очень малой долей потерь" begin
+    # Две ортогональные моды. Малая ширина первой сравнима с ошибкой
+    # диагонализации исходной матрицы. Инжекции заданы в базисе мод.
+    E = [1. 1.;1. -1.]/sqrt(2.)
+    d = [1.,1.]
+    pos = [.26,.73]
+    widths = [2.e-15,.04]
+    occupations = [.21,.6]
+    N = Diagonal(widths.*occupations)
+    P = Diagonal(widths.*(1 .- occupations))
+    M = E*Diagonal(pos+.5im*widths)*E'
+    function solve(A,n,p;kwargs...)
+        LT._annular_resolvent(A,d,E,(n,p),1:2,0.,.5;kwargs...)
+    end
+    avg = solve(M,N,P)
+    @test avg.loss.method===:rates && avg.loss.count==1
+    @test avg.loss.gap<sqrt(eps(Float64))
+    @test avg.loss.identity<1.e-14
+    @test imag(first(avg.poles))≈widths[1]/2 rtol=1.e-12
+    # В каждой моде площадь Лоренца определяется углами на границах.
+    A = @. 4*(atan((.5-pos)/(.5*widths))+atan(pos/(.5*widths)))
+    @test avg.kinetics[1]≈E*Diagonal(occupations.*A)*E' atol=1.e-11
+    @test avg.kinetics[2]≈E*Diagonal((1 .- occupations).*A)*E' atol=1.e-11
+    @test im*(avg.G-avg.G')≈sum(avg.kinetics) atol=1.e-11
+    @test_throws ArgumentError solve(M,N,2P)
+    @test_throws ArgumentError solve(conj.(M),-N,-P)
+    @test_throws ArgumentError solve(real.(M),zero(N),zero(P))
+    @test_throws ArgumentError solve(M,N,P;width=:other)
+    # Искусственный нуль не исправляется даже при наличии второй широкой моды.
+    p = Diagonal([0.,.04])
+    @test_throws ArgumentError solve(E*Diagonal(pos+.5im*diag(p))*E',zero(p),p)
+end
 end

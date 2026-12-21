@@ -176,23 +176,25 @@ function _annular_integrate(ctx,cell,k,j;depth=24,radius=2.5,
 end
 
 """
-    linked_annular_reference(ctx, X, k, j; κ, max_dimension=2048)
+    linked_annular_reference(ctx, X, k, j; κ, max_dimension=2048, width=:rates)
 
 Независимый интеграл по площади кольца на полной матрице конечной
 цепи. Требует устойчивого разложения и памяти порядка квадрата числа
 ячеек всей цепи. Сохраняет полюсы, обусловленность, невязку разложения
-и замыкание спектральной меры. Для локального контроля `axis=:k2`.
+и замыкание спектральной меры. Внутренние ширины проверяются по
+обеим кинетикам. `width=:eigen` воспроизводит исходную диагонализацию.
+Для локального контроля `axis=:k2`.
 """
-function linked_annular_reference(ctx,X,k,j;κ,max_dimension=2048)
+function linked_annular_reference(ctx,X,k,j;κ,max_dimension=2048,width=:rates)
     n,m = ctx.chain.periods,size(ctx.chain.frame,1)
     max_dimension isa Int && 0<n*m<=max_dimension ||
         throw(ArgumentError("превышен бюджет размерности матричной опоры"))
     cell = _annular_cell(ctx,X,k,j,κ,:k2)
-    a = _annular_full(cell)
-    return (;a.value,a.poles,a.back,a.conditioning,a.closure,k,j,cell.lo,cell.hi,cell.energy)
+    a = _annular_full(cell;width)
+    return (;a.value,a.poles,a.back,a.conditioning,a.closure,a.loss,k,j,cell.lo,cell.hi,cell.energy)
 end
 
-function _annular_full(cell)
+function _annular_full(cell;width=:rates)
     (;frame,blocks,hop,rates,d,lo,hi) = cell
     n,m = length(blocks),length(d)
     r = size(frame,2)
@@ -210,7 +212,7 @@ function _annular_full(cell)
     end
     E = kron(Matrix{Float64}(I,n,n),frame)
     start = (n÷2)*m
-    avg = _annular_resolvent(M,repeat(d,n),E,(N,P),start:start+m+1,lo,hi)
+    avg = _annular_resolvent(M,repeat(d,n),E,(N,P),start:start+m+1,lo,hi;width)
     return _annular_observe_average(cell,avg.G,avg.kinetics,avg)
 end
 
@@ -225,5 +227,5 @@ function _annular_observe_average(cell,G,kinetics,avg)
     spectrum = im*(G-G')
     closure = norm(spectrum-L-H)/max(1.,norm(spectrum))
     return (;value=_resonance_scale(v,(hi-lo)/2),avg.poles,avg.back,
-        avg.conditioning,closure,matrices=(;G,L,P=H))
+        avg.conditioning,avg.loss,closure,matrices=(;G,L,P=H))
 end

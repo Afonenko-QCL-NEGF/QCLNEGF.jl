@@ -28,6 +28,11 @@ end
         a = LT.linked_annular_contacts(ctx,X,k,j;κ,orders=(22,26,30,31))
         @test a.accepted && a.physical_validation===:pending
         @test a.method===:contacts && a.reason===:tolerance
+        @test a.loss.method===:rates
+        @test ref.loss.method===:rates
+        old = LT.linked_annular_contacts(ctx,X,k,j;κ,orders=(22,26,30,31),width=:eigen)
+        @test old.accepted && old.loss.method===:eigen
+        @test old.value.current≈a.value.current atol=1.e-8
         @test a.closure<1.e-10
         for key in (:G,:L,:P)
             @test size(a.matrices[key])==(4,4)
@@ -62,6 +67,9 @@ end
     a = probe(;orders=(1,2))
     @test a.accepted && a.method===:full && a.fallback===:order
     ref = LT.linked_annular_reference(ctx,X,1,21;κ)
+    @test ref.loss.method===:rates
+    @test LT.linked_annular_reference(ctx,X,1,21;κ,width=:eigen).loss.method===:eigen
+    @test_throws ArgumentError probe(;width=:unknown)
     @test a.value.current≈ref.value.current
     @test norm(short.value.current-ref.value.current,Inf)>1.e-5
     b = probe(;max_dimension=3)

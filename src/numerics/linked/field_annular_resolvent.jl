@@ -29,7 +29,48 @@ function _annular_factors(λ,lo,hi)
     return g,K
 end
 
-function _annular_resolvent(M,d,E,rates,rows,lo,hi)
+# В диагонали K стоит деление на Im λ. При узкой линии относительная
+# ошибка ширины может быть большой даже с малой невязкой CV−VΛ.
+# Для C = D^(-1/2) M D^(-1/2) вычисляем потери в исходных источниках
+# независимо на левом и правом собственных векторах.
+function _annular_rate_poles(C,H,rates,λ,V,W,Z,lo,hi,conditioning)
+    Γ = sum(rates)
+    loss = (H*Γ)*H'
+    scale = max(1.,norm(C))
+    defect = norm(-im*(C-C')-loss)
+    defect<=1.e-11*scale ||
+        throw(ArgumentError("ширина оператора не совпадает с суммой источников"))
+    poles = copy(λ)
+    gap = change = 0.
+    count = 0
+    floor = norm(loss)*(conditioning*eps(Float64))^2
+    for i in eachindex(λ)
+        lo<=real(λ[i])<=hi || continue
+        v = view(V,:,i)
+        w = view(W,i,:)
+        # Z = WH. Для левой строки нужен столбец Z[i,:]†.
+        a = conj.(view(Z,i,:))
+        b = H'*v
+        left = real(dot(a,Γ,a))/(2sum(abs2,w))
+        right = real(dot(b,Γ,b))/(2sum(abs2,v))
+        min(left,right)>floor ||
+            throw(ArgumentError("не подтверждено затухание внутреннего полюса"))
+        relative = abs(left-right)/max(left,right)
+        relative<=sqrt(eps(Float64)) ||
+            throw(ArgumentError("не согласованы ширины по левому и правому векторам"))
+        residual = norm(C*v-λ[i]*v)/norm(v)
+        abs(right-imag(λ[i]))<=residual+.5defect+128eps(Float64)*scale ||
+            throw(ArgumentError("ширина противоречит невязке собственной пары"))
+        gap = max(gap,relative)
+        change = max(change,abs(left-imag(λ[i])))
+        poles[i] = complex(real(λ[i]),left)
+        count += 1
+    end
+    return poles,(;method=:rates,count,gap,change,identity=defect/scale)
+end
+
+function _annular_resolvent(M,d,E,rates,rows,lo,hi; width=:rates)
+    width in (:rates,:eigen) || throw(ArgumentError("неизвестный способ расчёта ширины"))
     n,m = size(E)
     n==length(d) && size(M)==(n,n) && !isempty(rows) &&
         all(i->1<=i<=n,rows) && allunique(rows) && m>0 &&
@@ -46,14 +87,18 @@ function _annular_resolvent(M,d,E,rates,rows,lo,hi)
     conditioning = opnorm(V,Inf)*opnorm(W,Inf)
     back<=1.e-11 && conditioning*eps(Float64)<1.e-7 ||
         throw(ArgumentError("неустойчивое разложение матрицы кольца"))
-    g,K = _annular_factors(λ,lo,hi)
+    H = s .* E
+    Z = W * H
+    poles,loss = width===:rates ?
+        _annular_rate_poles(C,H,rates,λ,V,W,Z,lo,hi,conditioning) :
+        (λ,(;method=:eigen))
+    g,K = _annular_factors(poles,lo,hi)
     Y = s[rows] .* V[rows,:]
     G = (Y .* transpose(g)) * (W[:,rows] .* transpose(s[rows]))
     # Одно и то же усреднение на обеих кинетиках, без восстановления
     # второй матрицы из первой и без масштабирования следа.
-    Z = W * (s .* E)
     kinetics = map(rates) do A
         Y * (K .* ((Z*A)*Z')) * Y'
     end
-    return (;G,kinetics,back,conditioning,poles=λ)
+    return (;G,kinetics,back,conditioning,poles,loss)
 end

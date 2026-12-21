@@ -91,9 +91,9 @@ function _annular_contact_matrices(cell,sides,k)
     return (;M,sources,rows,amplitudes,d=[ones(k);d;ones(k)])
 end
 
-function _annular_contact_integral(cell,pencil)
+function _annular_contact_integral(cell,pencil;width=:rates)
     (;M,d,sources,rows,amplitudes) = pencil
-    avg = _annular_resolvent(M,d,Matrix{Float64}(I,size(M)),sources,rows,cell.lo,cell.hi)
+    avg = _annular_resolvent(M,d,Matrix{Float64}(I,size(M)),sources,rows,cell.lo,cell.hi;width)
     back(A) = amplitudes .* A .* transpose(amplitudes)
     return _annular_observe_average(cell,back(avg.G),map(back,avg.kinetics),avg)
 end
@@ -119,6 +119,7 @@ const _CONTACT_LIMITS = (;number=1.e-10,profile=1.e-10,current=1.e-6,spectrum=1.
 
 function _annular_contact_result(a,accepted,reason,order,error,method,fallback)
     return (;accepted,reason,method,order,error,fallback,
+        loss=isnothing(a) ? nothing : a.loss,
         value=isnothing(a) ? nothing : a.value,
         matrices=isnothing(a) ? nothing : a.matrices,
         closure=isnothing(a) ? nothing : a.closure,
@@ -127,7 +128,8 @@ function _annular_contact_result(a,accepted,reason,order,error,method,fallback)
 end
 
 function _annular_contacts(cell;orders=(8,12,16,24),atol=_CONTACT_LIMITS,
-        matrix_rtol=1.e-8,max_dimension=256)
+        matrix_rtol=1.e-8,max_dimension=256,width=:rates)
+    width in (:rates,:eigen) || throw(ArgumentError("неизвестный способ расчёта ширины"))
     m = length(cell.d)
     full = m*length(cell.blocks)
     max_dimension isa Int && max_dimension>0 && 0<matrix_rtol<1 &&
@@ -140,7 +142,7 @@ function _annular_contacts(cell;orders=(8,12,16,24),atol=_CONTACT_LIMITS,
         if full>max_dimension
             return _annular_contact_result(prev,false,reason,k,err,:contacts,:dimension)
         end
-        a = _annular_full(cell)
+        a = _annular_full(cell;width)
         ok = a.closure<=matrix_rtol
         return _annular_contact_result(a,ok,ok ? :full : :closure,k,err,:full,reason)
     end
@@ -157,7 +159,7 @@ function _annular_contacts(cell;orders=(8,12,16,24),atol=_CONTACT_LIMITS,
     for k in steps
         pencil = _annular_contact_matrices(cell,sides,k)
         a = try
-            _annular_contact_integral(cell,pencil)
+            _annular_contact_integral(cell,pencil;width)
         catch ex
             ex isa Union{ArgumentError,LinearAlgebra.SingularException} || rethrow()
             return direct(:decomposition,k,err,previous)
@@ -180,11 +182,13 @@ end
 
 """
     linked_annular_contacts(ctx, X, k, j; κ, orders=(8,12,16,24),
-        atol, matrix_rtol=1e-8, max_dimension=256)
+        atol, matrix_rtol=1e-8, max_dimension=256, width=:rates)
 
 Локальный интеграл вещественной линии по площади кольца на входе БДД.
 Центральный период целиком сохраняется. Оба плеча проецируются из узлов
-их стыков. Сравниваются два последовательных порядка и прямая подстановка
+их стыков. Для внутренних полюсов `width=:rates` проверяет согласие ширин по
+двум наборам собственных векторов, `width=:eigen` использует мнимые
+части собственных значений. Сравниваются два порядка и прямая подстановка
 между узлами. При отказе используется полная опора, если она помещается
 в предел размерности матрицы `max_dimension`. Проверяйте `accepted`.
 
