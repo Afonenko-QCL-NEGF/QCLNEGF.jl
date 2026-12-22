@@ -39,9 +39,10 @@ function direct_lattice(X,g,H)
     return R,Y
 end
 
-function verify_lattice(order)
-    nodes=order==1 ? [(;phase=0.,weight=1.)] : LT._area_rule(order)
-    g=LT._area_lattice(nodes)
+function verify_lattice(order,stencil=5;rule=:gauss)
+    nodes=order==1 ? [(;phase=0.,weight=1.)] :
+        rule===:midpoint ? LT.linked_bdd_causal_nodes(order;area_rule=rule) : LT._area_rule(order)
+    g=LT._area_lattice(nodes,stencil)
     r,n=4,7
     H=11.5
     gen=MersenneTwister(927)
@@ -57,6 +58,15 @@ function verify_lattice(order)
     A,B=direct_lattice(W,g,H)
     @test norm(R-A,Inf)<1e-10
     @test norm(U-B,Inf)<1e-10
+    if rule===:midpoint
+        single=LT._area_lattice([(;phase=0.,weight=1.)],stencil)
+        kernel=LT._area_lattice_kernel(single,n*g.q,H*g.q)
+        plan=LT._area_lattice_fft(single,n*g.q;block=3)
+        alt=LT._area_lattice_lines(W,single,kernel,plan,workers)
+        @test norm(alt.R-A,Inf)<1e-10
+        @test norm(alt.H-B,Inf)<1e-10
+        @test alt.factors==factors
+    end
     if order==1
         Y=reshape(W,r,r,n,1)
         X=LT._smooth_causal(.5Y,.5Y,H,workers)
@@ -78,5 +88,8 @@ end
     for order in (1,3,6,8)
         verify_lattice(order)
     end
+    verify_lattice(4,7)
+    verify_lattice(6,5;rule=:midpoint)
+    verify_lattice(12,7;rule=:midpoint)
 end
 end

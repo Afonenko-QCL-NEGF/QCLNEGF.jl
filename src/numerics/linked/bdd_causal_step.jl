@@ -81,7 +81,8 @@ end
 """
     linked_bdd_causal_step(p,chain,thermal,lower; thermal_energy,phonon_energy,
         electrostatics,stride,grid=:standard,workers=Threads.nthreads(:default),
-        subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,area_order=0,storage=nothing)
+        subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,
+        area_order=0,area_rule=:gauss,area_stencil=5,storage=nothing)
 
 Исследовательская подстановка в нулевом поле. Из проверенной нижней
 линии БДД строится одна непрерывная ширина и обе причинные линии.
@@ -101,8 +102,13 @@ T,D,I,FA имеют размер координата × кольцо в еди�
 `:hermite5` и `storage=(;put,get)`. Начать можно с прежних инжекций
 на центрах в режиме `:neutral`. Сохраните возвращённые узлы `nodes`
 с относительными сдвигами `phase` и положительными весами `weight`.
-В следующей подстановке передайте `restart=(;get,U,mu,order)` с доступом
-к предыдущему буферу того же порядка. На одну позицию j метод
+Для равномерных сдвигов задайте `area_rule=:midpoint`. Здесь допустимы
+также порядки 12 и 16. Производные по сохранённой мере вычисляются
+по пяти или семи отсчётам (`area_stencil`). При начальном переходе с
+центров сплайн исходной ширины всегда использует пять отсчётов.
+В следующей подстановке передайте `restart=(;get,U,mu,order,area_rule,area_stencil)`
+с доступом к предыдущему буферу той же меры. Для `:gauss` и пяти отсчётов
+последние два поля можно опустить. На одну позицию j метод
 `put(name,j,k,A)` копирует матрицы в выходной буфер, `get(name,j,k)`
 возвращает свежий Array комплексных чисел двойной точности. Имена
 `:r,:n,:p,:h,:fresh_n,:fresh_p`. Для k=0 форма ранг × ранг × энергия
@@ -118,15 +124,17 @@ T,D,I,FA имеют размер координата × кольцо в еди�
 function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         thermal_energy,phonon_energy,electrostatics,stride,grid=:standard,
         workers=Threads.nthreads(:default),subdivisions=1,mode=:neutral,
-        interpolation=:linear,restart=nothing,area_order=0,storage=nothing)
+        interpolation=:linear,restart=nothing,area_order=0,area_rule=:gauss,area_stencil=5,
+        storage=nothing)
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) &&
         interpolation in (:linear,:hermite5) && all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
         (thermal_energy,phonon_energy)) || throw(ArgumentError("параметры причинного шага"))
     if area_order===0
-        isnothing(storage) || throw(ArgumentError("неожиданный буфер квадратуры"))
+        isnothing(storage) && area_rule===:gauss && area_stencil===5 ||
+            throw(ArgumentError("неожиданные параметры квадратуры"))
     else
-        _area_check(restart,area_order,interpolation,mode,storage)
+        _area_check(restart,area_order,interpolation,mode,storage,area_rule,area_stencil)
     end
     kT,Ω = Float64(thermal_energy),Float64(phonon_energy)
     base,_,h = _field_contour(thermal,p,chain,electrostatics,kT,Ω,stride)
@@ -138,7 +146,8 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         throw(ArgumentError("изменена тепловая сетка"))
     ctx = (;p,chain,basis=_field_frame(chain),el=electrostatics)
     if area_order!==0
-        return _bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,workers)
+        return _bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
+            workers,area_rule,area_stencil)
     end
     seed = (;lower=lower.used,h,U=thermal.potential,thermal.mu)
     rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation)

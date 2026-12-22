@@ -12,12 +12,16 @@ function area_step_tests(p,chain,args,check,lower)
         args...,stride=1,workers=2,interpolation=:hermite5,kw...)
     @test_throws ArgumentError advance(;area_order=2)
     @test_throws ArgumentError advance(;storage=(;))
+    @test_throws ArgumentError advance(;area_rule=:midpoint)
+    @test_throws ArgumentError advance(;area_stencil=7)
     seed=advance()
     r,n,k=p.r,seed.rule.length,p.nk
     storage,a=area_buffer(r,n,k,4)
     apply(;kw...)=advance(;area_order=2,storage,restart=seed.fresh,kw...)
     @test_throws ArgumentError apply(;mode=:free)
     @test_throws ArgumentError apply(;area_order=3)
+    @test_throws ArgumentError apply(;area_stencil=7.)
+    @test_throws ArgumentError apply(;area_stencil=6)
     @test_throws ArgumentError apply(;interpolation=:linear)
     @test_throws ArgumentError apply(;restart=(;seed.fresh...,U=seed.fresh.U.+1.))
     neutral=apply()
@@ -35,6 +39,8 @@ function area_step_tests(p,chain,args,check,lower)
     fresh,b=area_buffer(r,n,k,4)
     test(;kw...)=apply(;storage=fresh,restart=prev,mode=:free,kw...)
     @test_throws ArgumentError test(;area_order=4)
+    @test_throws ArgumentError test(;area_rule=:midpoint)
+    @test_throws ArgumentError test(;area_stencil=7)
     @test_throws ArgumentError test(;restart=(;prev...,get=(i,j,k)->[0.]))
     next=test()
     @test next.metrics.roots==0
@@ -50,4 +56,17 @@ function area_step_tests(p,chain,args,check,lower)
     @test norm(b[:h][:,:,:,:,1]-b[:h][:,:,:,:,4])>1e-8
     a[:fresh_n][1,1,1,1,1]=NaN
     @test_throws ArgumentError test()
+    options=(;area_rule=:midpoint,area_stencil=7)
+    mid=apply(;options...)
+    @test abs(mid.metrics.I-1.)<1e-10
+    @test mid.metrics.rP<=1e-9
+    @test mid.nodes==LT.linked_bdd_causal_nodes(2;area_rule=:midpoint)
+    input=(;mid.fresh...,storage.get,order=2,options...)
+    @test_throws ArgumentError test(;restart=input)
+    step=test(;restart=input,options...)
+    @test step.metrics.roots==0 && step.used_mu==mid.used_mu
+    @test step.used.U==mid.fresh.U
+    @test b[:n]==a[:fresh_n] && b[:p]==a[:fresh_p]
+    @test step.metrics.kms<=1e-10 && step.metrics.psd>=-1e-10
+    @test norm(step.data.FA+step.data.D-step.data.I,1)<1e-10
 end

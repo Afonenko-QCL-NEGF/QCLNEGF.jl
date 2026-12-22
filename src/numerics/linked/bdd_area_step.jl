@@ -1,10 +1,12 @@
-function _area_check(restart,order,interpolation,mode,storage)
-    order isa Int && order in (2,4,6,8) && interpolation===:hermite5 &&
+function _area_check(restart,order,interpolation,mode,storage,rule=:gauss,stencil=5)
+    linked_bdd_causal_nodes(order;area_rule=rule)
+    stencil isa Int && stencil in (5,7) && interpolation===:hermite5 &&
         storage isa NamedTuple && hasproperty(storage,:get) && hasproperty(storage,:put) &&
         restart isa NamedTuple && hasproperty(restart,:U) && hasproperty(restart,:mu) ||
         throw(ArgumentError("неверный вход энергетической квадратуры"))
     if hasproperty(restart,:get)
-        hasproperty(restart,:order) && restart.order===order ||
+        hasproperty(restart,:order) && restart.order===order &&
+            get(restart,:area_rule,:gauss)===rule && get(restart,:area_stencil,5)===stencil ||
             throw(ArgumentError("изменена энергетическая квадратура"))
     else
         mode===:neutral && hasproperty(restart,:n) && hasproperty(restart,:p) ||
@@ -59,16 +61,16 @@ function _area_return!(store,ctx,op,sub,kT,root,nodes,workers)
     return (;used=(;root.U),fresh=(;U,root.mu),used_mu=root.mu,rule=sub,metrics=m,data,nodes)
 end
 
-function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers)
+function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5)
     raw.U isa Vector{Float64} && length(raw.U)==ctx.p.nz && all(isfinite,raw.U) &&
         abs(dot(raw.U,ctx.el.grids.wˣ))<=1e-10sum(ctx.el.grids.wˣ) &&
         raw.mu isa Float64 && isfinite(raw.mu) && base.phase==.5 ||
         throw(ArgumentError("неверный тепловой вход"))
     sub=(;base...,length=base.length*m,first=base.first*m,pad=base.pad*m,
         step=base.step/m,y=base.y*m)
-    nodes=linked_bdd_causal_nodes(order)
+    nodes=linked_bdd_causal_nodes(order;area_rule=rule)
     if hasproperty(raw,:get)
-        _area_repeat!(store,ctx,sub,raw,nodes,workers)
+        _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil)
     else
         _area_seed!(store,ctx,sub,kT,raw,nodes,workers)
     end

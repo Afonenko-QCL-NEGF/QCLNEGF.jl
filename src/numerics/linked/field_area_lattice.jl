@@ -1,7 +1,8 @@
 # Неравномерные отсчёты на общей периодической лестнице. На каждом
 # исходном шаге h повторена одна и та же положительная квадратура.
 # Реальные ширины хранятся по всем узлам, без свёртки внутри ячейки.
-function _area_lattice(nodes)
+function _area_lattice(nodes,stencil=5)
+    stencil isa Int && stencil in (5,7) || throw(ArgumentError("число соседей сплайна"))
     phase=[v.phase for v in nodes]
     q=length(nodes)
     issorted(phase) && allunique(phase) && minimum(phase)>-.5 && maximum(phase)<.5 ||
@@ -10,11 +11,15 @@ function _area_lattice(nodes)
         throw(ArgumentError("веса энергетической меры"))
     knot(i)=phase[mod1(i,q)]+fld(i-1,q)
     dt=[knot(i+1)-knot(i) for i in 1:q]
-    diff=zeros(5,2,q)
+    m=stencil÷2
+    diff=zeros(stencil,2,q)
+    rhs=zeros(stencil,2)
+    rhs[2,1]=1.
+    rhs[3,2]=2.
     for i in 1:q
-        x=[knot(i+t)-knot(i) for t=-2:2]
-        V=[u^p for p=0:4,u in x]
-        diff[:,:,i] .= V\[0. 0.;1. 0.;0. 2.;0. 0.;0. 0.]
+        x=[knot(i+t)-knot(i) for t=-m:m]
+        V=[u^p for p=0:2m,u in x]
+        diff[:,:,i] .= V\rhs
     end
     return (;q,phase,dt,diff)
 end
@@ -31,6 +36,7 @@ function _area_controls!(Z,A,B,C,L,R,λ)
 end
 @views function _area_derivatives(W,g)
     (;q,dt,diff)=g
+    m=size(diff,1)÷2
     n=size(W,3)
     n%q==0 || throw(DimensionMismatch("узлы энергетической лестницы"))
     factors=ones(n)
@@ -41,10 +47,10 @@ end
         fill!(b,0.)
         fill!(c,0.)
         i=mod1(j,q)
-        for t in -2:2
+        for t in -m:m
             1<=j+t<=n || continue
             B=W[:,:,j+t]
-            α,β=diff[t+3,1,i],diff[t+3,2,i]
+            α,β=diff[t+m+1,1,i],diff[t+m+1,2,i]
             b .+= α .* B
             c .+= β .* B
         end

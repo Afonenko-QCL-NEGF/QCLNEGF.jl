@@ -139,15 +139,22 @@ function _area_sigma(raw,y,δ,workers)
 end
 
 """
-    linked_bdd_causal_nodes(order)
+    linked_bdd_causal_nodes(order; area_rule=:gauss)
 
 Позиции общей квадратуры для планирования нулевой подстановки БДД.
 Порядок Гаусса на каждой половине ячейки равен 2, 4, 6 или 8.
+В режиме `:midpoint` на каждой половине столько же равных участков,
+допустимы также 12 и 16. На каждом участке берётся его середина.
 Сдвиги `phase` от центра даны в долях шага, веса `weight` в сумме
 равны единице. Умножение на длину ячейки учитывается в кинетике.
 """
-function linked_bdd_causal_nodes(order)
-    order isa Int && order in (2,4,6,8) ||
+function linked_bdd_causal_nodes(order;area_rule=:gauss)
+    (area_rule===:gauss || area_rule===:midpoint) &&
+        order isa Int && (order in (2,4,6,8) || (area_rule===:midpoint && order in (12,16))) ||
         throw(ArgumentError("неизвестный порядок энергетической квадратуры"))
+    if area_rule===:midpoint
+        q=2order
+        return [(;phase=(i-.5)/q-.5,weight=1/q) for i in 1:q]
+    end
     return _area_rule(order)
 end

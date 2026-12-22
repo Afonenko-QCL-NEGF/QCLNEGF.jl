@@ -30,23 +30,28 @@ function _area_seed!(store,ctx,sub,kT,raw,nodes,workers)
     return nothing
 end
 
-function _area_repeat!(store,ctx,sub,raw,nodes,workers)
-    g=_area_lattice(nodes)
-    kernel=_area_lattice_kernel(g,sub.length,sub.y)
-    fft=_area_lattice_fft(g,sub.length)
-    W=zeros(ComplexF64,ctx.p.r,ctx.p.r,sub.length*g.q)
+function _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil)
+    # При равном шаге все позиции образуют одну решётку. Пересчёт
+    # единицы энергии в ядре Коши меняет длину и высоту верхней линии.
+    q=length(nodes)
+    scale=rule===:midpoint ? q : 1
+    lattice=rule===:midpoint ? [(;phase=0.,weight=1.)] : nodes
+    g=_area_lattice(lattice,stencil)
+    kernel=_area_lattice_kernel(g,sub.length*scale,sub.y*scale)
+    fft=_area_lattice_fft(g,sub.length*scale)
+    W=zeros(ComplexF64,ctx.p.r,ctx.p.r,sub.length*q)
     for k in 1:ctx.p.nk
         for j in eachindex(nodes)
             a=_area_read(raw.get,:fresh_n,j,k,ctx,sub)
             b=_area_read(raw.get,:fresh_p,j,k,ctx,sub)
-            @views W[:,:,j:g.q:end] .= a.+b
+            @views W[:,:,j:q:end] .= a.+b
             store.put(:n,j,k,a)
             store.put(:p,j,k,b)
         end
         (;R,H)=_area_lattice_lines(W,g,kernel,fft,workers)
         for j in eachindex(nodes)
-            store.put(:r,j,k,R[:,:,j:g.q:end])
-            store.put(:h,j,k,H[:,:,j:g.q:end])
+            store.put(:r,j,k,R[:,:,j:q:end])
+            store.put(:h,j,k,H[:,:,j:q:end])
         end
     end
     return nothing
