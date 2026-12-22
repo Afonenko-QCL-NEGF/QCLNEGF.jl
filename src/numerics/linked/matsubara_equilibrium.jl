@@ -184,6 +184,7 @@ function linked_matsubara_equilibrium(p::LinkedProblem,chain;
         throw(ArgumentError("invalid Matsubara iteration controls"))
     limits = linked_matsubara_tolerances(tolerance,poisson_tolerance)
     (;grids,profiles) = electrostatics
+    _bdd_check_geometry(chain,grids)
     w = grids.wˣ
     length(w)==p.nz && length(profiles.Nᴰ)==p.nz && all(>(0),w) &&
         isapprox(dot(w,profiles.Nᴰ),p.target_dimless;rtol=1e-12) &&

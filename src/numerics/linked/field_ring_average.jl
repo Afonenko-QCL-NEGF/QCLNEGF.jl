@@ -3,19 +3,10 @@
 # Положительная формула действует на всю цепь до взятия наблюдаемых.
 function _field_annular_rule(chain,κ,wk,order)
     order isa Int && 0<=order<=128 || throw(ArgumentError("неверный порядок кольца"))
-    faces = _annular_faces((;κ,wᵏ=wk))
-    values = chain.diagonal
-    size(values,2)==length(κ)>1 && iszero(first(κ)) ||
-        throw(DimensionMismatch("ожидалась сетка от k=0"))
-    alpha = (values[:,end]-values[:,1])./last(κ)^2
-    all(isfinite,alpha) && all(>(0),alpha) ||
-        throw(ArgumentError("неположительная обратная масса в плоскости"))
-    affine(t) = values[:,1] .+ alpha .* transpose(t)
-    err = maximum(abs,values-affine(κ.^2))
-    err<=128eps(Float64)*max(1.,maximum(abs,values)) ||
-        throw(ArgumentError("гамильтониан перестал быть аффинным по k²"))
-    t = faces.^2
-    rule = order<=1 ? (;nodes=[0.],weights=[2.]) : gauss_rule(order)
+    (;radial,err) = _bdd_radial_geometry(chain,κ,wk)
+    t = radial.faces
+    faces = sqrt.(t)
+    rule = _bdd_panel_rule(max(order,1))
     weights = rule.weights./2
     all(>(0),weights) && abs(sum(weights)-1)<=64eps(Float64) ||
         throw(ArgumentError("нарушена нормировка квадратуры кольца"))
@@ -23,8 +14,12 @@ function _field_annular_rule(chain,κ,wk,order)
     if iszero(order)
         nodes[1] = κ.^2
     end
-    blocks = [iszero(order) ? chain : (;chain...,diagonal=affine(x)) for x in nodes]
-    return (;order,nodes,weights,blocks,faces,err)
+    blocks = map(nodes) do x
+        iszero(order) && return chain
+        diagonal = radial.base .+ radial.slope .* transpose(x)
+        (;chain...,diagonal,radial=(;radial...,nodes=sqrt.(x)))
+    end
+    return (;order,nodes,weights,blocks,faces,radial,err)
 end
 
 function _field_add_ring!(acc,part,weight)

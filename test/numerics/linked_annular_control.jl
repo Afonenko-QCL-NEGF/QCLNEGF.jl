@@ -121,6 +121,22 @@ end
     @test total.power≈m.balance.used atol=1.e-12
     k,j = 1,4
     ref = LT.linked_annular_reference(ctx,X,k,j;κ)
+    # Неодинаковые инжекции слева и справа. Полная матрица
+    # на старых узлах против прямой квадратуры на серединах.
+    different = deepcopy(X)
+    different.n[:,:,j-1,k] .*= 2
+    different.p[:,:,j+1,k] .*= 3
+    faces = [0.,.25,1.]
+    nodes = sqrt.([.125,.625])
+    mid = LT.linked_bdd_resample(chain,κ,p.wk;nodes,faces)
+    full = LT.linked_annular_reference(ctx,different,k,j;κ)
+    direct = LT.linked_annular_resolution((;ctx...,chain=mid),different,k,j;
+        κ=nodes,method=:direct,rtol=0.)
+    @test direct.accepted
+    for name in (:number,:profile,:current,:power,:spectrum)
+        @test norm(direct.value[name]-full.value[name]) < 1.e-8
+    end
+    @test norm(full.value.current-ref.value.current)>1.e-6
     @test ref.closure<1.e-11 && ref.back<1.e-11 && length(ref.poles)==6
     atol = (;number=1.e-10,profile=1.e-10,current=1.e-9,spectrum=1.e-9,power=1.e-10)
     r = LT.linked_annular_resolution(ctx,X,k,j;κ,atol,rtol=0.)

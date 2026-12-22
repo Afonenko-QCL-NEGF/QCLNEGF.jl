@@ -36,6 +36,7 @@ function _field_contour(thermal,p,chain,electrostatics,kT,Ω,stride)
     thermal.status===:converged && hasproperty(thermal,:contour) && thermal.contour.passed ||
         throw(ArgumentError("нужны согласованные мнимая ось и обе верхние линии"))
     (;grids,profiles) = electrostatics
+    _bdd_check_geometry(chain,grids)
     chain.frame==p.v.coordinate_frame && grids.wᵏ==p.wk &&
         isapprox(dot(grids.wˣ,profiles.Nᴰ),p.target_dimless;rtol=1e-12) &&
         size(chain.diagonal)==(p.nz,p.nk) && length(grids.wˣ)==length(thermal.potential)==p.nz ||

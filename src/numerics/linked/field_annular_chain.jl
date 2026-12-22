@@ -12,7 +12,7 @@ function _annular_cell(ctx,X,k,j,κ,axis)
         throw(DimensionMismatch("матрицы на входе проверки кольца"))
     1<=k<=nk && 1<=j<=n || throw(BoundsError(X.r,(:,:,j,k)))
     grid = _field_annular_rule(chain,κ,p.wk,0)
-    slope = (diagonal[:,end]-diagonal[:,1])./last(κ)^2
+    (;slope,faces) = grid.radial
     energy = real(w.lower[w.centre[j]])
     voltage = w.voltage
     w.step>0 && isfinite(energy) && voltage==w.stride*w.step &&
@@ -21,10 +21,10 @@ function _annular_cell(ctx,X,k,j,κ,axis)
     # Для E используем неотрицательный параметр t = E_max - E,
     # тогда у обеих осей один и тот же знак при D в M - tD.
     radial = axis===:k2
-    lo,hi = radial ? (grid.faces[k]^2,grid.faces[k+1]^2) : (0.,w.step)
+    lo,hi = radial ? (faces[k],faces[k+1]) : (0.,w.step)
     d = radial ? slope : ones(nz)
     top = radial ? energy : energy+.5w.step
-    base = radial ? diagonal[:,1] : diagonal[:,k]
+    base = radial ? grid.radial.base : diagonal[:,k]
     H = SymTridiagonal(base+X.U+voltage*(.5 .- x),links)
     blocks = Matrix{ComplexF64}[]
     rates = NTuple{2,Matrix{ComplexF64}}[]

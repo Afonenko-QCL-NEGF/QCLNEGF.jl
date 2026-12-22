@@ -165,4 +165,44 @@ end
     geo = merge(a.geo,(;hops=a.geo.hops[2:end,:]))
     @test_throws DimensionMismatch chain(merge(a,(;geo)))
 end
+
+@testset "Одна физическая цепь на исходных узлах и внутри колец" begin
+    a = fixture()
+    c = chain(a)
+    g = a.g
+    t = c.radial.faces
+    @test c.radial.base==c.diagonal[:,1]
+    @test c.radial.slope≈QCLNEGF._C̄(a.s) ./ a.profiles.m_parallelᵣ
+    for orders in ([1,1,1,1],[2,2],[1,2,1])
+        edges = range(0.,1.;length=length(orders)+1)
+        grid = LT.linked_gauss_radial(g,edges,orders)
+        geo,_ = LT.linked_reference_geometry(a.p,a.n,a.s,grid,a.profiles;
+            local_rank=7,projection_tolerance=.9)
+        sampled = chain((;a...,g=grid,geo))
+        @test sampled.radial.base==c.radial.base && sampled.radial.slope==c.radial.slope
+        @test first(grid.κ)>0
+        q = LT._field_annular_rule(sampled,grid.κ,grid.wᵏ,2)
+        @test q.err<128eps()*maximum(abs,sampled.diagonal)
+        for k in eachindex(grid.κ)
+            @test assemble(sampled,k)≈complete((;a...,g=grid),5,k) rtol=128eps()
+        end
+        back = LT.linked_bdd_resample(sampled,grid.κ,grid.wᵏ;nodes=g.κ,faces=t)
+        @test back.diagonal≈c.diagonal rtol=128eps()
+    end
+    nodes = sqrt.((t[1:end-1]+t[2:end])/2)
+    mid = LT.linked_bdd_resample(c,g.κ,g.wᵏ;nodes,faces=t)
+    wk = mid.radial.weights
+    old = LT._field_annular_rule(c,g.κ,g.wᵏ,3)
+    new = LT._field_annular_rule(mid,nodes,wk,3)
+    @test old.nodes==new.nodes && old.blocks==new.blocks
+    @test mid.diagonal[:,1]!=mid.radial.base
+    for f in (x->x.diagonal, x->x.radial.slope, x->x.radial.weights, x->x.radial.faces)
+        bad = deepcopy(mid)
+        f(bad)[2] += 1.e-5
+        @test_throws ArgumentError LT._field_annular_rule(bad,nodes,wk,2)
+    end
+    @test_throws ArgumentError LT._field_annular_rule((;mid.diagonal),nodes,wk,0)
+    @test_throws ArgumentError LT.linked_bdd_resample(c,g.κ,g.wᵏ;nodes,faces=2t)
+    @test_throws ArgumentError LT._bdd_check_geometry(c,(;g.κ,g.wᵏ,g.x,wˣ=reverse(g.wˣ)))
+end
 end

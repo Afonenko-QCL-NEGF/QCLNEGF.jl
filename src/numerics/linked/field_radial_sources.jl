@@ -67,6 +67,7 @@ function linked_radial_step(ctx,X,electrostatics,parent,faces;average::Bool=fals
     length(g.κ)==length(wk) && first(g.κ)>=0 && all(>(0),diff(g.κ)) &&
         all(k->faces[k]-tol<=g.κ[k]^2<=faces[k+1]+tol,eachindex(wk)) ||
         throw(ArgumentError("узел вне своего интервала"))
+    _bdd_check_geometry(ctx.chain,g)
     _field_check_input(ctx,X)
     used = if average
         coarse = linked_radial_sources(X,parent,faces;fold=true)

@@ -281,6 +281,7 @@ field = LT.linked_matsubara_field(a.problem, chain, out;
 
 ```@docs
 LinkedTransport.linked_bdd_chain
+LinkedTransport.linked_bdd_resample
 LinkedTransport.linked_matsubara_tolerances
 LinkedTransport.linked_matsubara_equilibrium
 LinkedTransport.linked_contour_grid

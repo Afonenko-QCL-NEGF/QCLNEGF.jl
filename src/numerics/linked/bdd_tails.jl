@@ -247,6 +247,10 @@ end
 
 function _bdd_tail_diagonal(chain,k)
     x = k.nodes[k.inner]
+    if hasproperty(chain,:radial)
+        (;radial) = _bdd_radial_geometry(chain,x,chain.radial.weights)
+        return u->radial.base .+ u^2 .* radial.slope
+    end
     d = chain.diagonal
     slope = (d[:,end]-d[:,1]) ./ (last(x)^2-first(x)^2)
     all(t->isfinite(t) && t>0,slope) || throw(ArgumentError("неверная поперечная масса БДД"))

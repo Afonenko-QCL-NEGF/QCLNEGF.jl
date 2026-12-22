@@ -1,4 +1,4 @@
-export linked_bdd_chain
+export linked_bdd_chain, linked_bdd_resample
 
 # Радиальная сетка бывает исходной или составной в t = (κ/κmax)².
 # У каждого интервала Гаусса сумма его весов задаёт длину в t.
@@ -21,13 +21,12 @@ function _bdd_radial_measure(g, original)
     while i <= length(κ)
         a = edges[i]
         found = false
-        width = mass[i]
-        moment = mass[i]*t[i]
-        for j in i+1:length(κ)
+        width = moment = 0.
+        for j in i:length(κ)
             width += mass[j]
             moment += mass[j]*t[j]
             abs(moment/width - (a+width/2)) <= tol || continue
-            rule = gauss_rule(j-i+1)
+            rule = _bdd_panel_rule(j-i+1)
             maximum(abs, t[i:j] .- (a .+ width .* ((rule.nodes .+ 1) ./ 2))) <= tol &&
                 maximum(abs, mass[i:j] ./ width .- rule.weights ./ 2) <= tol || continue
             i = j+1
@@ -120,7 +119,10 @@ end
 
 Собрать открытую цепь БенДэниела — Дьюка при нулевом поле. `geo` — первый
 результат [`linked_reference_geometry`](@ref). Нечётное число периодов цепи
-выбирается независимо от размера модального окна. К диагоналям каждого
+выбирается независимо от размера модального окна. В `radial` сохранены диагональ
+`base` при κ=0, `slope` при κ², грани `faces` в κ², радиусы `nodes` и
+веса `weights`. Грани ячеек меры получены накоплением весов. У составной
+квадратуры они отличаются от границ панелей. К диагоналям каждого
 периода уже добавлена поперечная энергия. Знаковые связи `links` и `hop`
 входят в H, добавки `left` и `right` относятся только к двум внешним
 торцам всей цепи. Все энергии безразмерны, `x = (z−z₀)/Lₚ`. Радиальные
@@ -154,6 +156,11 @@ function linked_bdd_chain(p, n, s, g, profiles, geo; periods::Int, interface_cou
     hop = H.ev[nz]
     left = first(H.dv)-H.dv[first(rows)]
     right = last(H.dv)-H.dv[last(rows)]
+    # Коэффициенты до выбора узлов. Оставляем порядок умножений
+    # в прежней узловой диагонали для точного повтора исходного расчёта.
+    radial = (;base=H.dv[rows],slope=C .* masses,faces=4π .* [0.;cumsum(g.wᵏ)],
+        nodes=copy(g.κ),weights=copy(g.wᵏ))
+    spatial = (;centres=copy(g.x),widths=copy(g.wˣ))
     diagonal = Matrix{Float64}(undef,nz,length(g.κ))
     for k in eachindex(g.κ)
         gk = C*g.κ[k]^2
@@ -164,5 +171,69 @@ function linked_bdd_chain(p, n, s, g, profiles, geo; periods::Int, interface_cou
     end
     basis = _bdd_frame(p,s,g,geo,window,interface_count)
     x = (g.x .- phys.z₀) ./ phys.Lp
-    return (;diagonal,links,hop,left,right,periods,x,basis...)
+    return (;diagonal,links,hop,left,right,periods,x,basis...,radial,spatial)
+end
+
+# Для прежних опор без коэффициентов нужны оба физических конца.
+# Проверяем все столбцы, включая внутренние. Ненулевой первый радиус
+# без независимой диагонали при нуле не определяет проверяемую опору.
+function _bdd_radial_geometry(chain,κ,wk)
+    radii = _annular_faces((;κ,wᵏ=wk))
+    values = chain.diagonal
+    size(values,2)==length(κ)>1 || throw(DimensionMismatch("число радиусов БДД"))
+    tol = 128eps(Float64)
+    radial = if hasproperty(chain,:radial)
+        q = chain.radial
+        q.nodes==κ && q.weights==wk && length(q.faces)==length(κ)+1 &&
+            iszero(first(q.faces)) && all(>(0),diff(q.faces)) &&
+            maximum(abs,q.faces-radii.^2)<=tol*max(1.,last(q.faces)) ||
+            throw(ArgumentError("изменены грани, узлы или веса БДД"))
+        q
+    else
+        iszero(first(κ)) && isapprox(last(κ),last(radii);rtol=tol) ||
+            throw(ArgumentError("нужны H(0), D или оба конца исходной оси БДД"))
+        base = values[:,1]
+        slope = (values[:,end]-base)./last(κ)^2
+        (;base,slope,faces=radii.^2,nodes=κ,weights=wk)
+    end
+    (;base,slope) = radial
+    length(base)==length(slope)==size(values,1) && all(isfinite,base) &&
+        all(x->isfinite(x) && x>0,slope) && all(isfinite,values) ||
+        throw(ArgumentError("неверная диагональ или поперечная масса БДД"))
+    err = maximum(abs,values .- (base .+ slope .* transpose(κ.^2)))
+    err<=tol*max(1.,maximum(abs,values)) ||
+        throw(ArgumentError("диагонали БДД расходятся с H(0)+Dκ²"))
+    return (;radial,err)
+end
+
+function _bdd_check_geometry(chain,g)
+    if hasproperty(chain,:spatial)
+        s = chain.spatial
+        s.widths==g.wˣ && s.centres==g.x ||
+            throw(ArgumentError("изменились грани пространственной сетки БДД"))
+    end
+    hasproperty(chain,:radial) && _bdd_radial_geometry(chain,g.κ,g.wᵏ)
+    return nothing
+end
+
+"""
+    linked_bdd_resample(chain, κ, wk; nodes, faces)
+
+Пересчитать диагонали одной цепи БДД для новых радиусов `nodes` на том
+же носителе. `κ,wk` относятся к входу, `faces` задаёт новые грани в κ²,
+по одной ячейке на радиус. Веса равны Δ(κ²)/(4π) на один спин.
+Старая цепь без `radial` должна содержать оба конца. Рама, связи и торцы
+сохраняются. Для нового расчёта отдельно пересоберите ядра и опоры.
+"""
+function linked_bdd_resample(chain,κ,wk;nodes,faces)
+    (;radial) = _bdd_radial_geometry(chain,κ,wk)
+    length(faces)==length(nodes)+1 && length(nodes)>1 && iszero(first(faces)) &&
+        isapprox(last(faces),last(radial.faces);rtol=128eps(Float64)) ||
+        throw(ArgumentError("изменена область радиальной меры БДД"))
+    q = (;radial.base,radial.slope,faces=collect(Float64,faces),
+        nodes=collect(Float64,nodes),weights=diff(collect(Float64,faces))./(4π))
+    diagonal = q.base .+ q.slope .* transpose(q.nodes.^2)
+    result = (;chain...,diagonal,radial=q)
+    _bdd_radial_geometry(result,q.nodes,q.weights)
+    return result
 end
