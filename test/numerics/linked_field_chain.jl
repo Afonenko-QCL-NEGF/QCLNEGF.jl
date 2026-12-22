@@ -16,6 +16,23 @@ const p = [.056 .013; .013 .114] .* reshape(16.:-1.:3.,1,1,7,2) ./ 9
 const σ = [.016 .013+.006im; .013-.006im .044] .- .5im .* (n .+ p)
 const src = (;n,p,f,fb=1 .- f)
 
+@testset "Большой полюс торца и слабый второй контакт" begin
+    T = ComplexF64[1 0 .6 .8;0 1 .8 -.6]
+    B = ComplexF64[.8+.01im -.19-.03im;-.19+.03im .35+.03im]
+    for t in (0im,1.e-24-.2e-24im,.35-.11im,2.0-.1im)
+        tails = (2.1e10-3.1e7im,ComplexF64(t))
+        exact = setprecision(256) do
+            C = Complex{BigFloat}.(T[:,3:4])
+            D = Diagonal(Complex{BigFloat}.(collect(tails)))
+            ComplexF64.(inv(Complex{BigFloat}.(B)-C*D*transpose(C)))
+        end
+        direct = inv(B-T[:,3:4]*Diagonal(collect(tails))*transpose(T[:,3:4]))
+        @test norm(direct-exact)>1.e-9
+        G = LT._field_attach!((;B=copy(B)),T,2,tails)
+        @test isapprox(G,exact;rtol=2.e-14)
+    end
+end
+
 function reference(grid,k,e,stride)
     (;diagonal,links,left,right,hop,frame,x) = chain
     H = zeros(ComplexF64,25,25)

@@ -161,13 +161,42 @@ end
     return out
 end
 
-function _field_central!(ws,c,z,tails,diag,anti,σ,projected_only)
-    (;B,X,R,C,D,F,projected,left,res) = ws
-    (;Q,V,d,T,r) = c
+function _field_attach!(ws,T,r,tails)
+    B = ws.B
+    # При потере более восьми разрядов на масштабе периода оставляем
+    # торцы в системе. Это тот же оператор B − T*Diagonal(tails)*Tᵀ.
+    if maximum(abs2,tails) > 256^2*maximum(abs2,B)
+        return _field_bordered!(B,T,r,tails)
+    end
     for a in 1:2, j in axes(B,2), i in axes(B,1)
         B[i,j] -= tails[a]*T[i,r+a]*T[j,r+a]
     end
     _field_inverse!(ws)
+    return B
+end
+
+# Симметричное дополнение Шура. Для малой связи масштабируем её
+# строку и столбец, чтобы не делить на малое число. Нулевая связь
+# даёт независимую единичную строку. Сопряжения на торцах нет.
+function _field_bordered!(B,T,r,tails)
+    n = size(B,1)
+    A = zeros(ComplexF64,n+2,n+2)
+    copyto!(view(A,1:n,1:n),B)
+    for (a,t) in enumerate(tails)
+        w = sqrt(min(abs(t),1.))
+        A[n+a,n+a] = iszero(t) ? 1. : w^2/t
+        for i in 1:n
+            A[i,n+a] = A[n+a,i] = w*T[i,r+a]
+        end
+    end
+    Z = inv(A)
+    return copyto!(B,view(Z,1:n,1:n))
+end
+
+function _field_central!(ws,c,z,tails,diag,anti,σ,projected_only)
+    (;B,X,R,C,D,F,projected,left,res) = ws
+    (;Q,V,d,T,r) = c
+    _field_attach!(ws,T,r,tails)
     @views begin
         left[1:r,:] .= B[1:r,:]
         mul!(left[r+1:r+2,:],transpose(T[:,r+1:r+2]),B)
