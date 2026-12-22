@@ -25,6 +25,21 @@ include("../support/bdd_joint.jl")
     @test_throws DimensionMismatch LT.linked_radial_sources((;x...,h=y.h),parent,faces;fold=true)
 end
 
+@testset "Произведение до свёртки и первый момент" begin
+    plan = LT._field_children([0.,4.],[0.,1.,4.])
+    p = (;r=1,spin_degeneracy=2,current_scale=4π^2,energy_scale_eV=.1)
+    w = (;centre=2:3,step=1.,voltage=1.,lower=[-1.,0.,1.,2.])
+    x = reshape(complex.([1.,3.,5.,1.]),1,1,2,2)
+    y = reshape(complex.([4.,1.,2.,3.]),1,1,2,2)
+    q = LT._field_radial_products(p,w,plan,(;n=x,p=zero(x)),(;L=zero(y),P=y))
+    @test vec(q.joint.collision) ≈ [34.,12.]
+    @test vec(q.separate.collision) ≈ [40.,15.]
+    @test vec(q.covariance.collision) ≈ [-6.,-3.]
+    @test vec(q.covariance.power) ≈ [.3,-.15]
+    swapped = LT._field_radial_products(p,w,plan,(;p=x,n=zero(x)),(;P=zero(y),L=y))
+    @test swapped.covariance.power ≈ -q.covariance.power
+end
+
 @testset "Повторный вход в Дайсон" begin
     (;p,chain,thermal,lower,state,args) = joint_input()
     el = args.electrostatics
@@ -32,7 +47,20 @@ end
     parent = [0.,last(faces)]
     function check(ctx,step,lo)
         X = step.used
-        a = LT.linked_radial_step(ctx,X,el,parent,faces)
+        a = LT.linked_radial_step(ctx,X,el,parent,faces;products=true)
+        for (i,key) in enumerate((:used,:fresh))
+            q = a.radial.products[key]
+            @test vec(q.joint.collision)≈a.currents.collision[:,i] atol=1e-10
+            @test sum(q.joint.power)≈a.currents.balance[key] atol=1e-10
+            for kind in (:collision,:power)
+                @test q.joint[kind]-q.separate[kind]≈q.covariance[kind] atol=1e-10
+            end
+        end
+        split = LT.linked_radial_step(ctx,X,el,parent,faces;average_input=true)
+        @test split.data==a.data && split.charge==a.charge && split.used===X
+        @test all(k->split.fresh[k]!=a.fresh[k],(:r,:n,:p,:h))
+        same = LT.linked_radial_step(ctx,X,el,faces,faces;average_input=true)
+        @test same.fresh==a.fresh
         @test a.used===X && a.currents.direct≈step.currents.direct
         b = LT.linked_radial_step(ctx,X,el,parent,faces;average=true)
         @test b.physical_validation===:pending && b.radial.average

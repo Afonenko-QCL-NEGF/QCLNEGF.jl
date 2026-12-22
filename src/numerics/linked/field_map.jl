@@ -66,18 +66,20 @@ end
     return (;real_axis,upper,jump_error)
 end
 
-function _field_fresh(ctx,lo,hi)
+function _field_fresh(ctx,lo,hi,integrand=identity)
     (;scatter,op,workers) = ctx
     a = _field_analytic(ctx,lo,hi)
-    r = _field_scatter(scatter,op,lo.green,a.real_axis,:r,workers)
-    n = _field_scatter(scatter,op,lo.kinetics[1].green,nothing,:n,workers)
-    p = _field_scatter(scatter,op,lo.kinetics[2].green,nothing,:p,workers)
-    h = _field_scatter(scatter,op,hi.green,a.upper,:upper,workers)
+    # В прямом расчёте у каждой вершины своё состояние входного радиуса.
+    # Контроль раздельных средних меняет и внешние переходы тех же кинетик.
+    L,P = integrand(lo.kinetics[1].green),integrand(lo.kinetics[2].green)
+    r = _field_scatter(scatter,op,integrand(lo.green),integrand(a.real_axis),:r,workers)
+    n = _field_scatter(scatter,op,L,nothing,:n,workers)
+    p = _field_scatter(scatter,op,P,nothing,:p,workers)
+    h = _field_scatter(scatter,op,integrand(hi.green),integrand(a.upper),:upper,workers)
     fresh = (;r,n,p,h)
     if iszero(ctx.w.stride)
         return fresh,a.jump_error,(;n=0.,p=0.,removed_current=0.,dispersion=0.)
     end
-    L,P = lo.kinetics[1].green,lo.kinetics[2].green
     dn,dp = _field_outer_rates(ctx,L,P,ctx.outer_weights)
     delta = _field_outer_dispersion(ctx,dn,dp)
     boundary = _field_boundary_report(ctx,L,P,dn,dp,fresh,delta)
@@ -245,7 +247,7 @@ function _field_free_checks(ctx,used,fresh,data,test)
 end
 
 function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,window=nothing,
-        measure=nothing)
+        measure=nothing,integrand=identity)
     isnothing(window) || (!fit && audit) || error("регистрация только на свободном шаге")
     monitor = !isnothing(window) && window.reason===:ok
     (;p,chain,basis,w,workers) = ctx
@@ -253,9 +255,14 @@ function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,w
     lo = _field_chain(chain,basis,w.lower,S,X.U,w.step,w.stride,workers;
         sources=_field_sources(X,w),fit,monitor)
     hi = _field_chain(chain,basis,w.upper,X.h,X.U,w.step,w.stride,workers;monitor)
+    return _field_map_result(ctx,X,electrostatics,lo,hi;fit,previous,audit,window,measure,integrand)
+end
+
+function _field_map_result(ctx,X,electrostatics,lo,hi;fit,previous,audit,window,measure,integrand)
+    (;p,chain,w) = ctx
     used,charge,transfer = _field_prepare(p,w,X,lo,hi,fit)
     U,gauss = _field_poisson(electrostatics,used.U,p.target_dimless,charge.profile)
-    new,jump_error,boundary = _field_fresh(ctx,lo,hi)
+    new,jump_error,boundary = _field_fresh(ctx,lo,hi,integrand)
     fresh = (;new...,U)
     currents = _field_moments(p,w,chain,lo,hi,used,fresh)
     data = _field_data(ctx,used,lo,hi)

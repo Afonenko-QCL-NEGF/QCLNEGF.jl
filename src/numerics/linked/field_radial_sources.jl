@@ -48,7 +48,8 @@ function linked_radial_sources(X,parent,faces;fold::Bool=false)
 end
 
 """
-    linked_radial_step(ctx, X, electrostatics, parent, faces; average=false, measure=nothing)
+    linked_radial_step(ctx, X, electrostatics, parent, faces; average=false,
+                       average_input=false, products=false, measure=nothing)
 
 Диагностическая свободная подстановка на мелкой узловой мере. Вход X
 уже задан на мелкой сетке. При `average=true` перед обращением обеих
@@ -56,9 +57,19 @@ end
 Использует те же узлы, площади, тепловые опоры и U. Возвращает `used`,
 новый `fresh`, заряд, токи и невязки обычного шага. Перенос заселённостей
 отключён, повторного решения нуля и физической приёмки нет.
+
+При `products=true` в `radial.products` возвращаются вклады столкновений
+`Re tr(nP-pL)` по энергии и родителю в А/см² и их мощность в Вт/см²
+для `used` и `fresh`. Поля `joint`, `separate` и `covariance` дают интеграл
+произведения, произведение средних и интеграл произведения отклонений.
+Флаг `average_input=true` заменяет только аргументы ядер на их средние
+по родителю после расчёта обеих линий и дисперсии. Этот контроль меняет
+свежие источники, сохраняя разрешённые по узлам кинетики для измерений.
 """
-function linked_radial_step(ctx,X,electrostatics,parent,faces;average::Bool=false,measure=nothing)
-    (;wk) = _field_children(parent,faces)
+function linked_radial_step(ctx,X,electrostatics,parent,faces;average::Bool=false,
+        average_input::Bool=false,products::Bool=false,measure=nothing)
+    plan = _field_children(parent,faces)
+    wk = plan.wk
     g = electrostatics.grids
     tol = 64eps(Float64)*max(1.,last(faces))
     ctx.p.wk==ctx.op.wk==g.wᵏ && length(wk)==length(g.wᵏ) &&
@@ -75,7 +86,50 @@ function linked_radial_step(ctx,X,electrostatics,parent,faces;average::Bool=fals
     else
         X
     end
-    y = _field_map(ctx,used,electrostatics;fit=false,audit=false,measure)
-    return (;y...,radial=(;average,faces=copy(faces),parent=copy(parent)),
-        physical_validation=:pending)
+    grouped(a) = _field_radial_transfer(_field_radial_transfer(a,plan,true),plan,false)
+    integrand = average_input ? grouped : identity
+    y = _field_map(ctx,used,electrostatics;fit=false,audit=false,measure,integrand)
+    moments(src) = _field_radial_products(ctx.p,ctx.w,plan,src,y.data)
+    values = products ? (;used=moments(y.used),fresh=moments(y.fresh)) : nothing
+    radial = (;average,average_input,products=values,faces=copy(faces),parent=copy(parent))
+    return (;y...,radial,physical_validation=:pending)
+end
+
+# Считаем ковариацию независимо от разности двух почти равных интегралов.
+# Измеряем произведение внутри каждой энергетической ячейки до суммирования.
+function _field_radial_products(p,w,plan,src,data)
+    (;wk,coarse,id) = plan
+    n = length(w.centre)
+    all(a->size(a)==(p.r,p.r,n,length(wk)),(src.n,src.p,data.L,data.P)) ||
+        throw(DimensionMismatch("оси произведения инжекций и кинетик"))
+    joint,separate,covariance = ntuple(_->zeros(n,length(coarse)),3)
+    scale = p.spin_degeneracy*w.step*p.current_scale/(2π)
+    for k in eachindex(coarse)
+        children = searchsorted(id,k)
+        for j in 1:n
+            a = b = c = 0.
+            for u in 1:p.r, v in 1:p.r
+                mn = mp = ml = mh = 0.0im
+                for i in children
+                    f = wk[i]/coarse[k]
+                    x,y = src.n[v,u,j,i],src.p[v,u,j,i]
+                    l,h = data.L[v,u,j,i],data.P[v,u,j,i]
+                    a += wk[i]*real(conj(x)*h-conj(y)*l)
+                    mn += f*x
+                    mp += f*y
+                    ml += f*l
+                    mh += f*h
+                end
+                b += coarse[k]*real(conj(mn)*mh-conj(mp)*ml)
+                for i in children
+                    x,y = src.n[v,u,j,i]-mn,src.p[v,u,j,i]-mp
+                    l,h = data.L[v,u,j,i]-ml,data.P[v,u,j,i]-mh
+                    c += wk[i]*real(conj(x)*h-conj(y)*l)
+                end
+            end
+            joint[j,k],separate[j,k],covariance[j,k] = scale*a,scale*b,scale*c
+        end
+    end
+    energy = (real.(w.lower[w.centre]) .- w.voltage/2) .* p.energy_scale_eV
+    return map(x->(;collision=x,power=energy .* x),(;joint,separate,covariance))
 end
