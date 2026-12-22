@@ -70,6 +70,7 @@ LinkedTransport.scatter_la_packed!
 LinkedTransport.linked_equilibrium_problem
 LinkedTransport.linked_equilibrium
 LinkedTransport.linked_free_step
+LinkedTransport.linked_causal_lines
 ```
 
 ## Открытая цепь и мнимые частоты
