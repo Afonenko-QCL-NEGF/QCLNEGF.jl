@@ -62,6 +62,7 @@ include("field_map.jl")
 export linked_causal_lines
 include("field_causal_lines.jl")
 include("field_frozen_mu.jl")
+include("field_coordinate.jl")
 include("field_kinetic.jl")
 include("field_spectral.jl")
 include("field_elastic.jl")

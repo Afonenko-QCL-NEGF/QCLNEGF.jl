@@ -178,6 +178,7 @@ linked_annular_update
 linked_annular_reference
 linked_radial_sources
 linked_radial_step
+linked_coordinate_step
 linked_radial_lines
 linked_radial_weights
 linked_radial_vertex

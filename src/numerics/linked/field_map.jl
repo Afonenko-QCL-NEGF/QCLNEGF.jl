@@ -66,9 +66,8 @@ end
     return (;real_axis,upper,jump_error)
 end
 
-function _field_fresh(ctx,lo,hi,integrand=identity)
+function _field_fresh(ctx,lo,hi,integrand=identity,a=_field_analytic(ctx,lo,hi))
     (;scatter,op,workers) = ctx
-    a = _field_analytic(ctx,lo,hi)
     # В прямом расчёте у каждой вершины своё состояние входного радиуса.
     # Контроль раздельных средних меняет и внешние переходы тех же кинетик.
     L,P = integrand(lo.kinetics[1].green),integrand(lo.kinetics[2].green)
