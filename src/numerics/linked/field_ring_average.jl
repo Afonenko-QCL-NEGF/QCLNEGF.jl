@@ -44,14 +44,14 @@ function _field_add_ring!(acc,part,weight)
     return acc
 end
 
-function _field_ring_pair(ctx,rule,X;observe=nothing)
+function _field_ring_pair(ctx,rule,X;observe=nothing,fit=false)
     (;basis,w,workers) = ctx
     S = _field_full_sigma(X)
     sources = _field_sources(X,w)
     function sample(index)
         c = rule.blocks[index]
         # Не захватывать переменные аккумулятора из внешнего блока.
-        lnode = _field_chain(c,basis,w.lower,S,X.U,w.step,w.stride,workers;sources)
+        lnode = _field_chain(c,basis,w.lower,S,X.U,w.step,w.stride,workers;sources,fit)
         hnode = _field_chain(c,basis,w.upper,X.h,X.U,w.step,w.stride,workers)
         isnothing(observe) || observe(index,lnode,hnode)
         return lnode,hnode
@@ -83,4 +83,11 @@ function _field_ring_step(ctx,rule,X;observe=nothing)
     minimum_psd = _field_positivity((fresh.n,fresh.p),ctx.workers)
     return (;charge,fresh,currents,errors,jump_error,boundary,minimum_psd,
         physical_validation=:pending)
+end
+
+function _field_ring_plan(ctx,grids,order)
+    order isa Int && 0<=order<=128 || throw(ArgumentError("неверный порядок интегрирования по площади"))
+    iszero(order) && return nothing
+    ctx.p.wk==ctx.op.wk==grids.wᵏ || throw(ArgumentError("разные меры вершин и кинетик"))
+    return _field_annular_rule(ctx.chain,grids.κ,grids.wᵏ,order)
 end

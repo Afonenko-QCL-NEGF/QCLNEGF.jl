@@ -30,9 +30,9 @@ function _bdd_replay_direct(p,chain,thermal,S,H,rule,kT,Ω,shift,grid,workers,op
     return _field_context(p,chain,thermal,op,rule,kT,shift,S,H,workers)
 end
 
-function _bdd_replay_step(ctx,state,electrostatics,operator,measure)
+function _bdd_replay_step(ctx,state,electrostatics,operator,measure;radial=nothing)
     _field_check_input(ctx,state)
-    full = _field_map(ctx,state,electrostatics;fit=false,audit=true,measure)
+    full = _field_map(ctx,state,electrostatics;fit=false,audit=true,measure,radial)
     iszero(full.transfer.amount) || error("неожиданный перенос заряда")
     return (;full...,changed=isnothing(operator) ? :none : only(keys(operator)),
         physical_validation=:pending)
@@ -40,7 +40,7 @@ end
 
 """
     linked_bdd_replay(p, chain, thermal, lower; thermal_energy, phonon_energy,
-        electrostatics, stride, mode=:step, state=nothing, ...)
+        electrostatics, stride, mode=:step, state=nothing, radial_order=0, ...)
 
 Воспроизведение сохранённого состояния без подготовки и переноса заряда.
 Для `:step`, `:dyson` и `:integrate` требуется вход `state` с r, n, p, h, U.
@@ -49,6 +49,10 @@ end
 в поле. Наблюдатели `spectrum` и `observe_step` читают текущие матрицы
 до возврата из вызова. `operator` задаёт единственную замену при неизменных
 осях. Результат диагностический, без решения о физической приёмке.
+
+В режимах `:step`, `:dyson` и `:integrate` параметр `radial_order`
+задаёт ту же меру, что и в [полевом шаге](@ref linked_matsubara_field).
+Кеш узлового шага к кольцевым средним неприменим.
 
 Для `:step` по умолчанию выполняется прямое вычисление. При явном
 `cache=LinkedBDDReplayCache(...)` нужны `tolerances` в виде непустого
@@ -60,7 +64,9 @@ function linked_bdd_replay(p::LinkedProblem,chain,thermal,lower;
         thermal_energy,phonon_energy,electrostatics,stride,grid=:standard,
         workers=Threads.nthreads(:default),mode=:step,state=nothing,profile=nothing,
         operator=nothing,observe=identity,observe_step=identity,spectrum=nothing,
-        measure=nothing,cache=nothing,tolerances=(;),observe_cache=identity)
+        measure=nothing,cache=nothing,tolerances=(;),observe_cache=identity,radial_order=0)
+    radial_order===0 || (mode in (:step,:dyson,:integrate) && isnothing(cache)) ||
+        throw(ArgumentError("кольцевая мера требует подстановки поля без узлового кеша"))
     mode in (:step,:poisson,:dyson,:integrate,:feedback) ||
         throw(ArgumentError("неизвестный режим воспроизведения БДД"))
     workers isa Int && workers>0 && lower.passed && lower.free_count>=8 ||
@@ -96,17 +102,22 @@ function linked_bdd_replay(p::LinkedProblem,chain,thermal,lower;
         return _field_zero_cell_feedback(ctx,thermal,X,electrostatics,kT;
             observe,observe_step,spectrum)
     end
+    radial = _field_ring_plan(ctx,electrostatics.grids,radial_order)
     if mode===:step
-        result = _bdd_replay_step(ctx,state,electrostatics,operator,measure)
+        result = _bdd_replay_step(ctx,state,electrostatics,operator,measure;radial)
         observe_cache((;method=:direct,reason=:disabled,hit=false,key="",required_bytes=0,
             max_bytes=0,block_size=64))
-        return result
+        return isnothing(radial) ? result : (;result...,radial_order)
     end
     _field_check_input(ctx,state)
     (;w,basis) = ctx
-    lo = _field_chain(centred,basis,w.lower,_field_full_sigma(state),state.U,w.step,
-        w.stride,workers;sources=_field_sources(state,w))
-    hi = _field_chain(centred,basis,w.upper,state.h,state.U,w.step,w.stride,workers)
+    if isnothing(radial)
+        lo = _field_chain(centred,basis,w.lower,_field_full_sigma(state),state.U,w.step,
+            w.stride,workers;sources=_field_sources(state,w))
+        hi = _field_chain(centred,basis,w.upper,state.h,state.U,w.step,w.stride,workers)
+    else
+        (;lo,hi) = _field_ring_pair(ctx,radial,state)
+    end
     data = _field_data(ctx,state,lo,hi)
     mode===:dyson && return (;data,physical_validation=:pending)
     charge = _field_density(p,w,lo,hi)

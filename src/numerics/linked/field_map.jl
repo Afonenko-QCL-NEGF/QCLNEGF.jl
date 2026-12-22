@@ -209,7 +209,8 @@ function _field_stationary(ctx,used,fresh,data,previous)
         r_green=max(terms[8],terms[9]),r_l=terms[10],r_u=terms[11])
 end
 
-function _field_free_checks(ctx,used,fresh,data)
+function _field_free_checks(ctx,used,fresh,data;radial=nothing)
+    isnothing(radial) || return _bdd_joint_free(ctx,radial,used,fresh,data)
     (;chain,basis,w,workers) = ctx
     # Меняем только источник. Ретардированная матрица и потенциал
     # принадлежат измеряемому входу, включая оба конца цепи.
@@ -247,8 +248,16 @@ function _field_free_checks(ctx,used,fresh,data,test)
 end
 
 function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,window=nothing,
-        measure=nothing,integrand=identity,first_map=nothing)
+        measure=nothing,integrand=identity,first_map=nothing,radial=nothing)
     isnothing(window) || (!fit && audit) || error("регистрация только на свободном шаге")
+    if !isnothing(radial)
+        isnothing(window) || throw(ArgumentError("узловая оценка вершины неприменима к кольцевым средним"))
+        # Кинетики и обе линии усредняются только внутри дочерней
+        # ячейки. В _field_fresh площадь входит ровно один раз через op.
+        (;lo,hi) = _field_ring_pair(ctx,radial,X;fit)
+        return _field_map_result(ctx,X,electrostatics,lo,hi;
+            fit,previous,audit,window,measure,integrand,first_map,radial)
+    end
     monitor = !isnothing(window) && window.reason===:ok
     (;p,chain,basis,w,workers) = ctx
     S = _field_full_sigma(X)
@@ -258,7 +267,7 @@ function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,w
     return _field_map_result(ctx,X,electrostatics,lo,hi;fit,previous,audit,window,measure,integrand,first_map)
 end
 
-function _field_map_result(ctx,X,electrostatics,lo,hi;fit,previous,audit,window,measure,integrand,first_map=nothing)
+function _field_map_result(ctx,X,electrostatics,lo,hi;fit,previous,audit,window,measure,integrand,first_map=nothing,radial=nothing)
     (;p,chain,w) = ctx
     # Подготовка может изменить обе плотности на месте. До неё нужны
     # исходные заполнения и профиль при том же напряжении на период.
@@ -274,7 +283,7 @@ function _field_map_result(ctx,X,electrostatics,lo,hi;fit,previous,audit,window,
     currents = _field_moments(p,w,chain,lo,hi,used,fresh)
     data = _field_data(ctx,used,lo,hi)
     errors = _field_stationary(ctx,used,fresh,data,previous)
-    check = audit ? _field_free_checks(ctx,used,fresh,data) : nothing
+    check = audit ? _field_free_checks(ctx,used,fresh,data;radial) : nothing
     state = (;used,fresh,charge,transfer,gauss,currents,data,errors,check,jump_error,boundary)
     isnothing(first_map) || first_map((;initial...,state))
     isnothing(window) || _field_window_capture!(window,ctx,state,lo,hi)

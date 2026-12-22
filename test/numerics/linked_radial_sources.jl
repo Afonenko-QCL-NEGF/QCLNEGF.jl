@@ -56,6 +56,42 @@ end
                 @test q.joint[kind]-q.separate[kind]≈q.covariance[kind] atol=1e-10
             end
         end
+        # Две независимые узловые подстановки. При фиксированной вершине
+        # усреднение их выходов линейно, усреднение входов Дайсона нет.
+        t = 4π .* [0.;cumsum(p.wk)]
+        base = chain.radial
+        function sample(sign)
+            node = t[1:end-1] .+ (0.5+sign/sqrt(12)).*diff(t)
+            c = (;ctx.chain...,diagonal=base.base .+ base.slope .* transpose(node))
+            LT._field_map((;ctx...,chain=c),X,el;audit=false)
+        end
+        l,r = sample(-1),sample(1)
+        paired = LT.linked_radial_step(ctx,X,el,parent,faces;radial_order=2,products=true)
+        repeated = LT.linked_bdd_replay(p,chain,thermal,lower;args...,stride=1,workers=1,state=X,radial_order=2)
+        @test repeated.radial_order==2 && repeated.fresh==paired.fresh
+        @test repeated.check.r_identity<1e-8
+        @test paired.radial.order==2 && iszero(paired.transfer.amount)
+        @test abs(paired.currents.balance.collision_fresh)<1e-6
+        @test minimum(LT._field_positivity((paired.fresh.n,paired.fresh.p),1)) >= -1e-10
+        for key in (:r,:n,:p,:h,:U)
+            @test paired.fresh[key] ≈ (l.fresh[key]+r.fresh[key])/2 rtol=1e-10 atol=1e-12
+        end
+        for key in (:G,:Y,:L,:P)
+            @test paired.data[key] ≈ (l.data[key]+r.data[key])/2 rtol=1e-10
+        end
+        for key in (:current,:direct,:flux)
+            @test paired.currents[key] ≈ (l.currents[key]+r.currents[key])/2 atol=1e-7
+        end
+        @test paired.charge.profile ≈ (l.charge.profile+r.charge.profile)/2
+        @test paired.fresh.n != a.fresh.n
+        early = LT.linked_radial_step(ctx,paired.fresh,el,parent,faces;radial_order=2,average=true)
+        after = LT.linked_radial_step(ctx,paired.fresh,el,parent,faces;radial_order=2)
+        @test after.used===paired.fresh && after.used.U==early.used.U
+        @test after.data.G != early.data.G && after.data.Y != early.data.Y
+        @test after.charge.profile != early.charge.profile
+        for order in (-1,true,1.5,129)
+            @test_throws ArgumentError LT.linked_radial_step(ctx,X,el,parent,faces;radial_order=order)
+        end
         split = LT.linked_radial_step(ctx,X,el,parent,faces;average_input=true)
         @test split.data==a.data && split.charge==a.charge && split.used===X
         @test all(k->split.fresh[k]!=a.fresh[k],(:r,:n,:p,:h))

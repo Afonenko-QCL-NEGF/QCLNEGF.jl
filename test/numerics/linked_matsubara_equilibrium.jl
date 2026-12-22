@@ -338,6 +338,14 @@ end
         @test all(x->iszero(x.amount),replay.history)
         @test first(replay.history).current ≈ last(direct.history).current atol=1e-7
         @test replay.state.used.n ≈ direct.state.fresh.n rtol=1e-11
+        @test_throws ArgumentError advance(;radial_order=2,restart=trial)
+        radial_trial = (;trial...,radial_order=2)
+        @test_throws ArgumentError advance(;restart=radial_trial)
+        ring = advance(;steps=2,restart=radial_trial,radial_order=2)
+        @test ring.radial_order==2 && ring.physical_validation===:pending
+        @test first(ring.history).mode===:replay && last(ring.history).mode===:free
+        @test ring.state.used.n != replay.state.used.n
+        @test ring.state.check.r_identity<1e-8
         @test_throws ArgumentError advance(;stride=-1,restart=trial)
         @test_throws ArgumentError advance(;restart=(;trial...,mu=nextfloat(check.mu)))
     end

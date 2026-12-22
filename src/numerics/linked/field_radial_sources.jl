@@ -49,7 +49,7 @@ end
 
 """
     linked_radial_step(ctx, X, electrostatics, parent, faces; average=false,
-                       average_input=false, products=false, measure=nothing)
+                       average_input=false, products=false, measure=nothing, radial_order=0)
 
 Диагностическая свободная подстановка на мелкой узловой мере. Вход X
 уже задан на мелкой сетке. При `average=true` перед обращением обеих
@@ -57,6 +57,11 @@ end
 Использует те же узлы, площади, тепловые опоры и U. Возвращает `used`,
 новый `fresh`, заряд, токи и невязки обычного шага. Перенос заселённостей
 отключён, повторного решения нуля и физической приёмки нет.
+
+При `radial_order=1:128` обе линии, кинетики, потоки и заряд интегрируются
+внутри каждого дочернего участка по площади при его собственных r,n,p,h.
+Вершины фиксированы на заданных радиусах детей. `radial_order=0` сохраняет
+прежнюю узловую подстановку.
 
 При `products=true` в `radial.products` возвращаются вклады столкновений
 `Re tr(nP-pL)` по энергии и родителю в А/см² и их мощность в Вт/см²
@@ -67,7 +72,7 @@ end
 свежие источники, сохраняя разрешённые по узлам кинетики для измерений.
 """
 function linked_radial_step(ctx,X,electrostatics,parent,faces;average::Bool=false,
-        average_input::Bool=false,products::Bool=false,measure=nothing)
+        average_input::Bool=false,products::Bool=false,measure=nothing,radial_order=0)
     plan = _field_children(parent,faces)
     wk = plan.wk
     g = electrostatics.grids
@@ -88,10 +93,12 @@ function linked_radial_step(ctx,X,electrostatics,parent,faces;average::Bool=fals
     end
     grouped(a) = _field_radial_transfer(_field_radial_transfer(a,plan,true),plan,false)
     integrand = average_input ? grouped : identity
-    y = _field_map(ctx,used,electrostatics;fit=false,audit=false,measure,integrand)
+    rule = _field_ring_plan(ctx,g,radial_order)
+    y = _field_map(ctx,used,electrostatics;fit=false,audit=false,measure,integrand,radial=rule)
     moments(src) = _field_radial_products(ctx.p,ctx.w,plan,src,y.data)
     values = products ? (;used=moments(y.used),fresh=moments(y.fresh)) : nothing
     radial = (;average,average_input,products=values,faces=copy(faces),parent=copy(parent))
+    isnothing(rule) || (radial = (;radial...,order=rule.order))
     return (;y...,radial,physical_validation=:pending)
 end
 

@@ -76,7 +76,7 @@ end
     linked_matsubara_field(p, chain, thermal; thermal_energy, phonon_energy,
         electrostatics, stride, steps, seed, max_dress=210, free_steps=8,
         grid=:standard, workers=Threads.nthreads(:default), restart=nothing,
-        observe=identity, checkpoint=identity, free_state=nothing, free_record=nothing, start_record=nothing, zero_record=nothing, cell_charge=false)
+        observe=identity, checkpoint=identity, free_state=nothing, free_record=nothing, start_record=nothing, zero_record=nothing, cell_charge=false, radial_order=0)
 
 Продолжить проверенный результат [`linked_matsubara_equilibrium`](@ref)
 с двумя контурами в поле с периодическим Хартри. Целый знаковый
@@ -89,6 +89,13 @@ end
 последнего выполненного нулевого шага `q.step` до выбора входа поля.
 Шаг 0 означает исходную опору. Буферы доступны только для чтения
 на время вызова. Вызов возможен и при последующей блокировке поля.
+
+`radial_order=1:128` включает в поле квадратуру Гаусса по t=(k L₀)²
+в каждой ячейке с мерой Δt/(4π) на спин. Узлы вершин и тепловой нуль
+остаются исходными. Оба контура, обе кинетики, Пуассон и ток используют
+средние по ячейке при её собственных r,n,p,h. При `radial_order=0`
+действует прежний узловой метод. Для интегрального шага нет проверки
+вершинного тока и расширения спектра. Результат диагностический.
 
 При заданном `start_record(q)` первая выполненная подстановка передаёт
 доступные только для чтения `q.input` до подготовки, первичные плотности
@@ -157,7 +164,7 @@ end
 function linked_matsubara_field(p::LinkedProblem,chain,thermal;
         thermal_energy,phonon_energy,electrostatics,stride,steps,seed,max_dress=210,
         free_steps=8,grid=:standard,workers=Threads.nthreads(:default),restart=nothing,
-        observe=identity,checkpoint=identity,free_state=nothing,free_record=nothing,start_record=nothing,zero_record=nothing,cell_charge::Bool=false)
+        observe=identity,checkpoint=identity,free_state=nothing,free_record=nothing,start_record=nothing,zero_record=nothing,cell_charge::Bool=false,radial_order=0)
     all(x->x isa Int && x>0,(steps,max_dress,free_steps,workers)) && free_steps>=8 &&
         all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
             (thermal_energy,phonon_energy,seed)) || throw(ArgumentError("неверные параметры поля"))
@@ -167,10 +174,11 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     op = _matsubara_scattering(p,Ω,kT;grid)
     op.transfer.omega==thermal.omega && op.transfer.moment==thermal.moment ||
         throw(ArgumentError("изменена тепловая сетка"))
+    radial = _field_ring_plan((;p,chain,op),electrostatics.grids,radial_order)
     voltage = shift*rule.step
     resume = !isnothing(restart)
     lower = if resume
-        restart.rule==rule && restart.shift==shift &&
+        get(restart,:radial_order,0)===radial_order && restart.rule==rule && restart.shift==shift &&
             restart.potential==thermal.potential && restart.mu==thermal.mu &&
             restart.lower.passed && restart.lower.free_count>=8 ||
             throw(ArgumentError("изменились данные контрольной точки поля"))
@@ -180,6 +188,7 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
             observe=q->observe((;stage=:lower,q...)))
     end
     info = (;rule,shift,voltage,lower,resume)
+    isnothing(radial) || (info = (;info...,radial_order,physical_validation=:pending))
     empty = (;history=NamedTuple[],free_count=0,prepared=nothing)
     lower.passed || return (;info...,empty...,status=:zero_budget)
     ctx = _field_context(p,chain,thermal,op,rule,kT,shift,lower.used,H,workers)
@@ -199,14 +208,18 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     source = resume ? :prepared : bridge.free_zero.field_start
     first_map = isnothing(start_record) ? nothing :
         q->start_record((;source,step=1,mode=resume ? :replay : :prepare,rule,shift,q...))
-    save(x) = checkpoint((;rule,shift,thermal.potential,thermal.mu,lower,prepared=x))
-    window = _FieldWindow()
-    result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,window,free_state,free_record,first_map,checkpoint=save,
+    function save(x)
+        saved = (;rule,shift,thermal.potential,thermal.mu,lower,prepared=x)
+        checkpoint(isnothing(radial) ? saved : (;saved...,radial_order))
+    end
+    window = isnothing(radial) ? _FieldWindow() : nothing
+    result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,radial,window,free_state,free_record,first_map,checkpoint=save,
         observe=q->observe((;stage=:field,q...)))
-    measurement = _field_window_measure(ctx,window,electrostatics,result,free_steps)
+    measurement = isnothing(radial) ? _field_window_measure(ctx,window,electrostatics,result,free_steps) :
+        (;vertex=nothing,vertex_power=nothing,vertex_window=nothing)
     # Спектральная проверка не меняет ни одну итерацию или точку
     # рестарта. Сравнение обеих осей выполняется на последнем used.
-    mass = result.status in (:stationary,:unbalanced) ?
+    mass = isnothing(radial) && result.status in (:stationary,:unbalanced) ?
         _field_spectral_mass(ctx,result.state,kT;observe) : nothing
     out = (;info...,bridge,result...,measurement...,mass)
     if cell_charge
