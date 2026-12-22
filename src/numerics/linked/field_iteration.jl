@@ -34,9 +34,12 @@ function _field_record(state,step,mode,free_count,prediction)
         flux=first(currents.flux),currents.balance...,check,prediction,state.boundary)
 end
 
-function _field_preconditioner(ctx,state;joint=false)
-    t = _field_transfer(ctx,state.used)
-    model = _field_kinetic_matrix(ctx,state,t)
+function _field_preconditioner(ctx,state;joint=false,radial=nothing)
+    model = if isnothing(radial)
+        _field_kinetic_matrix(ctx,state,_field_transfer(ctx,state.used))
+    else
+        _field_ring_model(ctx,state,radial)
+    end
     # У разобщённых групп может быть несколько независимых нулей.
     # Вырождение дополнительной производной не меняет прямое уравнение.
     kinetic = try
@@ -123,7 +126,7 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
                     refresh = isnothing(pre) || step-refreshed>=(joint ? 16 : 64)
                     if refresh
                         mixing = nothing
-                        pre = _field_preconditioner(ctx,state;joint)
+                        pre = _field_preconditioner(ctx,state;joint,radial)
                         refreshed = step
                     end
                     (;Y,quality,peak,blocks) = _field_propose(ctx,state,pre,kernel)
@@ -133,7 +136,7 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
                         end
                         kernel = _field_elastic_kernel(ctx)
                         mixing = nothing
-                        refresh || (pre = _field_preconditioner(ctx,state;joint=true))
+                        refresh || (pre = _field_preconditioner(ctx,state;joint=true,radial))
                         refresh = true
                         refreshed = step
                         (;Y,quality,peak,blocks) = _field_propose(ctx,state,pre,kernel)

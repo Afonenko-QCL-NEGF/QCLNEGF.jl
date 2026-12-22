@@ -91,3 +91,24 @@ function _field_ring_plan(ctx,grids,order)
     ctx.p.wk==ctx.op.wk==grids.wᵏ || throw(ArgumentError("разные меры вершин и кинетик"))
     return _field_annular_rule(ctx.chain,grids.κ,grids.wᵏ,order)
 end
+
+function _field_ring_model(ctx,state,radial)
+    # Усредняем производную после распределения отклика по периодам.
+    # Доля контакта и его чувствительность зависят от одного радиуса.
+    # В каждом слагаемом полные L,P и свежие инжекции уже усреднены.
+    # Поэтому диагональная часть den одинакова на всех радиусах.
+    function model(chain)
+        localctx = (;ctx...,chain)
+        t = _field_transfer(localctx,state.used)
+        return _field_kinetic_matrix(localctx,state,t)
+    end
+    total = model(first(radial.blocks))
+    total.A .*= first(radial.weights)
+    total.mass .*= first(radial.weights)
+    for i in 2:radial.order
+        v = model(radial.blocks[i])
+        total.A .+= radial.weights[i] .* v.A
+        total.mass .+= radial.weights[i] .* v.mass
+    end
+    return total
+end

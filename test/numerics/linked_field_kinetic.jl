@@ -26,7 +26,7 @@ function direct(ctx,t)
     (;w,basis,scatter,workers) = ctx
     transfer = (n+p).*reshape(t,1,1,7,2)
     used = (;x...,n=n+transfer,p=p-transfer)
-    lo = LT._field_chain(chain,basis,w.lower,LT._field_full_sigma(used),U,w.step,w.stride,
+    lo = LT._field_chain(ctx.chain,basis,w.lower,LT._field_full_sigma(used),U,w.step,w.stride,
         workers;sources=LT._field_sources(used,w))
     G,H = lo.kinetics
     for A in (G,H), e in setdiff(axes(A.green,3),w.centre)
@@ -51,6 +51,35 @@ function unpack(m)
     n = length(m.den)
     return [abs(i-j)>m.band ? 0. : m.A[2m.band+1+i-j,j] for i in 1:n,j in 1:n]
 end
+@testset "Производная после интегрирования по радиусу" begin
+    # Две независимые цепи с разной дисперсией и общим источником.
+    # Сравниваем с разностью полных столкновений после интегрирования.
+    ctx = context(1,2)
+    d = [.015,.027,.014,.017,.024]
+    blocks = [(;chain...,diagonal=chain.diagonal .+ α .* d) for α in (-1.,.5)]
+    weights = [1/3,2/3]
+    radial = (;order=2,blocks,weights)
+    function integrated(t)
+        samples = [direct((;ctx...,chain=c),t) for c in blocks]
+        avg(f) = sum(weights[i]*f(samples[i]) for i in eachindex(samples))
+        fresh = (;n=avg(a->a[1].fresh.n),p=avg(a->a[1].fresh.p))
+        data = (;L=avg(a->a[1].data.L),P=avg(a->a[1].data.P))
+        state = (;used=samples[1][1].used,fresh,data)
+        return state,first(LT._field_drive(ctx,state)),avg(last)
+    end
+    state,_,_ = integrated(zeros(7,2))
+    m = LT._field_ring_model(ctx,state,radial)
+    centre = LT._field_kinetic_matrix(ctx,state,LT._field_transfer(ctx,x))
+    for u in ([.016sin(i+j^2) for i in 1:7,j in 1:2],fill(.003,7,2))
+        _,plus,b = integrated(u)
+        _,minus,c = integrated(-u)
+        v = vec(permutedims(u))
+        @test isapprox(unpack(m)*v,(minus-plus)/2;rtol=3e-11)
+        @test isapprox(dot(m.mass,v),(b-c)/2;rtol=3e-11)
+        @test !isapprox(unpack(centre)*v,(minus-plus)/2;rtol=1e-5)
+    end
+end
+
 @testset "Производная кинетической невязки и числа с двумя контактами" begin
     for stride in (-2,0,1), workers in (1,3)
         ctx = context(stride,workers)
