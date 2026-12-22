@@ -45,7 +45,7 @@ function _field_reduce(chain,basis,k,U,v,top)
         T[i,i] = 1.
     end
     T[:,r+1:r+2] .= Q'*sites
-    return (;Q=complex.(Q),V=complex.(V),d,T,M=complex.(Q'*H*V),h=complex.(Q'*H*Q),r)
+    return (;H,Q=complex.(Q),V=complex.(V),d,T,M=complex.(Q'*H*V),h=complex.(Q'*H*Q),r)
 end
 
 # У отдельного диапазона свои B и X, матрицы для обеих проекций и
@@ -107,6 +107,16 @@ function _field_marginal(c,z,σ)
     return B,X
 end
 
+# При почти ортогональном источнике сумма слагаемых квадратичной формы
+# может терять все разряды. След даёт оценку сверху для положительной A.
+function _field_injection(v,A)
+    f = real(dot(v,A,v))
+    weight = sum(i->abs(real(A[i,i])),axes(A,1))
+    abs(f)<64sqrt(eps(Float64))*weight*sum(abs2,v) || return f
+    b = Complex{BigFloat}.(v)
+    return Float64(real(dot(b,Complex{BigFloat}.(A),b)))
+end
+
 # Для левого и правого торцов в центр входят по одному скалярному
 # запаздывающему источнику и по одной интенсивности каждой кинетики.
 # У обеих строк одно и то же начало энергии и точный целый сдвиг.
@@ -138,7 +148,7 @@ function _field_feeds!(tape,src,chain,cache,a,stride,pad,side,trial,parts=nothin
                 f = 0.
                 if inside
                     A = p==1 ? src.n : src.p
-                    f = real(dot(trial,view(A,:,:,q),trial))
+                    f = _field_injection(trial,view(A,:,:,q))
                 end
                 isnothing(parts) || (parts[m] += chain.hop^2*f)
                 tape[p] = chain.hop^2*(contact*tape[p]+f)
@@ -314,7 +324,8 @@ function _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sour
                 cache = view(contacts,:,:,:,k)
                 if !cached
                     ws = _field_chain_workspace(c,nothing)
-                    _field_chain_cache!(ws,c,cache,z,S,k,pad,step,offset,start:stop)
+                    _field_chain_cache!(ws,c,cache,z,S,k,pad,step,offset,start:stop,
+                        nkin>0 && stride!=0 ? chain.frame : nothing)
                 else
                     ws = _field_chain_workspace(c,nkin)
                     src = isnothing(sources) ? nothing :
@@ -331,7 +342,23 @@ function _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sour
     return nothing
 end
 
-function _field_chain_cache!(ws,c,cache,z,S,k,pad,step,offset,rows)
+# При слабой передаче сквозь период вычитание модальных вкладов
+# портит как саму передачу, так и почти ортогональную ей инжекцию.
+# Берём две строки в физических координатах, без сопряжения.
+function _field_physical_contacts!(rows,H,Q,z,σ)
+    A = z*I-complex.(Matrix(H))
+    isnothing(σ) || (A .-= Q*σ*transpose(Q))
+    sites = zeros(ComplexF64,size(Q,1),2)
+    sites[1,1] = sites[end,2] = 1.
+    y = transpose(A) \ sites
+    r = size(Q,2)
+    mul!(view(rows,:,1:r),transpose(y),Q)
+    @views rows[:,r+1] .= y[1,:]
+    @views rows[:,r+2] .= y[end,:]
+    return rows
+end
+
+function _field_chain_cache!(ws,c,cache,z,S,k,pad,step,offset,rows,frame=nothing)
     (;B,right) = ws
     for l in rows
         e = l-offset
@@ -340,7 +367,15 @@ function _field_chain_cache!(ws,c,cache,z,S,k,pad,step,offset,rows)
         _field_marginal!(ws,c,t,σ)
         _field_inverse!(ws)
         _field_right!(right,B,c.T,c.r)
-        mul!(view(cache,:,:,l),transpose(view(c.T,:,c.r+1:c.r+2)),right)
+        rows2 = view(cache,:,:,l)
+        mul!(rows2,transpose(view(c.T,:,c.r+1:c.r+2)),right)
+        if !isnothing(frame)
+            i,j = c.r+1,c.r+2
+            if min(abs(rows2[1,j]),abs(rows2[2,i])) <
+                    64sqrt(eps(Float64))*max(abs(rows2[1,i]),abs(rows2[2,j]))
+                _field_physical_contacts!(rows2,c.H,frame,t,σ)
+            end
+        end
     end
 end
 

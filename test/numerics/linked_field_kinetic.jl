@@ -238,4 +238,27 @@ end
     @test norm(bad.n)==0 && bad.p==p
     @test n[1,1,1,1]!=0
 end
+@testset "Слабая передача между торцами и почти ортогональная инжекция" begin
+    # Положительная матрица ранга один. Точный результат равен s*δ².
+    s,δ,z = 2.0^-900,2.0^-31,1+.5im
+    A = s .* [1 z;conj(z) abs2(z)]
+    v = [-z+δ,1.]
+    @test LT._field_injection(v,A)==s*δ^2
+    @test LT._field_injection(v,zero(A))==0.
+    # Точная свёртка не должна скрывать отрицательную интенсивность.
+    A[2,2] -= s*eps()
+    @test LT._field_injection(v,A)==s*(δ^2-eps())
+    # Проверяем сжатую раму, комплексную Σ и разные направления.
+    H = SymTridiagonal(chain.diagonal[:,1],chain.links)
+    σ = LT._field_full_sigma(x)[:,:,3,1]
+    Q = chain.frame
+    rows = zeros(ComplexF64,2,4)
+    for t in (-14.0+0im,1.0+.2im)
+        LT._field_physical_contacts!(rows,H,Q,t,σ)
+        B = Complex{BigFloat}.(Q)
+        ref = inv(t*I-Complex{BigFloat}.(Matrix(H))-B*σ*transpose(B))
+        expected = ref[[1,end],:] * hcat(Q,Matrix(I,5,5)[:,[1,5]])
+        @test all(isapprox.(rows,expected;rtol=1e-11))
+    end
+end
 end
