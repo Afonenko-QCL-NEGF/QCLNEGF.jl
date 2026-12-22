@@ -132,5 +132,6 @@ include("spatial_selection.jl")
 
 include("bdd_panels.jl")
 include("bdd_tails.jl")
+include("bdd_window_bound.jl")
 
 end
