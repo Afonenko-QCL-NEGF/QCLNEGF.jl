@@ -94,7 +94,7 @@ function _annular_positive_orders(cell,ref,limits,rtol,poles,method,orders)
             if scalar<=1 && max(maximum(matrices),g,spectral,skew,prior.closure,a.closure,
                     rule.check)<=rtol
                 return (;a,n,error=(;diff,anchor,matrices,g,spectral,skew,rule.check,
-                    method,calls=length(rule.nodes)))
+                    method,calls=length(rule.nodes),poles))
             end
         end
         prior = a
