@@ -112,8 +112,9 @@ function _annular_contact_check(cell,pencil,t,ref)
     L,P = map(A->(H*A)*H',sources)
     seams = (cell.hop*imag(L[1,2]),cell.hop*imag(L[end-1,end]))
     inside(A) = view(A,2:size(A,1)-1,2:size(A,2)-1)
-    v = _annular_observables(cell,inside(G),inside(L),inside(P),seams,cell.energy)
-    return _resonance_norm(_resonance_scale(_resonance_sub(v,ref),(cell.hi-cell.lo)/2))
+    energy = cell.axis===:k2 ? cell.energy : cell.top-t
+    v = _annular_observables(cell,inside(G),inside(L),inside(P),seams,energy)
+    return _resonance_norm(_resonance_scale(_resonance_sub(v,ref),_annular_measure(cell)))
 end
 
 const _CONTACT_LIMITS = (;number=1.e-10,profile=1.e-10,current=1.e-6,spectrum=1.e-6,power=5.e-5)
@@ -217,10 +218,11 @@ function _annular_contacts(cell;orders=(8,12,16,24),atol=_CONTACT_LIMITS,
 end
 
 """
-    linked_annular_contacts(ctx, X, k, j; κ, orders=(8,12,16,24),
+    linked_annular_contacts(ctx, X, k, j; κ, axis=:k2, orders=(8,12,16,24),
         atol, matrix_rtol=1e-8, max_dimension=256, width=:rates)
 
-Локальный интеграл вещественной линии по площади кольца на входе БДД.
+Локальный интеграл вещественной линии по площади кольца на входе БДД
+или при `axis=:energy` по энергетической ячейке исходного радиуса.
 Центральный период целиком сохраняется. Оба плеча проецируются из узлов
 их стыков. Для внутренних полюсов `width=:rates` проверяет согласие ширин по
 двум наборам собственных векторов, `width=:eigen` использует мнимые
@@ -230,7 +232,7 @@ end
 в предел размерности матрицы `max_dimension`. Проверяйте `accepted`.
 
 `value` имеет единицы и меру [`linked_annular_reference`](@ref). В
-`matrices` возвращаются средние по кольцу `G,L,P` без веса площади,
+`matrices` возвращаются средние по выбранной оси `G,L,P` без веса ячейки,
 включая по одному узлу за обеими границами центрального периода.
 `error` содержит индикаторы изменения проекции до возврата на опору.
 Совпадение двух порядков не гарантирует обнаружения скрытой линии.
@@ -245,8 +247,9 @@ end
 даёт полное число узлов принятого порядка.
 При отказе `accepted=false`, `reason=:kinetic_skew`.
 """
-function linked_annular_contacts(ctx,X,k,j;κ,kwargs...)
-    cell = _annular_cell(ctx,X,k,j,κ,:k2)
+function linked_annular_contacts(ctx,X,k,j;κ,axis=:k2,kwargs...)
+    cell = _annular_cell(ctx,X,k,j,κ,axis)
     a = _annular_contacts(cell;kwargs...)
-    return (;a...,k,j,cell.lo,cell.hi,cell.energy)
+    lo,hi = _annular_bounds(cell)
+    return (;a...,k,j,lo,hi,cell.energy)
 end

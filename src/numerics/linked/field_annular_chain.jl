@@ -183,23 +183,30 @@ function _annular_integrate(ctx,cell,k,j;depth=24,radius=2.5,
 end
 
 """
-    linked_annular_reference(ctx, X, k, j; κ, max_dimension=2048, width=:rates)
+    linked_annular_reference(ctx, X, k, j; κ, axis=:k2, max_dimension=2048, width=:rates)
 
-Независимый интеграл по площади кольца на полной матрице конечной
+Независимый интеграл по одной оси на полной матрице конечной
 цепи. Требует устойчивого разложения и памяти порядка квадрата числа
 ячеек всей цепи. Сохраняет полюсы, обусловленность, невязку разложения
 и замыкание спектральной меры. Внутренние ширины проверяются по
 обеим кинетикам. `width=:eigen` воспроизводит исходную диагонализацию.
-Для локального контроля `axis=:k2`.
+По умолчанию интегрирует по площади кольца при заданной энергии.
+При `axis=:energy` интегрирует по энергии при заданном радиусе.
+Границы `lo,hi` и полюсы возвращаются в координатах выбранной оси.
 """
-function linked_annular_reference(ctx,X,k,j;κ,max_dimension=2048,width=:rates)
+function linked_annular_reference(ctx,X,k,j;κ,axis=:k2,max_dimension=2048,width=:rates)
     n,m = ctx.chain.periods,size(ctx.chain.frame,1)
     max_dimension isa Int && 0<n*m<=max_dimension ||
         throw(ArgumentError("превышен бюджет размерности матричной опоры"))
-    cell = _annular_cell(ctx,X,k,j,κ,:k2)
+    cell = _annular_cell(ctx,X,k,j,κ,axis)
     a = _annular_full(cell;width)
-    return (;a.value,a.poles,a.back,a.conditioning,a.closure,a.loss,k,j,cell.lo,cell.hi,cell.energy)
+    poles = axis===:k2 ? a.poles : cell.top .- a.poles
+    lo,hi = _annular_bounds(cell)
+    return (;a.value,poles,a.back,a.conditioning,a.closure,a.loss,k,j,lo,hi,cell.energy)
 end
+
+_annular_bounds(c) = c.axis===:k2 ? (c.lo,c.hi) : (c.top-c.hi,c.top-c.lo)
+_annular_measure(c) = c.axis===:k2 ? (c.hi-c.lo)/2 : c.hi-c.lo
 
 function _annular_full(cell;width=:rates)
     (;frame,blocks,hop,rates,d,lo,hi) = cell
@@ -229,16 +236,40 @@ end
 _annular_blocks(G,L,P) = (;G,L,P)
 _annular_blocks(G,L,P,L2,P2) = (;G,L,P,L2,P2)
 
+# При t = E₊ - E и (M - tI)G = I первый момент T = G X G† равен
+# ⟨(E - V/2)T⟩ = ((E₊ - V/2)I - M)⟨T⟩ + X⟨G†⟩.
+# В строках центрального периода M за пределами блока нужны только два
+# элемента -hop. Инжекция X локальна по периодам и постоянна в ячейке.
+function _annular_energy_power(cell,G,L,P)
+    (;blocks,rates,frame,hop,top,voltage,scale,p) = cell
+    mid = length(blocks)÷2+1
+    n,h = rates[mid]
+    B = (top-voltage/2)*I-blocks[mid]
+    rows = 2:size(G,1)-1
+    D = frame'*view(G,rows,rows)*frame
+    function moment(T,X)
+        Y = B*view(T,rows,rows)
+        @views Y[1,:] .+= hop.*T[1,rows]
+        @views Y[end,:] .+= hop.*T[end,rows]
+        return frame'*(Y*frame+frame*(X*D'))
+    end
+    value = real(dot(n,moment(P,h))-dot(h,moment(L,n)))
+    return scale*p.current_scale*p.energy_scale_eV*value
+end
+
 # Физические строки в порядке «левый сосед, центр целиком, правый сосед».
 # Среднее матриц не содержит вес площади, вклад в наблюдаемые содержит.
 function _annular_observe_average(cell,G,kinetics,avg)
-    (;hop,lo,hi,energy) = cell
+    (;hop,energy) = cell
     L,H = kinetics
     seams = (hop*imag(L[1,2]),hop*imag(L[end-1,end]))
     inside(A) = view(A,2:size(A,1)-1,2:size(A,2)-1)
     v = _annular_observables(cell,inside(G),inside(L),inside(H),seams,energy)
+    if cell.axis===:energy
+        v = (;v...,power=_annular_energy_power(cell,G,L,H))
+    end
     spectrum = im*(G-G')
     closure = norm(spectrum-L-H)/max(1.,norm(spectrum))
-    return (;value=_resonance_scale(v,(hi-lo)/2),avg.poles,avg.back,
+    return (;value=_resonance_scale(v,_annular_measure(cell)),avg.poles,avg.back,
         avg.conditioning,avg.loss,closure,matrices=_annular_blocks(G,kinetics...))
 end

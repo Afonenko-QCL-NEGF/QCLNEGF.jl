@@ -19,6 +19,58 @@ function contact_case(;periods=33,hop=-.065,stride=0)
     return (;p,chain,w),X,κ
 end
 
+@testset "Интеграл по энергии, два стыка и первый момент мощности" begin
+    rule = LT.gauss_rule(96)
+    missed = Float64[]
+    for stride in (-1,0,1)
+        ctx,X,κ = contact_case(;stride)
+        # Изменяем заполнение в соседних периодах, оставляя Γ положительной.
+        for i in axes(X.n,3)
+            X.n[:,:,i,:] .*= .35+.03i
+            X.p[:,:,i,:] .*= 1.65-.03i
+        end
+        k,j = 1,21
+        cell = LT._annular_cell(ctx,X,k,j,κ,:energy)
+        ref = LT.linked_annular_reference(ctx,X,k,j;κ,axis=:energy)
+        a = LT.linked_annular_contacts(ctx,X,k,j;κ,axis=:energy,orders=(22,26,30,31))
+        @test a.accepted && a.physical_validation===:pending
+        @test a.method===:contacts
+        @test a.lo≈cell.energy-ctx.w.step/2 && a.hi≈cell.energy+ctx.w.step/2
+        @test (a.lo,a.hi)==(ref.lo,ref.hi)
+        @test maximum(imag,ref.poles)<0
+        @test a.error.sampled.power<1.e-10
+        # Полная положительная квадратура с разными E в весе мощности.
+        area = mapreduce(LT._resonance_add,eachindex(rule.nodes)) do i
+            h = ctx.w.step
+            t = .5h*(1-rule.nodes[i])
+            LT._resonance_scale(LT._annular_sample(cell,t),.5h*rule.weights[i])
+        end
+        for key in keys(area)
+            @test norm(area[key]-a.value[key])<=LT._CONTACT_LIMITS[key]
+            @test area[key]≈ref.value[key] rtol=1.e-10 atol=1.e-12
+        end
+        @test a.value.power≈area.power rtol=1.e-8 atol=1.e-12
+        for name in (:G,:L,:P)
+            exact = sum(eachindex(rule.nodes)) do i
+                t = .5ctx.w.step*(1-rule.nodes[i])
+                (.5rule.weights[i]).*LT._annular_port_point(cell,t)[name]
+            end
+            @test a.matrices[name]≈exact rtol=1.e-8
+        end
+        # Подстановка E из середины нарушает проверяемый первый момент.
+        (;G,L,P) = a.matrices
+        A(X) = X[2:end-1,2:end-1]
+        middle = LT._annular_observables(cell,A(G),A(L),A(P),(0.,0.),cell.energy)
+        push!(missed,abs(area.power-ctx.w.step*middle.power))
+    end
+    @test maximum(missed)>1.e-12
+    ctx,X,κ = contact_case(;periods=3,stride=-1)
+    b = LT.linked_annular_contacts(ctx,X,2,1;κ,axis=:energy)
+    @test b.accepted && b.method===:full && b.lo<0<b.hi
+    @test_throws ArgumentError LT.linked_annular_contacts(ctx,X,1,1;κ,axis=:wrong)
+    @test_throws ArgumentError LT.linked_annular_reference(ctx,X,1,1;κ,axis=:wrong)
+end
+
 @testset "Оба контакта, интеграл и прямая подстановка" begin
     for stride in (-1,0,1)
         ctx,X,κ = contact_case(;stride)
