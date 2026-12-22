@@ -92,11 +92,53 @@ function _annular_contact_matrices(cell,sides,k)
 end
 
 function _annular_contact_integral(cell,pencil;width=:rates)
-    (;M,d,sources,rows,amplitudes) = pencil
-    avg = _annular_resolvent(M,d,Matrix{Float64}(I,size(M)),sources,rows,cell.lo,cell.hi;
+    E = Matrix{Float64}(I,size(pencil.M))
+    return _annular_contact_integral(cell,pencil,E,pencil.sources;width)
+end
+
+function _annular_contact_integral(cell,pencil,E,sources;width=:rates)
+    (;M,d,rows,amplitudes) = pencil
+    avg = _annular_resolvent(M,d,E,sources,rows,cell.lo,cell.hi;
         width,loss_rates=(sources[1],sources[2]))
     back(A) = amplitudes .* A .* transpose(amplitudes)
     return _annular_observe_average(cell,back(avg.G),map(back,avg.kinetics),avg)
+end
+
+# У слабосвязанного полюса w†(E N E†)w может потерять точность при
+# сложении. Сохраняем E и исходные блочные N, P до действия на каждый
+# собственный вектор. Центральный период не входит ни в одно из плеч.
+function _annular_contact_frame(cell,bases,k)
+    (;frame,rates) = cell
+    m,r = size(frame)
+    n = length(rates)
+    E = zeros(ComplexF64,m+2k,n*r)
+    columns(i) = (i-1)*r+1:i*r
+    E[k+1:k+m,columns(n÷2+1)] = frame
+    for (side,basis) in enumerate(bases)
+        rows = side==1 ? (1:k) : (m+k+1:m+2k)
+        for (j,i) in enumerate(basis.periods)
+            B = view(basis.W,(j-1)*m+1:j*m,1:k)
+            mul!(view(E,rows,columns(i)),B',frame)
+        end
+    end
+    return E
+end
+
+function _annular_contact_trial(cell,pencil,bases,k,width,limit)
+    try
+        return _annular_contact_integral(cell,pencil;width),false
+    catch ex
+        ex isa ArgumentError && width===:rates &&
+            length(cell.rates)*size(cell.frame,2)<=limit || rethrow()
+    end
+    E = _annular_contact_frame(cell,bases,k)
+    sources = _annular_period_sources(cell)
+    # Прежняя и отложенная конгруэнции должны описывать одну задачу.
+    for (rate,src) in zip(sources,pencil.sources)
+        norm((E*rate)*E'-src)<=1.e-11*max(norm(src),norm(rate),floatmin(Float64)) ||
+            throw(ArgumentError("не совпали источники контактной проекции"))
+    end
+    return _annular_contact_integral(cell,pencil,E,sources;width),true
 end
 
 # Независимый контроль между узлами. В полном операторе используется
@@ -183,11 +225,13 @@ function _annular_contacts(cell;orders=(8,12,16,24),atol=_CONTACT_LIMITS,
     ref = _annular_sample(cell,t)
     previous = err = nothing
     rejected = Int[]
+    period_sources = Int[]
+    previous_period = false
     reason = :order
     for k in steps
         pencil = _annular_contact_matrices(cell,sides,k)
-        a = try
-            _annular_contact_integral(cell,pencil;width)
+        a,period = try
+            _annular_contact_trial(cell,pencil,bases,k,width,max_dimension)
         catch ex
             ex isa Union{ArgumentError,LinearAlgebra.SingularException} || rethrow()
             # Не сопоставляем разные стороны пропущенного порядка.
@@ -195,24 +239,27 @@ function _annular_contacts(cell;orders=(8,12,16,24),atol=_CONTACT_LIMITS,
             push!(rejected,k)
             reason = :decomposition
             previous = nothing
-            err = (;rejected)
+            err = (;rejected,period_sources)
             continue
         end
+        period && push!(period_sources,k)
         if !isnothing(previous)
             diff = _resonance_norm(_resonance_sub(a.value,previous.value))
             matrices = map(_annular_distance,a.matrices,previous.matrices)
             sampled = _annular_contact_check(cell,pencil,t,ref)
-            err = (;diff,matrices,sampled,rejected)
+            err = (;diff,matrices,sampled,rejected,period_sources)
             reason = :order
             if max(_resonance_score(diff,limits),_resonance_score(sampled,limits))<=1 &&
                     max(a.closure,previous.closure)<=matrix_rtol &&
                     _annular_contact_guard(cell,a,previous,matrices,matrix_rtol)
-                probe = checked(a,k,err,:contacts,nothing)
+                fallback = period || previous_period ? :period_sources : nothing
+                probe = checked(a,k,err,:contacts,fallback)
                 probe.accepted && return probe
                 reason,err = probe.reason,probe.error
             end
         end
         previous = a
+        previous_period = period
     end
     return direct(reason,last(steps),err,previous)
 end
@@ -229,8 +276,14 @@ end
 Центральный период целиком сохраняется. Оба плеча проецируются из узлов
 их стыков. Для внутренних полюсов `width=:rates` проверяет согласие ширин по
 двум наборам собственных векторов, `width=:eigen` использует мнимые
-части собственных значений. Сравниваются два соседних успешных порядка
-и прямая подстановка между узлами. После отказа разложения сравнение
+части собственных значений. При отказе разложения с `width=:rates`
+повторяем тот же порядок с исходными инжекциями периодов, если число
+их столбцов помещается в `max_dimension`. Если для принятой пары
+контактных проекций потребовался такой возврат, то
+`fallback=:period_sources`. В `error.period_sources` перечислены
+порядки с успешным повторным разложением.
+Сравниваются два соседних успешных порядка и прямая подстановка
+между узлами. После отказа обеих форм сравнение
 начинается заново. Исчерпав порядки, используем полную опору, если она помещается
 в предел размерности матрицы `max_dimension`. Проверяйте `accepted`.
 

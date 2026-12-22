@@ -4,6 +4,76 @@ import QCLNEGF.LinkedTransport as LT
 
 include("../support/linked_annular_contacts.jl")
 
+@testset "Инжекции всех периодов до и после контактной проекции" begin
+    for stride in (-1,1), axis in (:k2,:energy)
+        ctx,X,κ = contact_case(;periods=9,stride)
+        cell = LT._annular_cell(ctx,X,1,3,κ,axis)
+        # У дополнительных инжекций нет вклада в ширину.
+        extra = (;n=2X.n,p=3X.p)
+        t = LT._annular_extra(cell,ctx.w,1,3,extra)
+        bases = map(i->LT._annular_contact_basis(t,i,7),(1,2))
+        sides = map(b->LT._annular_contact_projection(t,b),bases)
+        for k in (3,7)
+            p = LT._annular_contact_matrices(t,sides,k)
+            E = LT._annular_contact_frame(t,bases,k)
+            A = LT._annular_period_sources(t)
+            @test size(E)==(2+2k,18)
+            @test length(A)==length(p.sources)==4
+            for (R,S) in zip(A,p.sources)
+                @test E*R*E'≈S rtol=1.e-12
+            end
+            @test norm(conj(E)*A[1]*transpose(E)-p.sources[1])>1.e-6
+            a = LT._annular_contact_integral(t,p)
+            b = LT._annular_contact_integral(t,p,E,A)
+            @test b.closure<1.e-10
+            for key in keys(a.matrices)
+                @test a.matrices[key]≈b.matrices[key] rtol=1.e-10
+            end
+            for key in keys(a.value)
+                @test norm(a.value[key]-b.value[key])<=LT._CONTACT_LIMITS[key]
+            end
+        end
+    end
+end
+
+@testset "Ширина слабой моды меньше округления второй моды" begin
+    ctx,X,κ = contact_case(;periods=3,hop=0.)
+    t = LT._annular_cell(ctx,X,1,21,κ,:k2)
+    Q = [1. 1.;-1. 1.]/sqrt(2.)
+    N = Matrix(Diagonal(ComplexF64[2.e-20,.0625]))
+    P = Matrix(Diagonal(ComplexF64[6.e-20,.0625]))
+    Z = zeros(ComplexF64,2,2)
+    rates = [(Z,Z),(N,P),(Z,Z)]
+    # В координатах обе диагонали и обе связи матрицы ширин
+    # совпадают вплоть до бита. В исходной раме потери разделимы.
+    h = t.hi-t.lo
+    B = Matrix{ComplexF64}((h/2)*I+.5im*Q*(N+P)*Q')
+    cell = (;t...,frame=Q,d=ones(2),rates,blocks=[Z-I,B,Z-2I])
+    bases = ((;W=ComplexF64[0 1;1 0],periods=1:1,amplitude=1.),
+             (;W=Matrix{ComplexF64}(I,2,2),periods=3:3,amplitude=1.))
+    sides = map(b->LT._annular_contact_projection(cell,b),bases)
+    p = LT._annular_contact_matrices(cell,sides,2)
+    @test_throws ArgumentError LT._annular_contact_integral(cell,p)
+    @test_throws ArgumentError LT._annular_contact_trial(cell,p,bases,2,:rates,5)
+    a,used = LT._annular_contact_trial(cell,p,bases,2,:rates,6)
+    @test used && a.closure<1.e-10
+    ref = LT._annular_full(cell)
+    for key in keys(a.matrices)
+        @test a.matrices[key]≈ref.matrices[key] rtol=1.e-10
+    end
+    # Явные интегралы двух лоренцевых линий с центром на h/2.
+    for (i,L) in enumerate((a.matrices.L,a.matrices.P))
+        expected = map(1:2) do j
+            width = real(N[j,j]+P[j,j])
+            4atan(h/width)*real(rates[2][i][j,j])/(h*width)
+        end
+        @test Q'*L[2:3,2:3]*Q≈Diagonal(expected) atol=1.e-9
+    end
+    # Несогласованный источник нельзя исправить перестановкой умножений.
+    bad = (;cell...,rates=[(Z,Z),(N,2P),(Z,Z)])
+    @test_throws ArgumentError LT._annular_contact_trial(bad,p,bases,2,:rates,6)
+end
+
 @testset "Интеграл по энергии, два стыка и первый момент мощности" begin
     rule = LT.gauss_rule(96)
     missed = Float64[]
