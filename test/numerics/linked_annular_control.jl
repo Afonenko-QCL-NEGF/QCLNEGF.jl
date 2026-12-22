@@ -121,6 +121,13 @@ end
     @test total.power≈m.balance.used atol=1.e-12
     k,j = 1,4
     ref = LT.linked_annular_reference(ctx,X,k,j;κ)
+    @test !hasproperty(ref,:integral)
+    matrix = LT.linked_annular_reference(ctx,X,k,j;κ,matrices=true)
+    (;G,L,P) = matrix.integral
+    @test im*(G-G') ≈ L+P rtol=1.e-11
+    @test w.step/(2π*p.wk[k])*(L+P) ≈ ref.value.spectrum rtol=1.e-11
+    @test p.spin_degeneracy*w.step/(2π*p.target_dimless)*real(tr(L)) ≈ ref.value.number
+    @test min(eigmin(Hermitian(L)),eigmin(Hermitian(P)))>=-1.e-12
     # Неодинаковые инжекции слева и справа. Полная матрица
     # на старых узлах против прямой квадратуры на серединах.
     different = deepcopy(X)

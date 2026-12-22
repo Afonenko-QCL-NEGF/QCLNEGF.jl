@@ -84,6 +84,8 @@ include("field_cell_charge.jl")
 include("field_ring_average.jl")
 export linked_radial_sources, linked_radial_step
 include("field_radial_sources.jl")
+export linked_radial_lines, linked_radial_weights, linked_radial_vertex, linked_radial_product
+include("field_radial_vertex.jl")
 include("field_annular_resolvent.jl")
 include("field_annular_gauss.jl")
 include("field_annular_poles.jl")

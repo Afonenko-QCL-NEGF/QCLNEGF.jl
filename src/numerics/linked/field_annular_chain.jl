@@ -176,14 +176,17 @@ function _annular_integrate(ctx,cell,k,j;depth=24,radius=2.5,
 end
 
 """
-    linked_annular_reference(ctx, X, k, j; κ, max_dimension=2048)
+    linked_annular_reference(ctx, X, k, j; κ, max_dimension=2048, matrices=false)
 
 Независимый интеграл по площади кольца на полной матрице конечной
 цепи. Требует устойчивого разложения и памяти порядка квадрата числа
 ячеек всей цепи. Сохраняет полюсы, обусловленность, невязку разложения
 и замыкание спектральной меры. Для локального контроля `axis=:k2`.
+При `matrices=true` дополнительно возвращает в `integral` матрицы G, L, P
+центрального периода в модальной раме с весом dt/(4π) на один спин.
+В них нет шага энергии и перевода в физические единицы.
 """
-function linked_annular_reference(ctx,X,k,j;κ,max_dimension=2048)
+function linked_annular_reference(ctx,X,k,j;κ,max_dimension=2048,matrices::Bool=false)
     n,m = ctx.chain.periods,size(ctx.chain.frame,1)
     max_dimension isa Int && 0<n*m<=max_dimension ||
         throw(ArgumentError("превышен бюджет размерности матричной опоры"))
@@ -212,6 +215,10 @@ function linked_annular_reference(ctx,X,k,j;κ,max_dimension=2048)
     v = _annular_observables(cell,G,inside(L),inside(H),seams,energy)
     spectrum = im*(avg.G-avg.G')
     closure = norm(spectrum-L-H)/max(1.,norm(spectrum))
-    return (;value=_resonance_scale(v,(hi-lo)/2),avg.poles,avg.back,
+    result = (;value=_resonance_scale(v,(hi-lo)/2),avg.poles,avg.back,
         avg.conditioning,closure,k,j,lo,hi,energy)
+    matrices || return result
+    project(B) = ((hi-lo)/(4π)).*(frame'*inside(B)*frame)
+    integral = (;G=project(avg.G),L=project(L),P=project(H))
+    return (;result...,integral)
 end
