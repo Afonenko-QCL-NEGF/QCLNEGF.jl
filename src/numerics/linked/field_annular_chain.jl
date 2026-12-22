@@ -245,8 +245,8 @@ function _annular_period_sources(cell)
     return sources
 end
 
-function _annular_full(cell;width=:rates)
-    (;frame,blocks,hop,d,lo,hi) = cell
+function _annular_full_pencil(cell)
+    (;frame,blocks,hop,d) = cell
     n,m = length(blocks),length(d)
     M = zeros(ComplexF64,n*m,n*m)
     sources = _annular_period_sources(cell)
@@ -260,7 +260,12 @@ function _annular_full(cell;width=:rates)
     end
     E = kron(Matrix{Float64}(I,n,n),frame)
     start = (n÷2)*m
-    avg = _annular_resolvent(M,repeat(d,n),E,sources,start:start+m+1,lo,hi;
+    return (;M,d=repeat(d,n),E,sources,rows=start:start+m+1)
+end
+
+function _annular_full(cell;width=:rates)
+    (;M,d,E,sources,rows) = _annular_full_pencil(cell)
+    avg = _annular_resolvent(M,d,E,sources,rows,cell.lo,cell.hi;
         width,loss_rates=(sources[1],sources[2]))
     return _annular_observe_average(cell,avg.G,avg.kinetics,avg)
 end

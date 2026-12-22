@@ -112,7 +112,7 @@ function _annular_rate_poles!(C,H,rates,λ,V,W,Z,lo,hi,conditioning)
     return poles,(;method=:rates,count,refined,gap,change,identity=defect/scale)
 end
 
-function _annular_resolvent(M,d,E,rates,rows,lo,hi; width=:rates,loss_rates=rates)
+function _annular_decomposition(M,d,E,rates,rows,lo,hi; width=:rates,loss_rates=rates)
     width in (:rates,:eigen) || throw(ArgumentError("неизвестный способ расчёта ширины"))
     n,m = size(E)
     n==length(d) && size(M)==(n,n) && !isempty(rows) &&
@@ -141,9 +141,16 @@ function _annular_resolvent(M,d,E,rates,rows,lo,hi; width=:rates,loss_rates=rate
         back<=1.e-11 && conditioning*eps(Float64)<1.e-7 ||
             throw(ArgumentError("неустойчивое уточнение матрицы кольца"))
     end
-    g,K = _annular_factors(poles,lo,hi)
     Y = s[rows] .* V[rows,:]
-    G = (Y .* transpose(g)) * (W[:,rows] .* transpose(s[rows]))
+    T = W[:,rows] .* transpose(s[rows])
+    return (;poles,loss,back,conditioning,Y,T,Z)
+end
+
+function _annular_resolvent(M,d,E,rates,rows,lo,hi; width=:rates,loss_rates=rates)
+    (;poles,loss,back,conditioning,Y,T,Z) =
+        _annular_decomposition(M,d,E,rates,rows,lo,hi;width,loss_rates)
+    g,K = _annular_factors(poles,lo,hi)
+    G = (Y .* transpose(g)) * T
     # Одно и то же усреднение на обеих кинетиках, без восстановления
     # второй матрицы из первой и без масштабирования следа.
     kinetics = map(rates) do A
