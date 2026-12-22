@@ -17,6 +17,7 @@ function area_step_tests(p,chain,args,check,lower)
     @test_throws ArgumentError advance(;area_stencil=7)
     @test_throws ArgumentError advance(;limiter=:other)
     @test_throws ArgumentError advance(;limiter=:continuous,interpolation=:linear)
+    @test_throws ArgumentError advance(;thermal_scattering=:bad)
     seed=advance()
     @test !hasproperty(seed,:limiter) && !hasproperty(seed.fresh,:limiter)
     smooth=advance(;limiter=:continuous)
@@ -27,6 +28,12 @@ function area_step_tests(p,chain,args,check,lower)
     resumed=advance(;restart=smooth.fresh,limiter=:continuous,mode=:free)
     @test resumed.fresh.limiter===:continuous && resumed.metrics.roots==0
     @test resumed.used.n==smooth.fresh.n && resumed.used.p==smooth.fresh.p
+    fast=advance(;thermal_scattering=:real)
+    @test fast.thermal_scattering===:real
+    @test fast.fresh.n≈seed.fresh.n rtol=1e-11
+    @test fast.fresh.p≈seed.fresh.p rtol=1e-11
+    @test fast.data==seed.data && fast.fresh.U==seed.fresh.U
+    @test fast.metrics.psd>=-1e-10 && fast.metrics.kms<=1e-10
     r,n,k=p.r,seed.rule.length,p.nk
     storage,a=area_buffer(r,n,k,4)
     apply(;kw...)=advance(;area_order=2,storage,restart=seed.fresh,kw...)
@@ -43,6 +50,11 @@ function area_step_tests(p,chain,args,check,lower)
     @test settled.limiter===settled.fresh.limiter===:continuous
     @test abs(settled.metrics.I-1.)<1e-10
     target,held=area_buffer(r,n,k,4)
+    paired=apply(;limiter=:continuous,restart=smooth.fresh,storage=target,thermal_scattering=:real)
+    @test paired.thermal_scattering===:real && paired.fresh.limiter===:continuous
+    @test paired.data==settled.data && paired.fresh.U==settled.fresh.U
+    @test held[:fresh_n]≈a[:fresh_n] rtol=1.e-11
+    @test held[:fresh_p]≈a[:fresh_p] rtol=1.e-11
     previous_smooth=(;settled.fresh...,storage.get,order=2)
     @test_throws ArgumentError apply(;storage=target,restart=previous_smooth,mode=:free)
     check_smooth=apply(;storage=target,restart=previous_smooth,mode=:free,limiter=:continuous)
@@ -99,10 +111,18 @@ function area_step_tests(p,chain,args,check,lower)
     for α in (0.,-1.,1.5,true,NaN,Inf)
         @test_throws ArgumentError mixed(;width_mix=α)
     end
+    @test_throws ArgumentError test(;restart=input,options...,thermal_scattering=:real)
+    faststore,f=area_buffer(r,n,k,4)
     previous=deepcopy(a)
     for α in (.5,.25)
         state=mixed(;width_mix=α)
         @test state.width_mix===α
+        fast=mixed(;width_mix=α,storage=faststore,thermal_scattering=:real)
+        @test fast.thermal_scattering===:real && fast.width_mix===α
+        @test f[:fresh_n]≈b[:fresh_n] rtol=1.e-11
+        @test f[:fresh_p]≈b[:fresh_p] rtol=1.e-11
+        @test fast.metrics.psd>=-1e-10 && fast.metrics.kms<=1e-10
+        @test fast.data==state.data && fast.fresh.U==state.fresh.U
         @test state.metrics.kms<=1e-10 && state.metrics.psd>=-1e-10
         @test abs(state.metrics.I-1.)<1e-10 && state.metrics.rP<=1e-9
         expected=(1-α)*(a[:n]+a[:p])+α*(a[:fresh_n]+a[:fresh_p])

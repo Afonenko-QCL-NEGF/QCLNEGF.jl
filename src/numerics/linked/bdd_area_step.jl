@@ -28,7 +28,8 @@ function _area_one!(store,ctx,op,sub,kT,root,nodes,j,workers)
         _field_injection_axes(X.n,X.p,sub.y,workers)
     end
     state=(;X...,root.U,root.mu)
-    result=_bdd_causal_update(ctx,op,part,kT,state,workers,:free)
+    method = root.roots>0 ? get(ctx,:thermal_scattering,:direct) : :direct
+    result=_bdd_causal_update(ctx,op,part,kT,state,workers,:free;thermal_scattering=method)
     store.put(:fresh_n,j,0,result.fresh.n)
     store.put(:fresh_p,j,0,result.fresh.p)
     return (;result.data,result.metrics)

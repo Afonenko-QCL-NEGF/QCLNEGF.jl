@@ -12,7 +12,7 @@ end
 
 # Тепловой корень меняет заполнение, но не ширину. Перед свободным
 # шагом обе фактические инжекции из предыдущей подстановки неприкосновенны.
-function _bdd_causal_update(ctx,op,rule,kT,state,workers,mode)
+function _bdd_causal_update(ctx,op,rule,kT,state,workers,mode;thermal_scattering=:direct)
     (;chain,basis,el) = ctx
     (;r,n,p,h,U,mu) = state
     w = _field_split_weights(rule,mu,kT,0)
@@ -37,7 +37,11 @@ function _bdd_causal_update(ctx,op,rule,kT,state,workers,mode)
         norm(direct-root.profile,1)<=1e-10 ||
             error("плотность кинетики не воспроизвела тепловой корень")
     end
-    sources = _field_energy_inject(op,w,rule,mu,kT,lo,workers)
+    sources = if thermal_scattering===:real
+        _bdd_thermal_inject(op,w,rule,mu,kT,lo,workers)
+    else
+        _field_energy_inject(op,w,rule,mu,kT,lo,workers)
+    end
     fresh = (;sources.n,sources.p,U,mu)
     chk = _field_energy_defect(fresh.n,fresh.p,w)
     wn = _field_norm_ratio(X.n,fresh.n,ctx.p.wk)
@@ -95,7 +99,7 @@ end
         electrostatics,stride,grid=:standard,workers=Threads.nthreads(:default),
         subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,
         area_order=0,area_rule=:gauss,area_stencil=5,storage=nothing,
-        width_mix=1.0,limiter=:dyadic)
+        width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic)
 
 Исследовательская подстановка в нулевом поле. Из проверенной нижней
 линии БДД строится одна непрерывная ширина и обе причинные линии.
@@ -138,6 +142,10 @@ T,D,I,FA имеют размер координата × кольцо в еди�
 `:n,:p` предыдущего входа. Обе дисперсии строятся заново по выпуклой
 комбинации ширин. После этого μ и U определяются как обычно. Смесь
 не переносится в свободную подстановку. По умолчанию доля равна 1.
+Для теплового корня можно выбрать `thermal_scattering=:real`. В этом
+режиме после двух кинетик проверяется тепловая связь L и P. Обе свежие
+инжекции вычисляются за одно применение ядра к вещественной симметричной
+матрице L+P. При `:free` разрешён только обычный вариант `:direct`.
 В результате `used` и `fresh` при квадратуре содержат общие U и
 обновлённый μ в `fresh`. Остальные матрицы находятся в новом буфере.
 Число и L¹ считаются после интегрирования, для матричных невязок
@@ -149,12 +157,14 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         thermal_energy,phonon_energy,electrostatics,stride,grid=:standard,
         workers=Threads.nthreads(:default),subdivisions=1,mode=:neutral,
         interpolation=:linear,restart=nothing,area_order=0,area_rule=:gauss,area_stencil=5,
-        storage=nothing,width_mix=1.0,limiter=:dyadic)
+        storage=nothing,width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic)
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) &&
         interpolation in (:linear,:hermite5) && all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
         (thermal_energy,phonon_energy)) || throw(ArgumentError("параметры причинного шага"))
     _bdd_check_limiter(interpolation,restart,limiter)
+    (thermal_scattering===:direct || (mode===:neutral && thermal_scattering===:real)) ||
+        throw(ArgumentError("общая свёртка доступна только при тепловой подготовке"))
     width_mix isa Float64 && (area_order!==0 || width_mix==1.) ||
         throw(ArgumentError("смешивание Γ требует общей квадратуры"))
     if area_order===0
@@ -171,14 +181,15 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
     op = _matsubara_scattering(p,Ω,kT;grid)
     op.transfer.omega==thermal.omega && op.transfer.moment==thermal.moment ||
         throw(ArgumentError("изменена тепловая сетка"))
-    ctx = (;p,chain,basis=_field_frame(chain),el=electrostatics)
+    ctx = (;p,chain,basis=_field_frame(chain),el=electrostatics,thermal_scattering)
     if area_order!==0
         result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
             workers,area_rule,area_stencil,width_mix;limiter)
-        return _bdd_mark_limiter(result,limiter)
+    else
+        seed = (;lower=lower.used,h,U=thermal.potential,thermal.mu)
+        rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation,limiter)
+        result=_bdd_causal_update(ctx,op,rule,kT,state,workers,mode;thermal_scattering)
     end
-    seed = (;lower=lower.used,h,U=thermal.potential,thermal.mu)
-    rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation,limiter)
-    result=_bdd_causal_update(ctx,op,rule,kT,state,workers,mode)
-    return _bdd_mark_limiter(result,limiter)
+    result=_bdd_mark_limiter(result,limiter)
+    return thermal_scattering===:direct ? result : (;result...,thermal_scattering)
 end

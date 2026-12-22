@@ -16,8 +16,8 @@ end
     # Внутри диапазона энергии смежны, рабочие матрицы общие для диапазона.
     slots = _matsubara_resolvent_workers(workers,nk*ne)
     N._production_worker_ranges!(nk*ne,slots;nested=true) do _,lo,hi
-        tmp = Matrix{ComplexF64}(undef,nz,r)
-        block = Matrix{ComplexF64}(undef,nz,nz)
+        tmp = Matrix{eltype(Q)}(undef,nz,r)
+        block = Matrix{eltype(Q)}(undef,nz,nz)
         for row in lo:hi
             k,e = cld(row,ne),mod1(row,ne)
             mul!(tmp,Q,G[:,:,e,k])
@@ -107,11 +107,11 @@ end
     n,nk = size(S,3),size(S,4)
     pad = maximum(p.shifts)
     N._production_worker_ranges!(n,min(n,workers);nested=true) do _,lo,hi
-        tmp = zeros(ComplexF64,nz,r)
-        block = zeros(ComplexF64,nz,nz)
+        tmp = zeros(eltype(Q),nz,r)
+        block = zeros(eltype(Q),nz,nz)
         probe = similar(P)
         faces = zeros(Float64,size(P,1),nk)
-        F = zeros(ComplexF64,r,r)
+        F = zeros(eltype(Q),r,r)
         for e in lo:hi
             if !isempty(P)
                 for k in 1:nk
