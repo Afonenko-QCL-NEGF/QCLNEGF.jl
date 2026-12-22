@@ -92,11 +92,11 @@ end
 end
 
 function _field_cells_zero_run(ctx,thermal,X,electrostatics,kT;
-        observe=identity,observe_zero=identity,observe_cells=identity)
+        observe=identity,observe_zero=identity,observe_cells=identity,zero_record=nothing)
     zero = (;ctx...,w=(;ctx.w...,stride=0,voltage=0.))
     setup = _field_zero_cell_plan(zero,kT,observe)
     if isnothing(setup)
-        trial = _field_zero_run(ctx,thermal,X,electrostatics;observe=observe_zero)
+        trial = _field_zero_run(ctx,thermal,X,electrostatics;zero_record,observe=observe_zero)
         return trial,(;status=:unresolved,reason=:extension,history=NamedTuple[])
     end
     history = NamedTuple[]
@@ -108,7 +108,7 @@ function _field_cells_zero_run(ctx,thermal,X,electrostatics,kT;
         H[] = next
         return nothing
     end
-    trial = _field_zero_run(ctx,thermal,X,electrostatics;observe=observe_zero,measure)
+    trial = _field_zero_run(ctx,thermal,X,electrostatics;zero_record,observe=observe_zero,measure)
     first = findfirst(row->row.status!==:conditional,history)
     reason = !isnothing(first) ? history[first].reason : length(history)!=6 ? :incomplete :
         !trial.bridge.free_zero.numerical_passed ? :numerical : :ok

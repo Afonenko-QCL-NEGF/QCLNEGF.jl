@@ -76,7 +76,7 @@ end
     linked_matsubara_field(p, chain, thermal; thermal_energy, phonon_energy,
         electrostatics, stride, steps, seed, max_dress=210, free_steps=8,
         grid=:standard, workers=Threads.nthreads(:default), restart=nothing,
-        observe=identity, checkpoint=identity, free_state=nothing, free_record=nothing, cell_charge=false)
+        observe=identity, checkpoint=identity, free_state=nothing, free_record=nothing, start_record=nothing, zero_record=nothing, cell_charge=false)
 
 Продолжить проверенный результат [`linked_matsubara_equilibrium`](@ref)
 с двумя контурами в поле с периодическим Хартри. Целый знаковый
@@ -84,6 +84,20 @@ end
 падение понижает энергию электрона вправо. Все энергии, включая
 начальную ширину `seed`, в E₀. В уравнениях нет η. Плотность в долях
 листа, ток в А/см², мощность в Вт/см² за период.
+
+Вызов `zero_record(q)` получает `q.anchor`, `q.used`, `q.fresh` и номер
+последнего выполненного нулевого шага `q.step` до выбора входа поля.
+Шаг 0 означает исходную опору. Буферы доступны только для чтения
+на время вызова. Вызов возможен и при последующей блокировке поля.
+
+При заданном `start_record(q)` первая выполненная подстановка передаёт
+доступные только для чтения `q.input` до подготовки, первичные плотности
+`q.occupied`, `q.empty`, диагональ верхней линии `q.upper` в координатах
+(ячейка, энергия, кольцо) на центральной полосе, заряд `q.raw` и полный
+результат `q.state`. Источник `q.source` равен `:fresh` после успешного нуля,
+`:anchor` при диагностике с опоры, `:prepared` при первом шаге рестарта.
+Буферы доступны до возврата из вызова. Если переход в поле заблокирован,
+вызова нет. Признак источника сам по себе не подтверждает второй старт.
 
 При заданном `free_record(step, state, final)` каждый свободный шаг передаёт
 использованный вход `state.used`, свежий результат `state.fresh` и матрицы
@@ -143,7 +157,7 @@ end
 function linked_matsubara_field(p::LinkedProblem,chain,thermal;
         thermal_energy,phonon_energy,electrostatics,stride,steps,seed,max_dress=210,
         free_steps=8,grid=:standard,workers=Threads.nthreads(:default),restart=nothing,
-        observe=identity,checkpoint=identity,free_state=nothing,free_record=nothing,cell_charge::Bool=false)
+        observe=identity,checkpoint=identity,free_state=nothing,free_record=nothing,start_record=nothing,zero_record=nothing,cell_charge::Bool=false)
     all(x->x isa Int && x>0,(steps,max_dress,free_steps,workers)) && free_steps>=8 &&
         all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
             (thermal_energy,phonon_energy,seed)) || throw(ArgumentError("неверные параметры поля"))
@@ -171,9 +185,9 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     ctx = _field_context(p,chain,thermal,op,rule,kT,shift,lower.used,H,workers)
     start = _field_initial(lower.used,H,thermal.potential,ctx.w)
     trial,cells = if cell_charge
-        _field_cells_zero_run(ctx,thermal,start,electrostatics,kT;observe)
+        _field_cells_zero_run(ctx,thermal,start,electrostatics,kT;observe,zero_record)
     else
-        _field_zero_run(ctx,thermal,start,electrostatics),nothing
+        _field_zero_run(ctx,thermal,start,electrostatics;zero_record),nothing
     end
     bridge = trial.bridge
     observe((;stage=:bridge,bridge...))
@@ -182,9 +196,12 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
         return cell_charge ? (;stop...,cell_charge=(;zero=cells,field=nothing)) : stop
     end
     X = resume ? restart.prepared : trial.next
+    source = resume ? :prepared : bridge.free_zero.field_start
+    first_map = isnothing(start_record) ? nothing :
+        q->start_record((;source,step=1,mode=resume ? :replay : :prepare,rule,shift,q...))
     save(x) = checkpoint((;rule,shift,thermal.potential,thermal.mu,lower,prepared=x))
     window = _FieldWindow()
-    result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,window,free_state,free_record,checkpoint=save,
+    result = _field_iterate(ctx,X,electrostatics,steps;resume,free_steps,window,free_state,free_record,first_map,checkpoint=save,
         observe=q->observe((;stage=:field,q...)))
     measurement = _field_window_measure(ctx,window,electrostatics,result,free_steps)
     # Спектральная проверка не меняет ни одну итерацию или точку

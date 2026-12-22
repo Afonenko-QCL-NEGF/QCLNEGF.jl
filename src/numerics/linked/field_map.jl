@@ -247,7 +247,7 @@ function _field_free_checks(ctx,used,fresh,data,test)
 end
 
 function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,window=nothing,
-        measure=nothing,integrand=identity)
+        measure=nothing,integrand=identity,first_map=nothing)
     isnothing(window) || (!fit && audit) || error("регистрация только на свободном шаге")
     monitor = !isnothing(window) && window.reason===:ok
     (;p,chain,basis,w,workers) = ctx
@@ -255,11 +255,18 @@ function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,w
     lo = _field_chain(chain,basis,w.lower,S,X.U,w.step,w.stride,workers;
         sources=_field_sources(X,w),fit,monitor)
     hi = _field_chain(chain,basis,w.upper,X.h,X.U,w.step,w.stride,workers;monitor)
-    return _field_map_result(ctx,X,electrostatics,lo,hi;fit,previous,audit,window,measure,integrand)
+    return _field_map_result(ctx,X,electrostatics,lo,hi;fit,previous,audit,window,measure,integrand,first_map)
 end
 
-function _field_map_result(ctx,X,electrostatics,lo,hi;fit,previous,audit,window,measure,integrand)
+function _field_map_result(ctx,X,electrostatics,lo,hi;fit,previous,audit,window,measure,integrand,first_map=nothing)
     (;p,chain,w) = ctx
+    # Подготовка может изменить обе плотности на месте. До неё нужны
+    # исходные заполнения и профиль при том же напряжении на период.
+    initial = if !isnothing(first_map)
+        raw = _field_density(p,w,lo,hi)
+        (;input=X,raw,occupied=lo.kinetics[1].density[:,w.centre,:],
+            empty=lo.kinetics[2].density[:,w.centre,:],upper=hi.diagonal[:,w.centre,:])
+    end
     used,charge,transfer = _field_prepare(p,w,X,lo,hi,fit)
     U,gauss = _field_poisson(electrostatics,used.U,p.target_dimless,charge.profile)
     new,jump_error,boundary = _field_fresh(ctx,lo,hi,integrand)
@@ -269,6 +276,7 @@ function _field_map_result(ctx,X,electrostatics,lo,hi;fit,previous,audit,window,
     errors = _field_stationary(ctx,used,fresh,data,previous)
     check = audit ? _field_free_checks(ctx,used,fresh,data) : nothing
     state = (;used,fresh,charge,transfer,gauss,currents,data,errors,check,jump_error,boundary)
+    isnothing(first_map) || first_map((;initial...,state))
     isnothing(window) || _field_window_capture!(window,ctx,state,lo,hi)
     isnothing(measure) || measure(ctx,state,lo)
     return state

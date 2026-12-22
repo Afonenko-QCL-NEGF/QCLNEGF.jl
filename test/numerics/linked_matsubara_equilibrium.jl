@@ -102,7 +102,12 @@ end
             args.electrostatics.grids)
         @test advance(;max_dress=1,stride=-1).status===:zero_budget
         @test !LT._field_zero_dissipative(fill(1e-30im,1,1))
-        direct = advance()
+        starts = NamedTuple[]
+        fromzero = NamedTuple[]
+        direct = advance(;start_record=q->push!(starts,q),zero_record=q->push!(fromzero,q))
+        @test only(fromzero).anchor===only(starts).input
+        @test only(fromzero).step==length(direct.bridge.free_zero.history)
+        @test only(starts).source===:anchor && only(starts).mode===:prepare
         alternative = advance(;initial=alt,cell_charge=true)
         @test !hasproperty(direct,:cell_charge)
         @test isnothing(alternative.cell_charge.field)
@@ -154,6 +159,34 @@ end
             direct.lower.used,h,2)
         X = LT._field_initial(direct.lower.used,h,check.potential,ctx.w)
         base = LT._field_map(ctx,X,electrostatics)
+        @testset "Фактический вход до подготовки" begin
+            e=only(starts)
+            @test e.step==1 && e.input==X && e.shift==direct.shift && e.rule==direct.rule
+            @test e.state.transfer.amount==first(direct.history).amount
+            @test e.state.errors.r_sigma==first(direct.history).r_sigma
+            @test size(e.occupied)==size(e.empty)==size(e.upper)==(p.nz,e.rule.length,p.nk)
+            @test LT._field_zero_next(free,base,X)===X
+            @test_throws ArgumentError LT._field_zero_next((;passed=true,field_start=:anchor),base,X)
+            # Успешный выбор проверяется как ветвь на реальном предложении,
+            # независимо от непрошедшего физического критерия этого теста.
+            good=(;passed=true,field_start=:fresh)
+            proposed=LT._field_zero_next(good,base,X)
+            @test proposed===base.fresh && proposed!=X
+            c=LT._field_context(p,centred,check,op,direct.rule,thermal_energy,direct.shift,
+                direct.lower.used,h,2)
+            v=LT._field_map(c,X,electrostatics;fit=false)
+            @test v.charge==e.raw
+            @test isapprox(sum(e.raw.profile),e.raw.number;atol=1.e-14)
+            direct_number=sum(sum(e.occupied[:,:,k])*p.wk[k] for k in 1:p.nk)*
+                p.spin_degeneracy*e.rule.step/(2π*p.target_dimless)
+            @test direct_number≈e.raw.direct_number atol=1e-12
+            fresh_inputs=NamedTuple[]
+            result=LT._field_iterate(c,proposed,electrostatics,1;first_map=q->push!(fresh_inputs,q))
+            @test only(fresh_inputs).input===proposed && only(fresh_inputs).state===result.state
+            @test only(fresh_inputs).raw==LT._field_map(c,proposed,electrostatics;fit=false).charge
+            @test_throws ErrorException LT._field_iterate(c,X,electrostatics,1;
+                first_map=q->error("ошибка записи"))
+        end
         actual = LT._field_map(ctx,base.fresh,electrostatics;previous=base.data)
         first_free = first(free.history)
         @test all(k->getproperty(first_free,k)==getproperty(actual.errors,k),keys(actual.errors))
@@ -282,9 +315,15 @@ end
         trial = (;direct.rule,direct.shift,check.potential,check.mu,direct.lower,
             prepared=direct.state.used)
         captured,records = [],[]
-        replay = advance(;steps=2,restart=trial,cell_charge=true,
+        empty!(starts)
+        empty!(fromzero)
+        replay = advance(;steps=2,restart=trial,cell_charge=true,start_record=q->push!(starts,q),
+            zero_record=q->push!(fromzero,q),
             free_record=(step,q,last)->push!(records,(step,copy(q.data.G),copy(q.fresh.n),last)),
             free_state=(step,used,final)->push!(captured,(step,copy(used.n),final)))
+        @test only(fromzero).step==length(replay.bridge.free_zero.history)
+        @test only(starts).source===:prepared && only(starts).mode===:replay
+        @test only(starts).input===trial.prepared && only(starts).state.used===trial.prepared
         @test only(records)==(2,replay.state.data.G,replay.state.fresh.n,true)
         @test only(captured)==(2,replay.state.used.n,true)
         @test replay.resume && replay.status===:drift && replay.free_count==0

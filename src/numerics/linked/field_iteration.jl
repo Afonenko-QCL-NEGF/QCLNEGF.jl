@@ -66,7 +66,7 @@ function _field_check_input(ctx,X)
 end
 
 function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,observe=identity,
-        checkpoint=identity,window=nothing,free_state=nothing,free_record=nothing)
+        checkpoint=identity,window=nothing,free_state=nothing,free_record=nothing,first_map=nothing)
     steps isa Int && steps>=1 && free_steps isa Int && free_steps>=8 || throw(ArgumentError("неверное число шагов поля"))
     _field_check_input(ctx,X)
     previous = nothing
@@ -82,7 +82,7 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
         replay = resume && step==1
         mode = replay ? :replay : free ? :free : :prepare
         state = _field_map(ctx,X,electrostatics;fit=!free,previous,audit=free && !replay,
-            window=mode===:free ? window : nothing)
+            window=mode===:free ? window : nothing,first_map=step==1 ? first_map : nothing)
         score = _field_score(state)
         isfinite(score) || error("нечисловая невязка поля")
         pass = mode===:free && _field_equations(state)

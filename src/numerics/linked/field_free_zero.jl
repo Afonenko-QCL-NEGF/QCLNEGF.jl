@@ -135,7 +135,13 @@ function _zero_summary(initial,history)
         first_failure=first_error.reason,first_numerical_failure,first_charge_failure)
 end
 
-function _field_zero_run(ctx,thermal,X,electrostatics;observe=identity,measure=nothing)
+function _field_zero_next(report,state,X)
+    report.field_start===(report.passed ? :fresh : :anchor) ||
+        throw(ArgumentError("неверный источник входа поля"))
+    return report.passed ? state.fresh : X
+end
+
+function _field_zero_run(ctx,thermal,X,electrostatics;observe=identity,measure=nothing,zero_record=nothing)
     w = (;ctx.w...,stride=0,voltage=0.)
     zero = (;ctx...,w)
     state = _field_map(zero,X,electrostatics;fit=false,audit=true,measure)
@@ -156,9 +162,11 @@ function _field_zero_run(ctx,thermal,X,electrostatics;observe=identity,measure=n
             observe(row)
         end
     end
+    # Отпечатки исходной опоры и последнего нулевого шага нужны до выбора.
+    isnothing(zero_record) || zero_record((;step=length(history),anchor=X,state.used,state.fresh))
     free_zero = _zero_summary(initial,history)
     bridge = (;anchor...,free_zero)
-    return (;bridge,next=free_zero.passed ? state.fresh : X)
+    return (;bridge,next=_field_zero_next(free_zero,state,X))
 end
 
 _field_bridge(ctx,thermal,X,electrostatics) =
