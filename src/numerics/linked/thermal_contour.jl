@@ -59,7 +59,7 @@ end
 # Пространственные пары храним в одном треугольнике. Перестановка
 # индексов не сопрягает запаздывающую матрицу. Группу нулевого сдвига
 # сразу складываем с рассеянием на примесях и сплаве.
-function _contour_plan(op,rule,z,μ,kT)
+function _contour_plan(op,rule,z,μ,kT;workrows=length(z))
     (;pad,step) = rule
     n,nk,ng = rule.length,length(op.wk),length(op.shifts)
     nz = size(op.frame,1)
@@ -86,7 +86,7 @@ function _contour_plan(op,rule,z,μ,kT)
         minus[j,g] = .5-t[g]*(f[pad+j-shifts[g]]-.5)
     end
     return (;C,pairs,shifts,plus,minus,t,Q=complex.(op.frame),P=complex.(op.probes),
-        work=Array{ComplexF64}(undef,length(z),nk,length(pairs)))
+        work=Array{ComplexF64}(undef,workrows,nk,length(pairs)))
 end
 
 @views function _contour_lift!(plan,G,workers)

@@ -191,7 +191,10 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     isnothing(radial) || (info = (;info...,radial_order,physical_validation=:pending))
     empty = (;history=NamedTuple[],free_count=0,prepared=nothing)
     lower.passed || return (;info...,empty...,status=:zero_budget)
-    ctx = _field_context(p,chain,thermal,op,rule,kT,shift,lower.used,H,workers)
+    # При проверке KMS два буфера разбиваются на L, P и вещественный
+    # скачок. Длина не меньше двух запасов оставляет внутренний участок.
+    tile = isnothing(radial) ? rule.length : _field_radial_tile(rule.length,rule.pad)
+    ctx = _field_context(p,chain,thermal,op,rule,kT,shift,lower.used,H,workers;tile)
     start = _field_initial(lower.used,H,thermal.potential,ctx.w)
     trial,cells = if cell_charge
         _field_cells_zero_run(ctx,thermal,start,electrostatics,kT;observe,zero_record)

@@ -9,12 +9,12 @@ function _field_reference(thermal,z,B,zero)
     return h
 end
 
-function _field_context(p,chain,thermal,op,rule,kT,stride,S,H,workers)
+function _field_context(p,chain,thermal,op,rule,kT,stride,S,H,workers;tile=rule.length)
     stride isa Int && -rule.length<stride<rule.length ||
         throw(ArgumentError("неверный сдвиг периода"))
     w = _field_split_weights(rule,thermal.mu,kT,stride)
     basis = _field_frame(chain)
-    scatter = _field_scatter_plan(op,rule,w.lower,thermal.mu,kT)
+    scatter = _field_scatter_plan(op,rule,w.lower,thermal.mu,kT;tile)
     cutoff = min(Float64(π),2rule.y*rule.step/rule.tau)
     disp = _field_dispersion_plan(length(w.lower),rule.y;cutoff)
     G = _field_chain(chain,basis,w.lower,S,thermal.potential,rule.step,0,workers;projected_only=true).green

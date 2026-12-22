@@ -70,6 +70,31 @@ end
     state,_,_ = integrated(zeros(7,2))
     m = LT._field_ring_model(ctx,state,radial)
     centre = LT._field_kinetic_matrix(ctx,state,LT._field_transfer(ctx,x))
+    packed = LT._field_ring_band(ctx,state,radial,nothing)
+    @test packed.mass==m.mass && packed.den==m.den && packed.band==m.band
+    @test length(packed.A.values)==sum(abs(i-j)<=m.band for i in 1:14,j in 1:14)
+    @test all(LT._field_coefficient(packed.A,i,j,m.band)==m.A[2m.band+1+i-j,j]
+        for j in 1:14 for i in max(1,j-m.band):min(14,j+m.band))
+    plain = LT._field_factor(ctx,m)
+    pre = LT._field_preconditioner(ctx,state;joint=true,radial)
+    @test plain.B==pre.kinetic.B
+    sizes = LT.linked_field_radial_workspace(7,2,3,1,5,2)
+    @test sizes.original_band==sizeof(packed.A.values)+sizeof(packed.A.offsets)
+    @test sizes.lu_band==sizeof(pre.kinetic.B)
+    @test sizes.row_work==2*8*(2m.band+1)
+    @test sizes.tile_rows==13
+    @test LT.linked_field_radial_workspace(960,26,64,-35,21,8).tile_rows==384
+    @test_throws ArgumentError LT.linked_field_radial_workspace(7,2,3,7,5,2)
+    rhs = first(LT._field_drive(ctx,state))
+    @test LT._field_solve(pre.kinetic,rhs)==LT._field_solve(plain,rhs)
+    # Повторное построение обязано переписывать и углы, и прежние числа.
+    fill!(pre.kinetic.A.values,NaN)
+    fill!(pre.kinetic.B,NaN)
+    new = LT._field_preconditioner(ctx,state;joint=true,radial,previous=pre)
+    @test new.kinetic.A===pre.kinetic.A && new.kinetic.B===pre.kinetic.B
+    @test LT._field_solve(new.kinetic,rhs)==LT._field_solve(plain,rhs)
+    @test_throws DimensionMismatch LT._field_factor(ctx,m;storage=m.A)
+    @test_throws ArgumentError LT._FieldBand(2,2)
     for u in ([.016sin(i+j^2) for i in 1:7,j in 1:2],fill(.003,7,2))
         _,plus,b = integrated(u)
         _,minus,c = integrated(-u)
@@ -198,7 +223,12 @@ end
     @test all(isapprox(q,a+.75*(y-a);rtol=3e-14) for (a,y,q) in zip(X,trial,Y))
     @test stats.clipped==0 && stats.coeff==[1.]
     for _ in 1:3
+        prior = length(hist.trial)==2 ? (hist.residual[1],hist.trial[1]) : nothing
         Z,updated = LT._field_trial!(hist,Y,trial,1;depth=2)
+        if !isnothing(prior)
+            @test hist.residual[end]===prior[1] && hist.trial[end]===prior[2]
+            @test (prior[1],prior[2])==LT._field_mix_input(Y,trial,hist.scale,.75)
+        end
         @test length(hist.trial)==2 && sum(updated.coeff)≈1.
         @test all(isapprox(q,y;rtol=1e-8) for (q,y) in zip(Z,trial))
         Y = Z

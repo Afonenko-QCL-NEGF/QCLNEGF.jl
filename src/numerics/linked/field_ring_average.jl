@@ -112,3 +112,27 @@ function _field_ring_model(ctx,state,radial)
     end
     return total
 end
+
+# В задаче подготовки не создаём вторую полную полосу при переходе
+# к следующему радиусу. Старый предиктор далее использовать нельзя.
+function _field_ring_band(ctx,state,radial,previous)
+    n = length(ctx.w.centre)*ctx.p.nk
+    width = maximum(ctx.scatter.shifts)+(ctx.chain.periods÷2)*abs(ctx.w.stride)
+    b = min(n-1,(width+1)*ctx.p.nk-1)
+    packed = isnothing(previous) ? _FieldBand(n,b) : previous.A
+    mass = zeros(n)
+    den = zeros(n)
+    for i in 1:radial.order
+        localctx = (;ctx...,chain=radial.blocks[i])
+        weight = radial.weights[i]
+        t = _field_transfer(localctx,state.used)
+        m = _field_kinetic_matrix(localctx,state,t;packed,weight,add=i>1)
+        if i==1
+            den .= m.den
+            mass .= weight .* m.mass
+        else
+            mass .+= weight .* m.mass
+        end
+    end
+    return (;A=packed,den,mass,band=b)
+end

@@ -34,16 +34,17 @@ function _field_record(state,step,mode,free_count,prediction)
         flux=first(currents.flux),currents.balance...,check,prediction,state.boundary)
 end
 
-function _field_preconditioner(ctx,state;joint=false,radial=nothing)
+function _field_preconditioner(ctx,state;joint=false,radial=nothing,previous=nothing)
+    reuse = isnothing(radial) || isnothing(previous) ? nothing : previous.kinetic
     model = if isnothing(radial)
         _field_kinetic_matrix(ctx,state,_field_transfer(ctx,state.used))
     else
-        _field_ring_model(ctx,state,radial)
+        _field_ring_band(ctx,state,radial,reuse)
     end
     # У разобщённых групп может быть несколько независимых нулей.
     # Вырождение дополнительной производной не меняет прямое уравнение.
     kinetic = try
-        _field_factor(ctx,model)
+        _field_factor(ctx,model;storage=isnothing(reuse) ? nothing : reuse.B)
     catch err
         _field_singular(err) || rethrow()
         nothing
@@ -118,15 +119,15 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
                 peak = 0.
                 refresh = false
                 if step>10
-                    if isnothing(kernel) && _field_joint(state.errors,history)
+                    entering = isnothing(kernel) && _field_joint(state.errors,history)
+                    if entering
                         kernel = _field_elastic_kernel(ctx)
-                        pre = nothing
                     end
                     joint = !isnothing(kernel)
-                    refresh = isnothing(pre) || step-refreshed>=(joint ? 16 : 64)
+                    refresh = entering || isnothing(pre) || step-refreshed>=(joint ? 16 : 64)
                     if refresh
                         mixing = nothing
-                        pre = _field_preconditioner(ctx,state;joint,radial)
+                        pre = _field_preconditioner(ctx,state;joint,radial,previous=pre)
                         refreshed = step
                     end
                     (;Y,quality,peak,blocks) = _field_propose(ctx,state,pre,kernel)
@@ -136,7 +137,7 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
                         end
                         kernel = _field_elastic_kernel(ctx)
                         mixing = nothing
-                        refresh || (pre = _field_preconditioner(ctx,state;joint=true,radial))
+                        refresh || (pre = _field_preconditioner(ctx,state;joint=true,radial,previous=pre))
                         refresh = true
                         refreshed = step
                         (;Y,quality,peak,blocks) = _field_propose(ctx,state,pre,kernel)

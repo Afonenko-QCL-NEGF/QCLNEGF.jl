@@ -1,8 +1,9 @@
 # Одни ковариации, меры и сдвиги для обеих кинетик и дисперсии.
 # При ненулевом поле транспонирование в общем случае меняет G.
 # Передаём полную матрицу двумя эрмитовыми частями только на верхнем контуре.
-function _field_scatter_plan(op,rule,z,μ,kT)
-    p = _contour_plan(op,rule,z,μ,kT)
+function _field_scatter_plan(op,rule,z,μ,kT;tile=rule.length)
+    tile isa Int && tile>0 || throw(ArgumentError("неверная длина участка свёртки"))
+    p = _contour_plan(op,rule,z,μ,kT;workrows=min(tile,rule.length)+2rule.pad)
     length(z)==rule.length+2rule.pad || throw(DimensionMismatch("запас обеих границ"))
     return (;p...,odd=similar(p.work))
 end
@@ -159,6 +160,33 @@ function _field_scatter(plan,op,G,H,kind,workers)
     size(G)==(r,r,n+2maximum(plan.shifts),nk) && (isnothing(H) || size(G)==size(H)) ||
         throw(DimensionMismatch("источники и рабочий контур"))
     S = Array{ComplexF64}(undef,r,r,n,nk)
+    pad = maximum(plan.shifts)
+    tile = size(plan.work,1)-2pad
+    size(plan.odd)==size(plan.work) && 0<tile<=n || throw(DimensionMismatch("буферы свёртки"))
+    if tile==n
+        _field_scatter_part!(S,plan,op,G,H,kind,rate,workers)
+    else
+        # Каждый участок читает по pad значений с двух сторон. Только
+        # внутренние строки записываются один раз, с теми же весами.
+        for first in 1:tile:n
+            last = min(first+tile-1,n)
+            m = last-first+1+2pad
+            function block(x)
+                _,k,l = size(x)
+                return reshape(view(vec(x),1:m*k*l),m,k,l)
+            end
+            active = (;plan...,work=block(plan.work),odd=block(plan.odd))
+            rows = first:last+2pad
+            target = view(S,:,:,first:last,:)
+            a = isnothing(H) ? nothing : view(H,:,:,rows,:)
+            _field_scatter_part!(target,active,op,view(G,:,:,rows,:),a,kind,rate,workers)
+        end
+    end
+    all(isfinite,S) || error("нечисловая свёртка в поле")
+    return S
+end
+
+function _field_scatter_part!(S,plan,op,G,H,kind,rate,workers)
     for imaginary in (false,true)
         _field_lift!(plan,G,plan.work,imaginary,workers)
         iszero(rate) && _field_lift!(plan,H,plan.odd,imaginary,workers)
@@ -166,6 +194,5 @@ function _field_scatter(plan,op,G,H,kind,workers)
         _field_lower!(S,plan,op,G,imaginary,workers)
         kind===:upper || break
     end
-    all(isfinite,S) || error("нечисловая свёртка в поле")
     return S
 end

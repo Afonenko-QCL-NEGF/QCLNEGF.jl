@@ -14,11 +14,12 @@ function _field_history(X)
     return _FieldMix(Vector{ComplexF64}[],Vector{ComplexF64}[],zeros(0,0),scale)
 end
 
-function _field_mix_input(X,Y,scale,blend)
+function _field_mix_input(X,Y,scale,blend;buffers=nothing)
     r,_,n,nk = size(X.r)
     a = 3n*nk*(r*(r+1)÷2)
-    v = Vector{ComplexF64}(undef,a+length(X.h)+length(X.U))
-    d = similar(v)
+    m = a+length(X.h)+length(X.U)
+    d,v = isnothing(buffers) ? ntuple(_->Vector{ComplexF64}(undef,m),2) : buffers
+    length(d)==length(v)==m && d!==v || throw(DimensionMismatch("буферы истории поля"))
     t = 0
     for (m,(x,y)) in enumerate(((X.r,Y.r),(X.n,Y.n),(X.p,Y.p)))
         for k in 1:nk, q in 1:n, j in 1:r, i in 1:j
@@ -90,13 +91,13 @@ function _field_clip!(X,workers)
 end
 
 function _field_trial!(history,X,Y,workers;depth=10,blend=.75)
-    d,v = _field_mix_input(X,Y,history.scale,blend)
     a = history.gram
+    buffers = nothing
     if length(history.trial)>=depth
-        popfirst!(history.trial)
-        popfirst!(history.residual)
+        buffers = (popfirst!(history.residual),popfirst!(history.trial))
         a = a[2:end,2:end]
     end
+    d,v = _field_mix_input(X,Y,history.scale,blend;buffers)
     push!(history.trial,v)
     push!(history.residual,d)
     n = length(history.trial)

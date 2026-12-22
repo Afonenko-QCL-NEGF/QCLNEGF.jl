@@ -112,13 +112,13 @@ end
     q = e-first(w.centre)+1
     if 1<=q<=n
         j = (q-1)*nk+k
-        A[2band+1+i-j,j] += vals[1]
+        _field_add!(A,i,j,band,vals[1])
     end
     for side in 1:2, m in axes(t.fraction,1)
         a = q+(2side-3)*m*w.stride
         if 1<=a<=n
             j = (a-1)*nk+k
-            A[2band+1+i-j,j] += vals[side+1]*t.fraction[m,side,e,k]
+            _field_add!(A,i,j,band,vals[side+1]*t.fraction[m,side,e,k])
         end
     end
 end
@@ -139,7 +139,7 @@ function _field_mass(ctx,t)
     return vec(mass)
 end
 
-@views function _field_kinetic_matrix(ctx,state,t)
+@views function _field_kinetic_matrix(ctx,state,t;packed=nothing,weight=1.,add=false)
     (;p,w,scatter,op,workers) = ctx
     (;used,fresh,data) = state
     nk,n = p.nk,length(w.centre)
@@ -147,10 +147,12 @@ end
     W = _field_vertex_weights(scatter,op)
     radius = size(t.fraction,1)
     band = min(n*nk-1,(maximum(scatter.shifts)+radius*abs(w.stride)+1)*nk-1)
-    A = zeros(3band+1,n*nk)
+    A = isnothing(packed) ? zeros(3band+1,n*nk) : packed
+    _field_check_band(A,n*nk,band)
     den = zeros(n*nk)
     # Отрицательная производная Tr[(Fⁿ−Sⁿ)Gᵖ−(Fᵖ−Sᵖ)Gⁿ].
     N._production_worker_ranges!(n*nk,min(workers,n*nk);nested=true) do _,lo,hi
+        row = isnothing(packed) ? A : zeros(2band+1)
         X = Vector{ComplexF64}(undef,size(W,1))
         Z = similar(X)
         rhs = similar(X)
@@ -164,10 +166,11 @@ end
             total .= gn.+gp
             scale = p.spin_degeneracy*p.wk[k]*w.step*p.current_scale/(2π)
             den[i] = scale*real(dot(gamma,total))
-            A[2band+1,i] = den[i]
+            isnothing(packed) || fill!(row,0.)
+            _field_add!(row,i,i,band,den[i])
             extra .= fresh.n[:,:,q,k].+fresh.p[:,:,q,k].-gamma
             shift = ntuple(a->scale*real(dot(extra,view(t.V,:,:,a,e,k))),3)
-            _field_distribute!(A,i,band,t,e,k,w,shift,nk)
+            _field_distribute!(row,i,band,t,e,k,w,shift,nk)
             _field_project!(X,scatter,total,work)
             total .= gp.-gn
             _field_project!(Z,scatter,total,work)
@@ -182,10 +185,11 @@ end
                     j in w.centre || continue
                     for l in 1:nk
                         h = _field_contract(W[:,l,k,g],rhs,V[:,:,l,j])
-                        _field_distribute!(A,i,band,t,j,l,w,h,nk)
+                        _field_distribute!(row,i,band,t,j,l,w,h,nk)
                     end
                 end
             end
+            isnothing(packed) || _field_save_row!(A,row,i,weight,add)
         end
     end
     return (;A,den,mass=_field_mass(ctx,t),band)
@@ -194,15 +198,21 @@ end
 # Обращение (A c; m' 0) без плотной полосы от граничной строки.
 # Нормировка w действует на строки. Снимаем один нуль, прибавляя
 # единицу к диагонали, а затем исключаем две неизвестные явно.
-function _field_factor(ctx,model)
+function _field_factor(ctx,model;storage=nothing)
     (;A,den,mass,band) = model
     n = length(den)
-    size(A)==(3band+1,n) && length(mass)==n && 0<band<n ||
+    _field_check_band(A,n,band)
+    length(mass)==n && 0<band<n ||
         throw(DimensionMismatch("полоса кинетической производной"))
-    B = copy(A)
+    B = if isnothing(storage)
+        zeros(3band+1,n)
+    else
+        size(storage)==(3band+1,n) && storage!==A || throw(DimensionMismatch("повторная LU"))
+        fill!(storage,0.)
+    end
     w = abs.(den)
     for j in 1:n, i in max(1,j-band):min(n,j+band)
-        w[i] = max(w[i],abs(A[2band+1+i-j,j]))
+        w[i] = max(w[i],abs(_field_coefficient(A,i,j,band)))
     end
     # В пустом хвосте ширина может строго обнулиться. Уравнение
     # предиктора тогда вырождается в 0=0. Оставляем нулевую поправку,
@@ -210,7 +220,7 @@ function _field_factor(ctx,model)
     empty_rows = findall(iszero,w)
     w[empty_rows] .= 1.
     for j in 1:n, i in max(1,j-band):min(n,j+band)
-        B[2band+1+i-j,j] /= w[i]
+        B[2band+1+i-j,j] = _field_coefficient(A,i,j,band)/w[i]
     end
     B[2band+1,empty_rows] .= 1.
     c = similar(den)
@@ -242,7 +252,7 @@ function _field_solve(B,rhs,target=0.)
     @. y += z*a-g*b
     r = c.*b .- rhs
     for j in 1:n, i in max(1,j-band):min(n,j+band)
-        r[i] += A[2band+1+i-j,j]*y[j]
+        r[i] += _field_coefficient(A,i,j,band)*y[j]
     end
     error = norm(r)/max(norm(rhs),1e-32)
     return y,(;error,scale=b,mass=dot(mass,y)-target)

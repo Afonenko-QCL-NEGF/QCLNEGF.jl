@@ -43,6 +43,11 @@ end
     for (a,b,kind,l) in ((G,nothing,:n,1),(G,nothing,:p,-1),(G,Y,:r,0),(X,Z,:upper,0))
         v = reference(a,b,l)
         fixed = LT._field_scatter(plan,op,a,b,kind,1)
+        for tile in (1,3,7,8)
+            small = LT._field_scatter_plan(op,grid,z,.013,θ;tile)
+            @test size(small.work,1)==tile+2grid.pad
+            @test isequal(LT._field_scatter(small,op,a,b,kind,2),fixed)
+        end
         for block_size in (1,7,16,64,typemax(Int))
             trial = LT._field_scatter((;plan...,block_size),op,a,b,kind,2)
             @test isequal(trial,fixed)
