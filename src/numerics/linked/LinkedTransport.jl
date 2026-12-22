@@ -59,8 +59,10 @@ include("field_scattering.jl")
 include("field_observables.jl")
 include("field_boundary.jl")
 include("field_map.jl")
-export linked_causal_lines
+export linked_causal_lines, linked_bdd_causal_step
 include("field_causal_lines.jl")
+include("field_energy_return.jl")
+include("bdd_causal_step.jl")
 include("field_frozen_mu.jl")
 include("field_coordinate.jl")
 include("field_band.jl")

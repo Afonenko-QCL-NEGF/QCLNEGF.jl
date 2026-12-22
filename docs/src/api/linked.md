@@ -74,6 +74,7 @@ LinkedTransport.linked_equilibrium_problem
 LinkedTransport.linked_equilibrium
 LinkedTransport.linked_free_step
 LinkedTransport.linked_causal_lines
+LinkedTransport.linked_bdd_causal_step
 ```
 
 ## Открытая цепь и мнимые частоты

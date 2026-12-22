@@ -47,4 +47,41 @@ import QCLNEGF.LinkedTransport as LT
     n[1,2,1,1]+=1.
     @test_throws ArgumentError LT.linked_causal_lines(n,p,y)
 end
+
+@testset "Положительное уточнение энергии и фактические инжекции нуля" begin
+    base = (;length=5,step=.1,first=-3,pad=1,phase=.5,y=.7,cut=-.15,tau=.2)
+    ctx = (;p=(;r=2,nk=1,nz=2),el=(;grids=(;wˣ=[.7,.3],)))
+    U = [.03,-.07]
+    mu,kT = .035,.21
+    lower = zeros(ComplexF64,2,2,5,1)
+    A = ComplexF64[3 1+im;1-im 4]
+    for j in 1:5
+        lower[:,:,j,1] .= (-.5im*j)*A
+    end
+    seed = (;lower,h=copy(lower),U,mu)
+    for m in (1,2,4)
+        rule,X = LT._bdd_causal_input(ctx,kT,base,seed,m,1,nothing)
+        w = LT._field_split_weights(rule,mu,kT,0)
+        @test rule.step*rule.pad==base.step*base.pad
+        @test rule.step*rule.y==base.step*base.y
+        @test sum(w.step for _ in w.centre)≈base.length*base.step
+        @test LT._field_energy_defect(X.n,X.p,w).kms<1e-14
+        for (j,e) in enumerate(w.centre)
+            x = real(w.lower[e])/base.step-base.first-base.phase+1
+            hat(i) = i*max(0.,1-abs(x-i))
+            width = sum(hat,1:5)*A
+            upper = sum(i*LT._field_hat_cauchy(complex(x-i,base.y)) for i in 1:5)*A
+            @test X.n[:,:,j,1]≈w.f[e]*width
+            @test X.p[:,:,j,1]≈w.fb[e]*width
+            @test X.h[:,:,j,1]≈upper
+        end
+        raw = (;X.n,X.p,X.U,mu)
+        again,R = LT._bdd_causal_input(ctx,kT,base,seed,m,1,raw)
+        @test again==rule && R.U===raw.U && R.n===raw.n && R.p===raw.p && R.mu==mu
+        @test_throws ArgumentError LT._bdd_causal_input(ctx,kT,base,seed,m,1,(;raw...,U=U.+1))
+        @test_throws ArgumentError LT._bdd_causal_input(ctx,kT,base,seed,m,1,(;raw...,mu=Inf))
+        @test_throws ArgumentError LT._bdd_causal_input(ctx,kT,base,seed,m,1,(;raw...,p=-raw.p))
+        @test_throws ArgumentError LT._bdd_causal_input(ctx,kT,base,seed,m,1,(;raw...,n=raw.n[:,:,2:end,:]))
+    end
+end
 end
