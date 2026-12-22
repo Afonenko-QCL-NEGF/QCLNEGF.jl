@@ -88,11 +88,12 @@ include("field_annular_gauss.jl")
 include("field_annular_poles.jl")
 export linked_resonance_integral, linked_resonance_budget,
     linked_annular_resolution, linked_annular_reference, linked_annular_update,
-    linked_annular_contacts
+    linked_annular_contacts, linked_annular_moment
 include("field_annular_control.jl")
 include("field_annular_chain.jl")
 include("field_annular_positive.jl")
 include("field_annular_contacts.jl")
+include("field_annular_moment.jl")
 include("field_annular_thermal.jl")
 include("matsubara_annular.jl")
 include("field_annular_lines.jl")
