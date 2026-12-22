@@ -77,11 +77,57 @@ end
         end
         raw = (;X.n,X.p,X.U,mu)
         again,R = LT._bdd_causal_input(ctx,kT,base,seed,m,1,raw)
+        same,S = LT._bdd_causal_input(ctx,kT,base,seed,m,1,raw;interpolation=:hermite5)
+        @test same==rule && S.n===raw.n && S.p===raw.p && S.U===raw.U
+        @test norm(S.h-R.h)>1e-6 && norm(S.r-R.r)>1e-6
+        @test all(isfinite,S.h) && all(isfinite,S.r)
+        @test_throws ArgumentError LT._bdd_causal_input(ctx,kT,base,seed,m,1,raw;interpolation=:unknown)
         @test again==rule && R.U===raw.U && R.n===raw.n && R.p===raw.p && R.mu==mu
         @test_throws ArgumentError LT._bdd_causal_input(ctx,kT,base,seed,m,1,(;raw...,U=U.+1))
         @test_throws ArgumentError LT._bdd_causal_input(ctx,kT,base,seed,m,1,(;raw...,mu=Inf))
         @test_throws ArgumentError LT._bdd_causal_input(ctx,kT,base,seed,m,1,(;raw...,p=-raw.p))
         @test_throws ArgumentError LT._bdd_causal_input(ctx,kT,base,seed,m,1,(;raw...,n=raw.n[:,:,2:end,:]))
     end
+end
+using Test, LinearAlgebra, Random
+function verify_basis()
+    gen=MersenneTwister(521)
+    for (n,y) in ((7,.35),(16,5.75),(31,23.))
+        W=zeros(ComplexF64,4,4,n,2)
+        for k=1:2,j=1:n
+            X=randn(gen,ComplexF64,4,k==1 ? 5 : 1)
+            W[:,:,j,k] .= X*X'+I*(k==1 ? 1. : 1e-14)
+            W[:,:,j,k] .= Matrix(Hermitian(W[:,:,j,k]))
+        end
+        lines=LT._smooth_causal(.5W,.5W,y,min(2,Threads.nthreads(:default)))
+        K=LT._smooth_kernels(n,y;order=64)
+        @test maximum(abs,K-LT._smooth_kernels(n,y;order=24))<1e-12
+        for k=1:2
+            D,F=ntuple(i->zeros(ComplexF64,4,4,n),2)
+            A=view(W,:,:,:,k)
+            λ=zeros(n)
+            LT._smooth_width!(D,F,A,λ)
+            @test lines.weight[:,k]==λ
+            for j=1:n
+                B=copy(A[:,:,j])
+                for s in (-1,1)
+                    @test eigmin(Hermitian(B+s*D[:,:,j]/5))>=-1e-12
+                    @test eigmin(Hermitian(B+2s*D[:,:,j]/5+F[:,:,j]/20))>=-1e-12
+                end
+                for (u,Y) in enumerate((lines.r,lines.h))
+                    S=zeros(ComplexF64,4,4)
+                    for i=1:n,l=1:3
+                        S .+= (A,D,F)[l][:,:,i]*K[mod1(j-i+1,2n),l,u]
+                    end
+                    @test norm(S-Y[:,:,j,k])<1e-11
+                end
+                h=lines.h[:,:,j,k]
+                @test eigmin(Hermitian(im*(h-h')))>-1e-10
+            end
+        end
+    end
+end
+@testset "Положительность, PV и верхняя линия" begin
+    verify_basis()
 end
 end

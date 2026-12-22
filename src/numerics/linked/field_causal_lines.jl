@@ -24,18 +24,8 @@ end
 контроль полного спектра и обратного действия каналов.
 """
 function linked_causal_lines(n,p,y; workers=1)
-    ndims(n)==4 && size(n)==size(p) || throw(DimensionMismatch("оси инжекций"))
-    rank,cols,ne,nk = size(n)
-    rank==cols>0 && ne>=2 && nk>0 ||
-        throw(DimensionMismatch("матрицы непрерывной ширины"))
-    y isa Real && !(y isa Bool) && isfinite(Float64(y)) && Float64(y)>0 ||
-        throw(ArgumentError("высота верхней линии в шагах должна быть положительной"))
-    all(isfinite,n) && all(isfinite,p) || throw(ArgumentError("нечисловая ширина"))
-    for m in (n,p), a in eachslice(m;dims=(3,4))
-        ishermitian(a) || throw(ArgumentError("неэрмитова инжекция"))
-    end
-    minimum(_field_positivity((n,p),workers))>=-1e-10 ||
-        throw(ArgumentError("отрицательная инжекция"))
+    _field_injection_axes(n,p,y,workers)
+    rank,_,ne,nk = size(n)
     z = Float64(y)
     lower = [nodal_hat_pv(Float64(j),-1.,0.,1.) for j in 1-ne:ne-1]
     upper = [_field_hat_cauchy(complex(Float64(j),z)) for j in 1-ne:ne-1]
@@ -55,4 +45,20 @@ function linked_causal_lines(n,p,y; workers=1)
     end
     all(isfinite,r) && all(isfinite,h) || error("нечисловое продолжение")
     return (;r,n,p,h)
+end
+
+function _field_injection_axes(n,p,y,workers)
+    ndims(n)==4 && size(n)==size(p) || throw(DimensionMismatch("оси инжекций"))
+    rank,cols,ne,nk = size(n)
+    rank==cols>0 && ne>=2 && nk>0 ||
+        throw(DimensionMismatch("матрицы непрерывной ширины"))
+    y isa Real && !(y isa Bool) && isfinite(Float64(y)) && Float64(y)>0 ||
+        throw(ArgumentError("высота верхней линии в шагах должна быть положительной"))
+    all(isfinite,n) && all(isfinite,p) || throw(ArgumentError("нечисловая ширина"))
+    for m in (n,p), a in eachslice(m;dims=(3,4))
+        ishermitian(a) || throw(ArgumentError("неэрмитова инжекция"))
+    end
+    minimum(_field_positivity((n,p),workers))>=-1e-10 ||
+        throw(ArgumentError("отрицательная инжекция"))
+    return nothing
 end
