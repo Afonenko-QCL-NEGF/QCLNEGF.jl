@@ -1,0 +1,53 @@
+function area_buffer(r,n,k,q)
+    memory=Dict(key=>zeros(ComplexF64,r,r,n,k,q) for key in
+        (:r,:n,:p,:h,:fresh_n,:fresh_p))
+    block(name,j,l)=iszero(l) ? view(memory[name],:,:,:,:,j) : view(memory[name],:,:,:,l,j)
+    put(name,j,l,a)=copyto!(block(name,j,l),a)
+    readblock(name,j,l)=copy(block(name,j,l))
+    return (;put,get=readblock),memory
+end
+
+function area_step_tests(p,chain,args,check,lower)
+    advance(;kw...)=LT.linked_bdd_causal_step(p,chain,check,lower;
+        args...,stride=1,workers=2,interpolation=:hermite5,kw...)
+    @test_throws ArgumentError advance(;area_order=2)
+    @test_throws ArgumentError advance(;storage=(;))
+    seed=advance()
+    r,n,k=p.r,seed.rule.length,p.nk
+    storage,a=area_buffer(r,n,k,4)
+    apply(;kw...)=advance(;area_order=2,storage,restart=seed.fresh,kw...)
+    @test_throws ArgumentError apply(;mode=:free)
+    @test_throws ArgumentError apply(;area_order=3)
+    @test_throws ArgumentError apply(;interpolation=:linear)
+    @test_throws ArgumentError apply(;restart=(;seed.fresh...,U=seed.fresh.U.+1.))
+    neutral=apply()
+    @test all(u->u.weight>0 && abs(u.phase)<.5,neutral.nodes)
+    @test sum(u->u.weight,neutral.nodes)≈1.
+    @test 1<=neutral.metrics.roots<=20
+    @test abs(neutral.metrics.I-1.)<1e-10
+    @test neutral.metrics.rP<=1e-9
+    @test abs(neutral.metrics.mean)<=1e-10
+    @test neutral.metrics.kms<=1e-10
+    @test neutral.metrics.psd>=-1e-10
+    @test norm(neutral.data.FA+neutral.data.D-neutral.data.I,1)<1e-10
+    @test norm(a[:fresh_n][:,:,:,:,1]-a[:fresh_n][:,:,:,:,4])>1e-8
+    prev=(;neutral.fresh...,storage.get,order=2)
+    fresh,b=area_buffer(r,n,k,4)
+    test(;kw...)=apply(;storage=fresh,restart=prev,mode=:free,kw...)
+    @test_throws ArgumentError test(;area_order=4)
+    @test_throws ArgumentError test(;restart=(;prev...,get=(i,j,k)->[0.]))
+    next=test()
+    @test next.metrics.roots==0
+    @test next.used.U==neutral.fresh.U && next.used_mu==neutral.used_mu
+    @test next.nodes==neutral.nodes
+    @test b[:n]==a[:fresh_n] && b[:p]==a[:fresh_p]
+    @test next.metrics.kms<=1e-10 && next.metrics.psd>=-1e-10
+    @test next.metrics.I≈sum(next.data.I)
+    @test next.metrics.H≈sum(next.data.T+next.data.D)
+    @test next.metrics.L1≈norm(next.data.T+next.data.D-next.data.I,1)
+    @test norm(next.data.FA+next.data.D-next.data.I,1)<1e-10
+    @test norm(b[:r][:,:,:,:,1]-b[:r][:,:,:,:,4])>1e-8
+    @test norm(b[:h][:,:,:,:,1]-b[:h][:,:,:,:,4])>1e-8
+    a[:fresh_n][1,1,1,1,1]=NaN
+    @test_throws ArgumentError test()
+end

@@ -1,0 +1,65 @@
+# Блочный буфер принадлежит вызывающей стороне. Один блок содержит
+# позицию на всей полосе по всем кольцам (k=0) либо по одному кольцу.
+function _area_read(get,name,j,k,ctx,rule)
+    A=get(name,j,k)
+    dims=(ctx.p.r,ctx.p.r,rule.length)
+    expected=iszero(k) ? (dims...,ctx.p.nk) : dims
+    A isa Array{ComplexF64} && size(A)==expected && all(isfinite,A) ||
+        throw(ArgumentError("неверный блок энергетической меры"))
+    return A
+end
+
+function _area_seed!(store,ctx,sub,kT,raw,nodes,workers)
+    (;n,p)=raw
+    _field_injection_axes(n,p,sub.y,workers)
+    size(n)==(ctx.p.r,ctx.p.r,sub.length,ctx.p.nk) ||
+        throw(DimensionMismatch("оси исходных инжекций"))
+    w=_field_split_weights(sub,raw.mu,kT,0)
+    _field_energy_defect(n,p,w).kms<=1e-10 ||
+        throw(ArgumentError("не пройдена тепловая связь инжекций"))
+    for (j,u) in enumerate(nodes)
+        r,h,G=_area_sigma(raw,sub.y,u.phase,workers)
+        part=(;sub...,phase=sub.phase+u.phase)
+        weights=_field_split_weights(part,raw.mu,kT,0)
+        a,b=similar(G),similar(G)
+        _bdd_occupy!(a,b,G,weights)
+        for (name,A) in pairs((;r,h,n=a,p=b))
+            store.put(name,j,0,A)
+        end
+    end
+    return nothing
+end
+
+function _area_repeat!(store,ctx,sub,raw,nodes,workers)
+    g=_area_lattice(nodes)
+    kernel=_area_lattice_kernel(g,sub.length,sub.y)
+    fft=_area_lattice_fft(g,sub.length)
+    W=zeros(ComplexF64,ctx.p.r,ctx.p.r,sub.length*g.q)
+    for k in 1:ctx.p.nk
+        for j in eachindex(nodes)
+            a=_area_read(raw.get,:fresh_n,j,k,ctx,sub)
+            b=_area_read(raw.get,:fresh_p,j,k,ctx,sub)
+            @views W[:,:,j:g.q:end] .= a.+b
+            store.put(:n,j,k,a)
+            store.put(:p,j,k,b)
+        end
+        (;R,H)=_area_lattice_lines(W,g,kernel,fft,workers)
+        for j in eachindex(nodes)
+            store.put(:r,j,k,R[:,:,j:g.q:end])
+            store.put(:h,j,k,H[:,:,j:g.q:end])
+        end
+    end
+    return nothing
+end
+
+function _area_read_pair(store,j,ctx,sub)
+    n=_area_read(store.get,:n,j,0,ctx,sub)
+    p=_area_read(store.get,:p,j,0,ctx,sub)
+    return (;n,p)
+end
+
+function _area_read_state(store,j,ctx,sub)
+    r=_area_read(store.get,:r,j,0,ctx,sub)
+    h=_area_read(store.get,:h,j,0,ctx,sub)
+    return (;r,h,_area_read_pair(store,j,ctx,sub)...)
+end

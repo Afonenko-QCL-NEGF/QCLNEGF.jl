@@ -1,0 +1,78 @@
+function _area_check(restart,order,interpolation,mode,storage)
+    order isa Int && order in (2,4,6,8) && interpolation===:hermite5 &&
+        storage isa NamedTuple && hasproperty(storage,:get) && hasproperty(storage,:put) &&
+        restart isa NamedTuple && hasproperty(restart,:U) && hasproperty(restart,:mu) ||
+        throw(ArgumentError("неверный вход энергетической квадратуры"))
+    if hasproperty(restart,:get)
+        hasproperty(restart,:order) && restart.order===order ||
+            throw(ArgumentError("изменена энергетическая квадратура"))
+    else
+        mode===:neutral && hasproperty(restart,:n) && hasproperty(restart,:p) ||
+            throw(ArgumentError("переход с центров на квадратуру требует теплового корня"))
+    end
+    return nothing
+end
+
+function _area_one!(store,ctx,op,sub,kT,root,nodes,j,workers)
+    u=nodes[j]
+    part=(;sub...,phase=sub.phase+u.phase)
+    X=_area_read_state(store,j,ctx,sub)
+    if root.roots>0
+        w=_field_split_weights(part,root.mu,kT,0)
+        _bdd_occupy!(X.n,X.p,X.n+X.p,w)
+        store.put(:n,j,0,X.n)
+        store.put(:p,j,0,X.p)
+    else
+        _field_injection_axes(X.n,X.p,sub.y,workers)
+    end
+    state=(;X...,root.U,root.mu)
+    result=_bdd_causal_update(ctx,op,part,kT,state,workers,:free)
+    store.put(:fresh_n,j,0,result.fresh.n)
+    store.put(:fresh_p,j,0,result.fresh.p)
+    return (;result.data,result.metrics)
+end
+
+function _area_return!(store,ctx,op,sub,kT,root,nodes,workers)
+    data=NamedTuple{(:T,:D,:I,:FA)}(ntuple(_->zeros(ctx.p.nz,ctx.p.nk),4))
+    metrics=NamedTuple[]
+    for (j,u) in enumerate(nodes)
+        result=_area_one!(store,ctx,op,sub,kT,root,nodes,j,workers)
+        for key in keys(data)
+            data[key] .+= u.weight.*result.data[key]
+        end
+        push!(metrics,result.metrics)
+        if hasproperty(store,:observe)
+            store.observe((;j,u,result.metrics,result.data))
+        end
+    end
+    direct=vec(sum(data.I;dims=2))
+    if root.roots>0
+        norm(direct-root.profile,1)<=1e-10 ||
+            error("интеграл кинетики не воспроизвёл тепловой корень")
+    end
+    U,G=_field_poisson(ctx.el,root.U,ctx.p.target_dimless,direct)
+    peak(key)=maximum(a->a[key],metrics)
+    m=(;I=sum(data.I),H=sum(data.T+data.D),L1=norm(data.T+data.D-data.I,1),
+        rP=G.r_P,mean=G.mean,dU=G.delta_U,wn=peak(:wn),wp=peak(:wp),width=peak(:width),
+        psd=minimum(a->a.psd,metrics),kms=peak(:kms),jump=peak(:jump),
+        window=peak(:window),root.roots)
+    return (;used=(;root.U),fresh=(;U,root.mu),used_mu=root.mu,rule=sub,metrics=m,data,nodes)
+end
+
+function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers)
+    raw.U isa Vector{Float64} && length(raw.U)==ctx.p.nz && all(isfinite,raw.U) &&
+        abs(dot(raw.U,ctx.el.grids.wˣ))<=1e-10sum(ctx.el.grids.wˣ) &&
+        raw.mu isa Float64 && isfinite(raw.mu) && base.phase==.5 ||
+        throw(ArgumentError("неверный тепловой вход"))
+    sub=(;base...,length=base.length*m,first=base.first*m,pad=base.pad*m,
+        step=base.step/m,y=base.y*m)
+    nodes=linked_bdd_causal_nodes(order)
+    if hasproperty(raw,:get)
+        _area_repeat!(store,ctx,sub,raw,nodes,workers)
+    else
+        _area_seed!(store,ctx,sub,kT,raw,nodes,workers)
+    end
+    root=mode===:neutral ? _area_neutral(ctx,sub,kT,store,raw,nodes,workers) :
+        (;raw.U,raw.mu,roots=0)
+    return _area_return!(store,ctx,op,sub,kT,root,nodes,workers)
+end

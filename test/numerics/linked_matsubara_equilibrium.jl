@@ -3,6 +3,7 @@ include("../support/common.jl")
 import QCLNEGF.LinkedTransport as LT
 include("../support/field_la_reference.jl")
 include("../support/bdd_replay_cache.jl")
+include("../support/bdd_area.jl")
 
 function equilibrium_case()
     phys,s = physical_at(0.),ScaleSystem()
@@ -105,6 +106,9 @@ end
         starts = NamedTuple[]
         fromzero = NamedTuple[]
         direct = advance(;start_record=q->push!(starts,q),zero_record=q->push!(fromzero,q))
+        @testset "Одна тепловая пара и свободный шаг на всей квадратуре" begin
+            area_step_tests(p,chain,args,check,direct.lower)
+        end
         @test only(fromzero).anchor===only(starts).input
         @test only(fromzero).step==length(direct.bridge.free_zero.history)
         @test only(starts).source===:anchor && only(starts).mode===:prepare

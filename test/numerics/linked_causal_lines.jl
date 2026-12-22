@@ -130,4 +130,16 @@ end
 @testset "Положительность, PV и верхняя линия" begin
     verify_basis()
 end
+@testset "Малый скачок на фоне конечной дисперсии" begin
+    w=(;centre=1:1,f=[.3],fb=[.7])
+    r=reshape(ComplexF64[.01 .01im;-.01im .01],2,2,1,1)
+    G=reshape(ComplexF64[1 .6;.6 1].*1.e-34,2,2,1,1)
+    sigma=r-.5im*G
+    x=LT._field_initial(sigma,sigma,[0.,0.],w)
+    @test norm(x.n+x.p-G)/norm(G)>.1
+    n,p=similar(G),similar(G)
+    LT._bdd_occupy!(n,p,G,w)
+    @test norm(n+p-G)/norm(G)<1.e-14
+    @test minimum(LT._field_positivity((n,p),1))>.2
+end
 end
