@@ -70,7 +70,7 @@ function _area_return!(store,ctx,op,sub,kT,root,nodes,workers)
     return (;used=(;root.U),fresh=(;U,root.mu),used_mu=root.mu,rule=sub,metrics=m,data,nodes,currents)
 end
 
-function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic,area_refine=false)
+function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic,area_refine=false,prepare_steps=0,prepare_history=0)
     width_mix isa Float64 && 0<width_mix<=1 &&
         (width_mix==1 || (mode===:neutral && hasproperty(raw,:get))) ||
         throw(ArgumentError("смешивание Γ требует повторной тепловой квадратуры"))
@@ -81,6 +81,11 @@ function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gau
     sub=(;base...,length=base.length*m,first=base.first*m,pad=base.pad*m,
         step=base.step/m,y=base.y*m)
     nodes=linked_bdd_causal_nodes(order;area_rule=rule)
+    if prepare_steps>0
+        preparation=_width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,
+            prepare_steps,prepare_history;observe=get(store,:prepare,identity))
+        raw=_width_seed(preparation.state,ctx.p,sub,kT,nodes,stencil,limiter)
+    end
     if area_refine
         mode===:neutral && rule===:midpoint && width_mix==1. && order==2raw.order ||
             throw(ArgumentError("неверный переход к удвоенной мере"))
@@ -93,6 +98,7 @@ function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gau
     root=mode===:neutral ? _area_neutral(ctx,sub,kT,store,raw,nodes,workers) :
         (;raw.U,raw.mu,roots=0)
     result=_area_return!(store,ctx,op,sub,kT,root,nodes,workers)
+    prepare_steps>0 && return (;result...,preparation)
     area_refine && return (;result...,area_refine=true)
     return width_mix==1 ? result : (;result...,width_mix)
 end

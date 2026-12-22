@@ -144,7 +144,7 @@ function _field_feeds!(tape,src,chain,cache,a,stride,pad,side,trial,parts=nothin
             end
             q = e-pad
             inside = 1<=q<=size(src.n,3)
-            for p in 1:2
+            for p in 1:min(2,length(tape))
                 f = 0.
                 if inside
                     A = p==1 ? src.n : src.p

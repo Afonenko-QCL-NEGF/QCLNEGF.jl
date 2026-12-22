@@ -1,0 +1,93 @@
+# Андерсон в метрике полной полосы и кольцевых весов. Сохраняем
+# невязки и приращения в коротком формате, сами состояния в Float64.
+function _width_history(W,U,m)
+    m isa Int && m>=1 || throw(ArgumentError("неверная глубина памяти"))
+    rows=[(;r=similar(W,Float32),dx=similar(W,Float32),u=similar(U)) for i in 1:m]
+    return (;rows,size=Ref(0),gram=zeros(m,m),candidate=similar(W))
+end
+
+function _width_pair(A,B,p)
+    x=0.
+    for k=1:p.nk
+        a=0
+        for j in 1:p.r,i in 1:j
+            a+=1
+            s=0.
+            @inbounds @simd for e in axes(A,1)
+                s+=Float64(A[e,a,k])*Float64(B[e,a,k])
+            end
+            x+=p.wk[k]*(i==j ? 1 : 2)*s
+        end
+    end
+    return x
+end
+
+function _width_extrapolate(g::Matrix{Float64})
+    m=size(g,1)
+    fallback=[zeros(m-1);1.]
+    m==1 && return fallback
+    scale=maximum(abs,g)
+    if iszero(scale) || !isfinite(scale)
+        return fallback
+    end
+    # Минимум cᵀGc при сумме c, равной единице.
+    for exponent in -13:0
+        v=Symmetric(g/scale+10.0^exponent*I)\ones(m)
+        c=v/sum(v)
+        all(isfinite,c) && norm(c,1)<=16 && return c
+    end
+    return fallback
+end
+
+function _width_positive(W,r)
+    Z=zeros(r,r)
+    for k in axes(W,3),e in axes(W,1)
+        a=0
+        @inbounds for j in 1:r,i in 1:j
+            a+=1
+            Z[i,j]=W[e,a,k]
+        end
+        issuccess(cholesky!(Symmetric(Z);check=false)) || return false
+    end
+    return true
+end
+
+function _width_anderson!(history,state,trial,update,p,alpha)
+    (;rows,gram,candidate)=history
+    W,U=state.width,state.U
+    if history.size[]==length(rows)
+        push!(rows,popfirst!(rows))
+        gram[1:end-1,1:end-1].=gram[2:end,2:end]
+    else
+        history.size[]+=1
+    end
+    m=history.size[]
+    lastrow=rows[m]
+    @. lastrow.r=trial-W
+    @. lastrow.u=U+alpha*(update.U-U)
+    for i=1:m
+        gram[i,m]=gram[m,i]=_width_pair(rows[i].r,lastrow.r,p)
+    end
+    c=_width_extrapolate(gram[1:m,1:m])
+    extra=any(!iszero,view(c,1:m-1))
+    accepted=false
+    if extra
+        @. candidate=W+alpha*c[m]*(trial-W)
+        cs=0.
+        for j in 1:m-1
+            row=rows[j]
+            cs+=c[j]
+            @. candidate+=alpha*c[j]*row.r-cs*row.dx
+        end
+        accepted=all(isfinite,candidate) && _width_positive(candidate,p.r)
+    end
+    if !accepted
+        fill!(c,0.)
+        c[m]=1.
+        @. candidate=(1-alpha)*W+alpha*trial
+    end
+    @. lastrow.dx=candidate-W
+    Unew=sum(c[i]*rows[i].u for i in 1:m)
+    copyto!(W,candidate)
+    return (;width=W,U=Unew,update.mu),(;c,extra,accepted)
+end

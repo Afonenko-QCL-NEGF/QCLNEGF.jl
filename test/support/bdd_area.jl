@@ -137,6 +137,55 @@ function area_step_tests(p,chain,args,check,lower)
         @test norm(b[:n]+b[:p]-expected)<=1e-12norm(expected)
         @test a==previous
     end
+    @test_throws ArgumentError test(;restart=input,options...,prepare_steps=1)
+    @test_throws ArgumentError mixed(;prepare_steps=1,prepare_history=2)
+    @test_throws ArgumentError mixed(;prepare_steps=1,width_mix=.5)
+    @test_throws ArgumentError mixed(;prepare_steps=1,area_refine=true)
+    @test_throws ArgumentError mixed(;prepare_steps=true)
+    @test_throws ArgumentError mixed(;prepare_steps=-1)
+    @test_throws ArgumentError mixed(;prepare_steps=1,prepare_history=-1)
+    seen=NamedTuple[]
+    prepstore=(;faststore...,prepare=v->push!(seen,deepcopy(v)))
+    direct=mixed(;prepare_steps=1,storage=prepstore)
+    item=only(seen)
+    @test only(direct.preparation.log)==item.row
+    @test abs(item.row.Iold-step.metrics.I)<1e-10
+    @test abs(item.row.I-1)<1e-10 && abs(direct.metrics.I-1)<1e-10
+    @test item.row.residual>0 && item.row.c==[1.] && !item.row.accepted
+    @test direct.metrics.rP<=1e-9 && direct.metrics.kms<=1e-10
+    @test item.state.U≈.5*(mid.fresh.U+item.out.U)
+    # Отдельная подстановка обеих кинетик при том же μ и U.
+    rerun,actual=area_buffer(r,n,k,4)
+    function actual_sources(name,j,l)
+        A=storage.get(:fresh_n,j,l)+storage.get(:fresh_p,j,l)
+        rule=(;mid.rule...,phase=mid.rule.phase+mid.nodes[j].phase)
+        w=LT._field_split_weights(rule,item.out.mu,args.thermal_energy,0)
+        weights=name===:fresh_n ? w.f : w.fb
+        for (i,e) in enumerate(w.centre)
+            @views A[:,:,i].*=weights[e]
+        end
+        return A
+    end
+    ref=(;input...,get=actual_sources,mu=item.out.mu)
+    control=test(;restart=ref,options...,storage=rerun)
+    @test abs(control.metrics.I-item.row.I)<1e-10
+    @test norm(vec(sum(control.data.I;dims=2))-item.out.profile,1)<1e-10
+    @test norm(control.fresh.U-item.out.U,Inf)<1e-10
+    expected=.5*(a[:fresh_n]+a[:fresh_p]+actual[:fresh_n]+actual[:fresh_p])
+    @test norm(f[:n]+f[:p]-expected)<=1e-10norm(expected)
+    empty!(seen)
+    accelerated=mixed(;prepare_steps=3,prepare_history=2,storage=prepstore)
+    @test length(seen)==length(accelerated.preparation.log)==3
+    @test first(seen).row.Iold==item.row.Iold
+    @test any(x->x.row.accepted,seen)
+    @test all(x->abs(sum(x.row.c)-1)<1e-12 && x.row.psd>=-1e-10,seen)
+    @test accelerated.metrics.kms<=1e-10 && accelerated.metrics.psd>=-1e-10
+    @test abs(accelerated.metrics.I-1)<1e-10 && accelerated.metrics.rP<=1e-9
+    @test a==previous
+    repeated=(;accelerated.fresh...,faststore.get,order=2,options...)
+    free=test(;restart=repeated,options...,storage=rerun)
+    @test !hasproperty(free,:preparation) && free.used_mu==accelerated.used_mu
+    @test actual[:n]==f[:fresh_n] && actual[:p]==f[:fresh_p]
     twice,refined=area_buffer(r,n,k,8)
     double_step(;kw...)=mixed(;storage=twice,area_order=4,area_refine=true,kw...)
     @test_throws ArgumentError double_step(;area_refine=false)
