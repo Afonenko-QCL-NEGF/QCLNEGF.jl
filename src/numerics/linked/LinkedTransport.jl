@@ -83,6 +83,8 @@ include("spectral_resolution.jl")
 include("field_spectral_charge.jl")
 include("field_cell_charge.jl")
 include("field_ring_average.jl")
+export linked_radial_sources, linked_radial_step
+include("field_radial_sources.jl")
 include("field_annular_resolvent.jl")
 include("field_annular_gauss.jl")
 include("field_annular_poles.jl")
