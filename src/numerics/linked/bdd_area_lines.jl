@@ -9,7 +9,7 @@ function _area_read(get,name,j,k,ctx,rule)
     return A
 end
 
-function _area_seed!(store,ctx,sub,kT,raw,nodes,workers)
+function _area_seed!(store,ctx,sub,kT,raw,nodes,workers;limiter=:dyadic)
     (;n,p)=raw
     _field_injection_axes(n,p,sub.y,workers)
     size(n)==(ctx.p.r,ctx.p.r,sub.length,ctx.p.nk) ||
@@ -18,7 +18,7 @@ function _area_seed!(store,ctx,sub,kT,raw,nodes,workers)
     _field_energy_defect(n,p,w).kms<=1e-10 ||
         throw(ArgumentError("не пройдена тепловая связь инжекций"))
     for (j,u) in enumerate(nodes)
-        r,h,G=_area_sigma(raw,sub.y,u.phase,workers)
+        r,h,G=_area_sigma(raw,sub.y,u.phase,workers;limiter)
         part=(;sub...,phase=sub.phase+u.phase)
         weights=_field_split_weights(part,raw.mu,kT,0)
         a,b=similar(G),similar(G)
@@ -44,7 +44,7 @@ function _area_blend!(a,b,raw,j,k,ctx,sub,workers,α)
     return nothing
 end
 
-function _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil,width_mix=1.)
+function _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil,width_mix=1.;limiter=:dyadic)
     # При равном шаге все позиции образуют одну решётку. Пересчёт
     # единицы энергии в ядре Коши меняет длину и высоту верхней линии.
     q=length(nodes)
@@ -63,7 +63,7 @@ function _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil,width_mix=1.
             store.put(:n,j,k,a)
             store.put(:p,j,k,b)
         end
-        (;R,H)=_area_lattice_lines(W,g,kernel,fft,workers)
+        (;R,H)=_area_lattice_lines(W,g,kernel,fft,workers;limiter)
         for j in eachindex(nodes)
             store.put(:r,j,k,R[:,:,j:q:end])
             store.put(:h,j,k,H[:,:,j:q:end])

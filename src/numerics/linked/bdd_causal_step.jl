@@ -52,7 +52,19 @@ function _bdd_causal_update(ctx,op,rule,kT,state,workers,mode)
     return (;used=X,fresh,used_mu=mu,rule,metrics,data)
 end
 
-function _bdd_causal_input(ctx,kT,base,seed,m,workers,restart;interpolation=:linear)
+function _bdd_check_limiter(interpolation,restart,limiter)
+    (limiter===:dyadic || (limiter===:continuous && interpolation===:hermite5)) ||
+        throw(ArgumentError("ограничитель Γ требует сплайна Эрмита"))
+    isnothing(restart) || (restart isa NamedTuple && get(restart,:limiter,:dyadic)===limiter) ||
+        throw(ArgumentError("изменён ограничитель Γ при рестарте"))
+end
+
+function _bdd_mark_limiter(result,limiter)
+    limiter===:dyadic && return result
+    return (;result...,limiter,fresh=(;result.fresh...,limiter))
+end
+
+function _bdd_causal_input(ctx,kT,base,seed,m,workers,restart;interpolation=:linear,limiter=:dyadic)
     interpolation in (:linear,:hermite5) || throw(ArgumentError("неизвестное продолжение Γ"))
     if isnothing(restart)
         (;lower,h,U,mu) = seed
@@ -65,7 +77,7 @@ function _bdd_causal_input(ctx,kT,base,seed,m,workers,restart;interpolation=:lin
     end
     rule = (;base...,length=base.length*m,first=base.first*m,pad=base.pad*m,
         step=base.step/m,y=base.y*m)
-    restart isa NamedTuple && keys(restart)==(:n,:p,:U,:mu) ||
+    restart isa NamedTuple && keys(restart) in ((:n,:p,:U,:mu),(:n,:p,:U,:mu,:limiter)) ||
         throw(ArgumentError("нет обеих инжекций, потенциала или общего μ"))
     (;n,p,U,mu) = restart
     n isa Array{ComplexF64,4} && p isa Array{ComplexF64,4} &&
@@ -74,7 +86,7 @@ function _bdd_causal_input(ctx,kT,base,seed,m,workers,restart;interpolation=:lin
         abs(dot(U,ctx.el.grids.wˣ))<=1e-10sum(ctx.el.grids.wˣ) && mu isa Float64 && isfinite(mu) ||
         throw(ArgumentError("неверное состояние нулевого поля"))
     lines = interpolation===:linear ? linked_causal_lines(n,p,rule.y;workers) :
-        _smooth_causal(n,p,rule.y,workers)
+        _smooth_causal(n,p,rule.y,workers;limiter)
     return rule,(;lines...,U,mu)
 end
 
@@ -83,7 +95,7 @@ end
         electrostatics,stride,grid=:standard,workers=Threads.nthreads(:default),
         subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,
         area_order=0,area_rule=:gauss,area_stencil=5,storage=nothing,
-        width_mix=1.0)
+        width_mix=1.0,limiter=:dyadic)
 
 Исследовательская подстановка в нулевом поле. Из проверенной нижней
 линии БДД строится одна непрерывная ширина и обе причинные линии.
@@ -95,7 +107,13 @@ end
 Для пересобранной Γ выберите `:linear` или `:hermite5`. Во втором случае
 кусочные полиномы пятой степени имеют общие первые и вторые производные
 на стыках. Наклоны и кривизна ограничены по положительности контрольных
-матриц Безье. Матрицы обеих инжекций в самих узлах сохраняются.
+матриц Безье. При `limiter=:dyadic` используется ряд 1, 1/2, …, 1/64, 0.
+Для `:hermite5` можно задать `limiter=:continuous`. При ограничении обеих
+производных по четырём контрольным матрицам правый конец допустимого
+интервала оценивается снизу за 45 шагов бисекции с относительным запасом
+10⁻¹⁰. Сохраняйте это значение `limiter` из `fresh` при каждом рестарте,
+включая переход с центров на квадратуру. Без поля `restart.limiter`
+используется прежний выбор `:dyadic`. Матрицы обеих инжекций в самих узлах сохраняются.
 Число частей исходного интервала — 1, 2 или 4, правило центров. Меры
 T,D,I,FA имеют размер координата × кольцо в единицах целевого листа.
 При `area_order=0` используются центры. Для квадратуры Гаусса порядка
@@ -131,11 +149,12 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         thermal_energy,phonon_energy,electrostatics,stride,grid=:standard,
         workers=Threads.nthreads(:default),subdivisions=1,mode=:neutral,
         interpolation=:linear,restart=nothing,area_order=0,area_rule=:gauss,area_stencil=5,
-        storage=nothing,width_mix=1.0)
+        storage=nothing,width_mix=1.0,limiter=:dyadic)
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) &&
         interpolation in (:linear,:hermite5) && all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
         (thermal_energy,phonon_energy)) || throw(ArgumentError("параметры причинного шага"))
+    _bdd_check_limiter(interpolation,restart,limiter)
     width_mix isa Float64 && (area_order!==0 || width_mix==1.) ||
         throw(ArgumentError("смешивание Γ требует общей квадратуры"))
     if area_order===0
@@ -154,10 +173,12 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         throw(ArgumentError("изменена тепловая сетка"))
     ctx = (;p,chain,basis=_field_frame(chain),el=electrostatics)
     if area_order!==0
-        return _bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
-            workers,area_rule,area_stencil,width_mix)
+        result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
+            workers,area_rule,area_stencil,width_mix;limiter)
+        return _bdd_mark_limiter(result,limiter)
     end
     seed = (;lower=lower.used,h,U=thermal.potential,thermal.mu)
-    rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation)
-    return _bdd_causal_update(ctx,op,rule,kT,state,workers,mode)
+    rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation,limiter)
+    result=_bdd_causal_update(ctx,op,rule,kT,state,workers,mode)
+    return _bdd_mark_limiter(result,limiter)
 end

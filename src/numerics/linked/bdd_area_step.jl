@@ -61,7 +61,7 @@ function _area_return!(store,ctx,op,sub,kT,root,nodes,workers)
     return (;used=(;root.U),fresh=(;U,root.mu),used_mu=root.mu,rule=sub,metrics=m,data,nodes)
 end
 
-function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.)
+function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic)
     width_mix isa Float64 && 0<width_mix<=1 &&
         (width_mix==1 || (mode===:neutral && hasproperty(raw,:get))) ||
         throw(ArgumentError("смешивание Γ требует повторной тепловой квадратуры"))
@@ -73,9 +73,9 @@ function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gau
         step=base.step/m,y=base.y*m)
     nodes=linked_bdd_causal_nodes(order;area_rule=rule)
     if hasproperty(raw,:get)
-        _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil,width_mix)
+        _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil,width_mix;limiter)
     else
-        _area_seed!(store,ctx,sub,kT,raw,nodes,workers)
+        _area_seed!(store,ctx,sub,kT,raw,nodes,workers;limiter)
     end
     root=mode===:neutral ? _area_neutral(ctx,sub,kT,store,raw,nodes,workers) :
         (;raw.U,raw.mu,roots=0)

@@ -34,7 +34,7 @@ function _area_controls!(Z,A,B,C,L,R,λ)
     end
     return true
 end
-@views function _area_derivatives(W,g)
+@views function _area_derivatives(W,g;limiter=:dyadic)
     (;q,dt,diff)=g
     m=size(diff,1)÷2
     n=size(W,3)
@@ -54,10 +54,8 @@ end
             b .+= α .* B
             c .+= β .* B
         end
-        l=1.
-        while !_area_controls!(Z,W[:,:,j],b,c,dt[mod1(i-1,q)],dt[i],l)
-            l *= .5
-            l<1/64 && (l=0.;break)
+        l=_bdd_hermite_factor(limiter) do t
+            _area_controls!(Z,W[:,:,j],b,c,dt[mod1(i-1,q)],dt[i],t)
         end
         factors[j]=l
         b .*= l
@@ -118,13 +116,13 @@ function _area_lattice_fft(g,n;block=16)
     return (;forward,backward,block)
 end
 
-function _area_lattice_lines(W,g,K,fft,workers)
+function _area_lattice_lines(W,g,K,fft,workers;limiter=:dyadic)
     (;forward,backward,block)=fft
     q=g.q
     r=size(W,1)
     n=div(size(W,3),q)
     size(K)==(3q,3q,2n) || throw(DimensionMismatch("ядро дисперсии"))
-    (;D,F,factors)=_area_derivatives(W,g)
+    (;D,F,factors)=_area_derivatives(W,g;limiter)
     R,H=similar(W),similar(W)
     entries=[(i,j) for j in 1:r for i in 1:j]
     groups=cld(length(entries),block)

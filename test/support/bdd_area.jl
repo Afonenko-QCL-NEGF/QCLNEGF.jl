@@ -15,7 +15,18 @@ function area_step_tests(p,chain,args,check,lower)
     @test_throws ArgumentError advance(;storage=(;))
     @test_throws ArgumentError advance(;area_rule=:midpoint)
     @test_throws ArgumentError advance(;area_stencil=7)
+    @test_throws ArgumentError advance(;limiter=:other)
+    @test_throws ArgumentError advance(;limiter=:continuous,interpolation=:linear)
     seed=advance()
+    @test !hasproperty(seed,:limiter) && !hasproperty(seed.fresh,:limiter)
+    smooth=advance(;limiter=:continuous)
+    @test smooth.limiter===smooth.fresh.limiter===:continuous
+    @test smooth.fresh.n==seed.fresh.n && smooth.fresh.p==seed.fresh.p
+    @test_throws ArgumentError advance(;restart=smooth.fresh)
+    @test_throws ArgumentError advance(;restart=seed.fresh,limiter=:continuous)
+    resumed=advance(;restart=smooth.fresh,limiter=:continuous,mode=:free)
+    @test resumed.fresh.limiter===:continuous && resumed.metrics.roots==0
+    @test resumed.used.n==smooth.fresh.n && resumed.used.p==smooth.fresh.p
     r,n,k=p.r,seed.rule.length,p.nk
     storage,a=area_buffer(r,n,k,4)
     apply(;kw...)=advance(;area_order=2,storage,restart=seed.fresh,kw...)
@@ -26,6 +37,17 @@ function area_step_tests(p,chain,args,check,lower)
     @test_throws ArgumentError apply(;area_stencil=6)
     @test_throws ArgumentError apply(;interpolation=:linear)
     @test_throws ArgumentError apply(;restart=(;seed.fresh...,U=seed.fresh.U.+1.))
+    @test_throws ArgumentError apply(;restart=smooth.fresh)
+    @test_throws ArgumentError apply(;limiter=:continuous)
+    settled=apply(;limiter=:continuous,restart=smooth.fresh)
+    @test settled.limiter===settled.fresh.limiter===:continuous
+    @test abs(settled.metrics.I-1.)<1e-10
+    target,held=area_buffer(r,n,k,4)
+    previous_smooth=(;settled.fresh...,storage.get,order=2)
+    @test_throws ArgumentError apply(;storage=target,restart=previous_smooth,mode=:free)
+    check_smooth=apply(;storage=target,restart=previous_smooth,mode=:free,limiter=:continuous)
+    @test check_smooth.fresh.limiter===:continuous && check_smooth.metrics.roots==0
+    @test held[:n]==a[:fresh_n] && held[:p]==a[:fresh_p]
     neutral=apply()
     @test all(u->u.weight>0 && abs(u.phase)<.5,neutral.nodes)
     @test sum(u->u.weight,neutral.nodes)≈1.
@@ -44,6 +66,7 @@ function area_step_tests(p,chain,args,check,lower)
     @test_throws ArgumentError test(;area_rule=:midpoint)
     @test_throws ArgumentError test(;area_stencil=7)
     @test_throws ArgumentError test(;restart=(;prev...,get=(i,j,k)->[0.]))
+    @test_throws ArgumentError test(;limiter=:continuous)
     next=test()
     @test next.metrics.roots==0
     @test next.used.U==neutral.fresh.U && next.used_mu==neutral.used_mu

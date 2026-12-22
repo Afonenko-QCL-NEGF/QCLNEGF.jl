@@ -85,7 +85,7 @@ end
     end
 end
 
-function _area_sigma(raw,y,δ,workers)
+function _area_sigma(raw,y,δ,workers;limiter=:dyadic)
     (;n,p)=raw
     rank,_,ne,nk=size(n)
     K=_area_kernels(ne,y,δ)
@@ -100,7 +100,7 @@ function _area_sigma(raw,y,δ,workers)
         v,a,b=ntuple(_->similar(z),3)
         for k in lo:hi
             @views W .= n[:,:,:,k].+p[:,:,:,k]
-            _smooth_width!(D,F,W,zeros(ne))
+            _smooth_width!(D,F,W,zeros(ne);limiter)
             _area_width!(view(G,:,:,:,k),W,D,F,δ)
             for j=1:rank, i=1:rank
                 fill!(a,0.)
