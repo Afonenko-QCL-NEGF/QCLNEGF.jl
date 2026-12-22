@@ -232,20 +232,28 @@ end
 _annular_bounds(c) = c.axis===:k2 ? (c.lo,c.hi) : (c.top-c.hi,c.top-c.lo)
 _annular_measure(c) = c.axis===:k2 ? (c.hi-c.lo)/2 : c.hi-c.lo
 
-function _annular_full(cell;width=:rates)
-    (;frame,blocks,hop,rates,d,lo,hi) = cell
-    n,m = length(blocks),length(d)
-    r = size(frame,2)
-    M = zeros(ComplexF64,n*m,n*m)
+function _annular_period_sources(cell)
+    (;frame,rates) = cell
+    n,r = length(rates),size(frame,2)
     sources = map(_->zeros(ComplexF64,n*r,n*r),first(rates))
     for i in 1:n
-        offset = (i-1)*m
-        rows = offset+1:offset+m
         cols = (i-1)*r+1:i*r
-        M[rows,rows] = blocks[i]
         for (A,R) in zip(sources,rates[i])
             A[cols,cols] = R
         end
+    end
+    return sources
+end
+
+function _annular_full(cell;width=:rates)
+    (;frame,blocks,hop,d,lo,hi) = cell
+    n,m = length(blocks),length(d)
+    M = zeros(ComplexF64,n*m,n*m)
+    sources = _annular_period_sources(cell)
+    for i in 1:n
+        offset = (i-1)*m
+        rows = offset+1:offset+m
+        M[rows,rows] = blocks[i]
         if i>1
             M[offset,offset+1] = M[offset+1,offset] = -hop
         end
