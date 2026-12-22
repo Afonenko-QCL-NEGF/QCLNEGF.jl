@@ -137,6 +137,27 @@ function area_step_tests(p,chain,args,check,lower)
         @test norm(b[:n]+b[:p]-expected)<=1e-12norm(expected)
         @test a==previous
     end
+    twice,refined=area_buffer(r,n,k,8)
+    double_step(;kw...)=mixed(;storage=twice,area_order=4,area_refine=true,kw...)
+    @test_throws ArgumentError double_step(;area_refine=false)
+    @test_throws ArgumentError double_step(;area_order=8)
+    @test_throws ArgumentError double_step(;mode=:free)
+    @test_throws ArgumentError double_step(;width_mix=.5)
+    @test_throws ArgumentError double_step(;area_rule=:gauss)
+    @test_throws ArgumentError double_step(;restart=seed.fresh)
+    @test_throws ArgumentError double_step(;area_refine=1)
+    fine=double_step()
+    @test fine.area_refine && length(fine.nodes)==8 && fine.metrics.roots>0
+    @test abs(fine.metrics.I-1.)<1e-10 && fine.metrics.rP<=1e-9
+    @test fine.metrics.kms<=1e-10 && fine.metrics.psd>=-1e-10
+    @test norm(fine.data.FA+fine.data.D-fine.data.I,1)<1e-10
+    @test a==previous
+    follow,returned=area_buffer(r,n,k,8)
+    refined_input=(;fine.fresh...,twice.get,order=4,options...)
+    free_step=test(;restart=refined_input,options...,area_order=4,storage=follow)
+    @test free_step.metrics.roots==0 && free_step.used_mu==fine.used_mu
+    @test free_step.used.U==fine.fresh.U
+    @test returned[:n]==refined[:fresh_n] && returned[:p]==refined[:fresh_p]
     a[:n][1,1,1,1,1]=-2.
     @test_throws ArgumentError mixed(;width_mix=.5)
     @test test(;restart=input,options...).metrics.roots==0

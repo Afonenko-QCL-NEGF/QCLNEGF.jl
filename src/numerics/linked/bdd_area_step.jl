@@ -1,11 +1,16 @@
-function _area_check(restart,order,interpolation,mode,storage,rule=:gauss,stencil=5)
+function _area_check(restart,order,interpolation,mode,storage,rule=:gauss,stencil=5;area_refine=false)
     linked_bdd_causal_nodes(order;area_rule=rule)
     stencil isa Int && stencil in (5,7) && interpolation===:hermite5 &&
         storage isa NamedTuple && hasproperty(storage,:get) && hasproperty(storage,:put) &&
         restart isa NamedTuple && hasproperty(restart,:U) && hasproperty(restart,:mu) ||
         throw(ArgumentError("неверный вход энергетической квадратуры"))
+    if area_refine
+        rule===:midpoint && mode===:neutral && hasproperty(restart,:get) && iseven(order) ||
+            throw(ArgumentError("удвоение требует повторного теплового шага на равномерной мере"))
+        linked_bdd_causal_nodes(order÷2;area_rule=rule)
+    end
     if hasproperty(restart,:get)
-        hasproperty(restart,:order) && restart.order===order &&
+        hasproperty(restart,:order) && restart.order===(area_refine ? order÷2 : order) &&
             get(restart,:area_rule,:gauss)===rule && get(restart,:area_stencil,5)===stencil ||
             throw(ArgumentError("изменена энергетическая квадратура"))
     else
@@ -65,7 +70,7 @@ function _area_return!(store,ctx,op,sub,kT,root,nodes,workers)
     return (;used=(;root.U),fresh=(;U,root.mu),used_mu=root.mu,rule=sub,metrics=m,data,nodes,currents)
 end
 
-function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic)
+function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic,area_refine=false)
     width_mix isa Float64 && 0<width_mix<=1 &&
         (width_mix==1 || (mode===:neutral && hasproperty(raw,:get))) ||
         throw(ArgumentError("смешивание Γ требует повторной тепловой квадратуры"))
@@ -76,7 +81,11 @@ function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gau
     sub=(;base...,length=base.length*m,first=base.first*m,pad=base.pad*m,
         step=base.step/m,y=base.y*m)
     nodes=linked_bdd_causal_nodes(order;area_rule=rule)
-    if hasproperty(raw,:get)
+    if area_refine
+        mode===:neutral && rule===:midpoint && width_mix==1. && order==2raw.order ||
+            throw(ArgumentError("неверный переход к удвоенной мере"))
+        _area_refine!(store,ctx,sub,kT,raw,nodes,workers,stencil;limiter)
+    elseif hasproperty(raw,:get)
         _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil,width_mix;limiter)
     else
         _area_seed!(store,ctx,sub,kT,raw,nodes,workers;limiter)
@@ -84,5 +93,6 @@ function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gau
     root=mode===:neutral ? _area_neutral(ctx,sub,kT,store,raw,nodes,workers) :
         (;raw.U,raw.mu,roots=0)
     result=_area_return!(store,ctx,op,sub,kT,root,nodes,workers)
+    area_refine && return (;result...,area_refine=true)
     return width_mix==1 ? result : (;result...,width_mix)
 end

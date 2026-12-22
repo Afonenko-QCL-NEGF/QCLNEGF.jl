@@ -117,12 +117,17 @@ function _area_lattice_fft(g,n;block=16)
 end
 
 function _area_lattice_lines(W,g,K,fft,workers;limiter=:dyadic)
+    (;D,F,factors)=_area_derivatives(W,g;limiter)
+    R,H=_area_transform(W,D,F,g,K,fft,workers)
+    return (;R,H,factors)
+end
+
+function _area_transform(W,D,F,g,K,fft,workers)
     (;forward,backward,block)=fft
     q=g.q
     r=size(W,1)
     n=div(size(W,3),q)
     size(K)==(3q,3q,2n) || throw(DimensionMismatch("ядро дисперсии"))
-    (;D,F,factors)=_area_derivatives(W,g;limiter)
     R,H=similar(W),similar(W)
     entries=[(i,j) for j in 1:r for i in 1:j]
     groups=cld(length(entries),block)
@@ -165,5 +170,5 @@ function _area_lattice_lines(W,g,K,fft,workers;limiter=:dyadic)
             end
         end
     end
-    return (;R,H,factors)
+    return R,H
 end

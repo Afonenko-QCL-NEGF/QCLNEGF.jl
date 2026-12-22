@@ -73,6 +73,13 @@ function verify_lattice(order,stencil=5;rule=:gauss)
         @test norm(reshape(X.r,r,r,n)-R,Inf)<1.e-11
         @test norm(reshape(X.h,r,r,n)-U,Inf)<1.e-11
         @test X.weight[:,1]==factors
+        for δ in (-.25,.25)
+            shift=LT._area_shift_kernel(n,H,δ)
+            shifted=LT._area_lattice_lines(W,g,shift,fft,workers)
+            a,b,_=LT._area_sigma((;n=.5Y,p=.5Y),H,δ,workers)
+            @test norm(shifted.R-a[:,:,:,1],Inf)<1.e-10
+            @test norm(shifted.H-b[:,:,:,1],Inf)<1.e-10
+        end
     end
     (;D,F)=LT._area_derivatives(W,g)
     for k=1:size(W,3)

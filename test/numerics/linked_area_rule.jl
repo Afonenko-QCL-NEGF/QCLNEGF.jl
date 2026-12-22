@@ -7,7 +7,7 @@ using Test
     @test_throws ArgumentError LT.linked_bdd_causal_nodes(12)
     @test_throws ArgumentError LT.linked_bdd_causal_nodes(2;area_rule=:trapezoid)
     @test_throws ArgumentError LT.linked_bdd_causal_nodes(3;area_rule=:midpoint)
-    for order in (2,4,6,8,12,16)
+    for order in (2,4,6,8,12,16,24)
         u=LT.linked_bdd_causal_nodes(order;area_rule=:midpoint)
         @test length(u)==2order
         @test all(v->v.weight==1/(2order),u)

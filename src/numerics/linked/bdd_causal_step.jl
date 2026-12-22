@@ -101,7 +101,7 @@ end
         electrostatics,stride,grid=:standard,workers=Threads.nthreads(:default),
         subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,
         area_order=0,area_rule=:gauss,area_stencil=5,storage=nothing,
-        width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic)
+        width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false)
 
 Исследовательская подстановка в нулевом поле. Из проверенной нижней
 линии БДД строится одна непрерывная ширина и обе причинные линии.
@@ -128,7 +128,7 @@ T,D,I,FA имеют размер координата × кольцо в еди�
 на центрах в режиме `:neutral`. Сохраните возвращённые узлы `nodes`
 с относительными сдвигами `phase` и положительными весами `weight`.
 Для равномерных сдвигов задайте `area_rule=:midpoint`. Здесь допустимы
-также порядки 12 и 16. Производные по сохранённой мере вычисляются
+также порядки 12, 16 и 24. Производные по сохранённой мере вычисляются
 по пяти или семи отсчётам (`area_stencil`). При начальном переходе с
 центров сплайн исходной ширины всегда использует пять отсчётов.
 В следующей подстановке передайте `restart=(;get,U,mu,order,area_rule,area_stencil)`
@@ -139,6 +139,11 @@ T,D,I,FA имеют размер координата × кольцо в еди�
 `:r,:n,:p,:h,:fresh_n,:fresh_p`. Для k=0 форма ранг × ранг × энергия
 × кольцо, для k>0 форма ранг × ранг × энергия на одном кольце.
 Поле `observe` буфера может принимать результаты каждой позиции. Обе инжекции прошлого шага читаются как `:fresh_n,:fresh_p`.
+При `area_refine=true` на повторном тепловом шаге с `:midpoint`
+удвойте `area_order` относительно `restart.order`. Обе причинные
+линии и положительная ширина в новых точках вычисляются по одному
+сплайну старой Γ. Обычный рестарт из результата сохраняет новую меру.
+Уточнение несовместимо со смешиванием и со свободным шагом.
 На повторной квадратуре в режиме `:neutral` можно задать долю
 `0 < width_mix < 1` новой ширины. Тогда `restart.get` читает также
 `:n,:p` предыдущего входа. Обе дисперсии строятся заново по выпуклой
@@ -165,7 +170,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         thermal_energy,phonon_energy,electrostatics,stride,grid=:standard,
         workers=Threads.nthreads(:default),subdivisions=1,mode=:neutral,
         interpolation=:linear,restart=nothing,area_order=0,area_rule=:gauss,area_stencil=5,
-        storage=nothing,width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic)
+        storage=nothing,width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false)
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) &&
         interpolation in (:linear,:hermite5) && all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
@@ -175,11 +180,13 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         throw(ArgumentError("общая свёртка доступна только при тепловой подготовке"))
     width_mix isa Float64 && (area_order!==0 || width_mix==1.) ||
         throw(ArgumentError("смешивание Γ требует общей квадратуры"))
+    area_refine isa Bool && (!area_refine || (area_order!==0 && width_mix==1.)) ||
+        throw(ArgumentError("уточнение требует квадратуры без смешивания"))
     if area_order===0
         isnothing(storage) && area_rule===:gauss && area_stencil===5 ||
             throw(ArgumentError("неожиданные параметры квадратуры"))
     else
-        _area_check(restart,area_order,interpolation,mode,storage,area_rule,area_stencil)
+        _area_check(restart,area_order,interpolation,mode,storage,area_rule,area_stencil;area_refine)
     end
     kT,Ω = Float64(thermal_energy),Float64(phonon_energy)
     base,_,h = _field_contour(thermal,p,chain,electrostatics,kT,Ω,stride)
@@ -192,7 +199,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
     ctx = (;p,chain,basis=_field_frame(chain),el=electrostatics,thermal_scattering)
     if area_order!==0
         result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
-            workers,area_rule,area_stencil,width_mix;limiter)
+            workers,area_rule,area_stencil,width_mix;limiter,area_refine)
     else
         seed = (;lower=lower.used,h,U=thermal.potential,thermal.mu)
         rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation,limiter)
