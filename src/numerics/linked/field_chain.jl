@@ -246,6 +246,9 @@ function _field_populate!(ws,kin,src,F,W,tails,feeds,pad,e,k,tap)
         occ = view(out.density,:,e,k)
         flux = view(out.flow,:,e,k)
         mul!(U,W,Y)
+        if channel==1 && hasproperty(src,:cells) && 1<=q<=size(src.n,3)
+            _bdd_cell_source!(src,ws,W,g,U,q)
+        end
         isnothing(tap) || _field_window_kinetics!(tap,U,g,e,k,channel)
         for i in 1:nz
             occ[i] = real(dot(view(W,i,:),view(U,i,:)))
@@ -274,7 +277,7 @@ function _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sour
     nkin = isnothing(transfer) ? length(out.kinetics) : 2
     for cached in (false,true)
         width = cached ? m : span
-        N._production_worker_ranges!(nk*width,slots;nested=true) do _,lo,hi
+        N._production_worker_ranges!(nk*width,slots;nested=true) do slot,lo,hi
             for k in cld(lo,width):cld(hi,width)
                 start = max(1,lo-(k-1)*width)
                 stop = min(width,hi-(k-1)*width)
@@ -287,6 +290,10 @@ function _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sour
                     ws = _field_chain_workspace(c,nkin)
                     src = isnothing(sources) ? nothing :
                         (;n=view(sources.n,:,:,:,k),p=view(sources.p,:,:,:,k),sources.f,sources.fb)
+                    if hasproperty(sources,:cells)
+                        src = (;src...,cells=view(sources.cells,:,k,slot),
+                            sigma=view(S,:,:,:,k),Q=c.Q)
+                    end
                     _field_chain_values!(ws,c,cache,chain,z,S,k,pad,stride,start:stop,out,src,transfer)
                 end
             end

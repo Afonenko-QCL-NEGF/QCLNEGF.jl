@@ -32,7 +32,7 @@ function _bdd_causal_update(ctx,op,rule,kT,state,workers,mode;thermal_scattering
     elseif mode!==:free
         throw(ArgumentError("неизвестный шаг нулевого поля"))
     end
-    (;lo,U,G,q,direct,spec,kin,src,psd) = _field_energy_response(ctx,w,X,workers)
+    (;lo,U,G,q,direct,spec,kin,src,psd,source,anti) = _field_energy_response(ctx,w,X,workers)
     if mode===:neutral
         norm(direct-root.profile,1)<=1e-10 ||
             error("плотность кинетики не воспроизвела тепловой корень")
@@ -43,6 +43,8 @@ function _bdd_causal_update(ctx,op,rule,kT,state,workers,mode;thermal_scattering
         _field_energy_inject(op,w,rule,mu,kT,lo,workers)
     end
     fresh = (;sources.n,sources.p,U,mu)
+    moments = _field_moments(ctx.p,w,chain,lo,(;anti),X,fresh)
+    currents = _bdd_flow(moments.current,moments.direct,moments.flux,source,moments.balance)
     chk = _field_energy_defect(fresh.n,fresh.p,w)
     wn = _field_norm_ratio(X.n,fresh.n,ctx.p.wk)
     wp = _field_norm_ratio(X.p,fresh.p,ctx.p.wk)
@@ -53,7 +55,7 @@ function _bdd_causal_update(ctx,op,rule,kT,state,workers,mode;thermal_scattering
         mean=G.mean,dU=G.delta_U,wn,wp,width,psd=minimum_psd,
         kms=max(K.kms,kin.kms,src.kms,chk.kms),jump=kin.jump,
         window=maximum(spec),roots)
-    return (;used=X,fresh,used_mu=mu,rule,metrics,data)
+    return (;used=X,fresh,used_mu=mu,rule,metrics,data,currents)
 end
 
 function _bdd_check_limiter(interpolation,restart,limiter)
@@ -150,6 +152,12 @@ T,D,I,FA имеют размер координата × кольцо в еди�
 обновлённый μ в `fresh`. Остальные матрицы находятся в новом буфере.
 Число и L¹ считаются после интегрирования, для матричных невязок
 возвращаются худшие значения по всем позициям.
+В `currents` возвращаются токи обеих линий вместе (`current`) и на
+действительной оси (`direct`), локальный источник `source` от входной Σ
+и невязка `equation=diff(direct)-source` в А/см². Поток энергии `flux`
+и мощности в `balance` даны в Вт/см². Для `used` и `fresh` сравниваются
+обе пары инжекций на одной фактической кинетике. В `seam_L1` и
+`continuity_L1` модуль берётся до суммирования по фазам.
 Энергии и потенциал в E₀. Дефект `window` учитывает только полосу.
 Результат не удостоверяет спектральную массу или физическую приёмку.
 """

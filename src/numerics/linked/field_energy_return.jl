@@ -61,7 +61,11 @@ end
 function _field_energy_response(ctx,w,X,workers)
     (;chain,basis,p,el)=ctx
     iszero(w.stride) || throw(ArgumentError("проверка только в нуле"))
-    lo=_field_chain(chain,basis,w.lower,_field_full_sigma(X),X.U,w.step,0,workers;sources=_field_sources(X,w))
+    slots=_matsubara_resolvent_workers(workers,p.nk*length(w.lower))
+    cells=zeros(p.nz,p.nk,slots)
+    sources=(;_field_sources(X,w)...,cells)
+    lo=_field_chain(chain,basis,w.lower,_field_full_sigma(X),X.U,w.step,0,workers;sources)
+    source=_bdd_cell_integral(p,w,cells)
     hi=_field_chain(chain,basis,w.upper,X.h,X.U,w.step,0,workers)
     q=_field_density(p,w,lo,hi)
     direct=vec(sum(reshape(q.zero_measure.I,p.nz,:);dims=2))
@@ -76,5 +80,5 @@ function _field_energy_response(ctx,w,X,workers)
         @views upper[:,:,j,k].=im.*(a.-a')
     end
     psd=_field_positivity((X.n,X.p,L,P,upper),workers)
-    return (;lo,U,G,q,direct,spec,kin,src,psd)
+    return (;lo,U,G,q,direct,spec,kin,src,psd,source,hi.anti)
 end

@@ -33,6 +33,9 @@ function area_step_tests(p,chain,args,check,lower)
     @test fast.fresh.n≈seed.fresh.n rtol=1e-11
     @test fast.fresh.p≈seed.fresh.p rtol=1e-11
     @test fast.data==seed.data && fast.fresh.U==seed.fresh.U
+    @test fast.currents.current==seed.currents.current
+    @test fast.currents.source==seed.currents.source
+    @test abs(seed.currents.balance.fresh-fast.currents.balance.fresh)<1e-9
     @test fast.metrics.psd>=-1e-10 && fast.metrics.kms<=1e-10
     r,n,k=p.r,seed.rule.length,p.nk
     storage,a=area_buffer(r,n,k,4)
@@ -80,6 +83,11 @@ function area_step_tests(p,chain,args,check,lower)
     @test_throws ArgumentError test(;restart=(;prev...,get=(i,j,k)->[0.]))
     @test_throws ArgumentError test(;limiter=:continuous)
     next=test()
+    for out in (seed,fast,neutral,next)
+        @test maximum(abs,out.currents.equation)<1e-6
+        @test all(LT._field_balances(out.currents.balance))
+        @test out.currents.maximum_current<=.05
+    end
     @test next.metrics.roots==0
     @test next.used.U==neutral.fresh.U && next.used_mu==neutral.used_mu
     @test next.nodes==neutral.nodes

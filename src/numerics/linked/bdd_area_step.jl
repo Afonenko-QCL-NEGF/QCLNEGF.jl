@@ -32,20 +32,22 @@ function _area_one!(store,ctx,op,sub,kT,root,nodes,j,workers)
     result=_bdd_causal_update(ctx,op,part,kT,state,workers,:free;thermal_scattering=method)
     store.put(:fresh_n,j,0,result.fresh.n)
     store.put(:fresh_p,j,0,result.fresh.p)
-    return (;result.data,result.metrics)
+    return (;result.data,result.metrics,result.currents)
 end
 
 function _area_return!(store,ctx,op,sub,kT,root,nodes,workers)
     data=NamedTuple{(:T,:D,:I,:FA)}(ntuple(_->zeros(ctx.p.nz,ctx.p.nk),4))
     metrics=NamedTuple[]
+    total=nothing
     for (j,u) in enumerate(nodes)
         result=_area_one!(store,ctx,op,sub,kT,root,nodes,j,workers)
         for key in keys(data)
             data[key] .+= u.weight.*result.data[key]
         end
         push!(metrics,result.metrics)
+        total=_bdd_add_currents!(total,result.currents,u.weight)
         if hasproperty(store,:observe)
-            store.observe((;j,u,result.metrics,result.data))
+            store.observe((;j,u,result.metrics,result.data,result.currents))
         end
     end
     direct=vec(sum(data.I;dims=2))
@@ -59,7 +61,8 @@ function _area_return!(store,ctx,op,sub,kT,root,nodes,workers)
         rP=G.r_P,mean=G.mean,dU=G.delta_U,wn=peak(:wn),wp=peak(:wp),width=peak(:width),
         psd=minimum(a->a.psd,metrics),kms=peak(:kms),jump=peak(:jump),
         window=peak(:window),root.roots)
-    return (;used=(;root.U),fresh=(;U,root.mu),used_mu=root.mu,rule=sub,metrics=m,data,nodes)
+    currents=_bdd_area_currents(total)
+    return (;used=(;root.U),fresh=(;U,root.mu),used_mu=root.mu,rule=sub,metrics=m,data,nodes,currents)
 end
 
 function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic)
