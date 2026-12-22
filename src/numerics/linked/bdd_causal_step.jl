@@ -82,7 +82,8 @@ end
     linked_bdd_causal_step(p,chain,thermal,lower; thermal_energy,phonon_energy,
         electrostatics,stride,grid=:standard,workers=Threads.nthreads(:default),
         subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,
-        area_order=0,area_rule=:gauss,area_stencil=5,storage=nothing)
+        area_order=0,area_rule=:gauss,area_stencil=5,storage=nothing,
+        width_mix=1.0)
 
 Исследовательская подстановка в нулевом поле. Из проверенной нижней
 линии БДД строится одна непрерывная ширина и обе причинные линии.
@@ -114,6 +115,11 @@ T,D,I,FA имеют размер координата × кольцо в еди�
 `:r,:n,:p,:h,:fresh_n,:fresh_p`. Для k=0 форма ранг × ранг × энергия
 × кольцо, для k>0 форма ранг × ранг × энергия на одном кольце.
 Поле `observe` буфера может принимать результаты каждой позиции. Обе инжекции прошлого шага читаются как `:fresh_n,:fresh_p`.
+На повторной квадратуре в режиме `:neutral` можно задать долю
+`0 < width_mix < 1` новой ширины. Тогда `restart.get` читает также
+`:n,:p` предыдущего входа. Обе дисперсии строятся заново по выпуклой
+комбинации ширин. После этого μ и U определяются как обычно. Смесь
+не переносится в свободную подстановку. По умолчанию доля равна 1.
 В результате `used` и `fresh` при квадратуре содержат общие U и
 обновлённый μ в `fresh`. Остальные матрицы находятся в новом буфере.
 Число и L¹ считаются после интегрирования, для матричных невязок
@@ -125,11 +131,13 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         thermal_energy,phonon_energy,electrostatics,stride,grid=:standard,
         workers=Threads.nthreads(:default),subdivisions=1,mode=:neutral,
         interpolation=:linear,restart=nothing,area_order=0,area_rule=:gauss,area_stencil=5,
-        storage=nothing)
+        storage=nothing,width_mix=1.0)
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) &&
         interpolation in (:linear,:hermite5) && all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
         (thermal_energy,phonon_energy)) || throw(ArgumentError("параметры причинного шага"))
+    width_mix isa Float64 && (area_order!==0 || width_mix==1.) ||
+        throw(ArgumentError("смешивание Γ требует общей квадратуры"))
     if area_order===0
         isnothing(storage) && area_rule===:gauss && area_stencil===5 ||
             throw(ArgumentError("неожиданные параметры квадратуры"))
@@ -147,7 +155,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
     ctx = (;p,chain,basis=_field_frame(chain),el=electrostatics)
     if area_order!==0
         return _bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
-            workers,area_rule,area_stencil)
+            workers,area_rule,area_stencil,width_mix)
     end
     seed = (;lower=lower.used,h,U=thermal.potential,thermal.mu)
     rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation)

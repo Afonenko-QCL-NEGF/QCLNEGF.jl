@@ -10,6 +10,7 @@ end
 function area_step_tests(p,chain,args,check,lower)
     advance(;kw...)=LT.linked_bdd_causal_step(p,chain,check,lower;
         args...,stride=1,workers=2,interpolation=:hermite5,kw...)
+    @test_throws ArgumentError advance(;width_mix=.5)
     @test_throws ArgumentError advance(;area_order=2)
     @test_throws ArgumentError advance(;storage=(;))
     @test_throws ArgumentError advance(;area_rule=:midpoint)
@@ -19,6 +20,7 @@ function area_step_tests(p,chain,args,check,lower)
     storage,a=area_buffer(r,n,k,4)
     apply(;kw...)=advance(;area_order=2,storage,restart=seed.fresh,kw...)
     @test_throws ArgumentError apply(;mode=:free)
+    @test_throws ArgumentError apply(;width_mix=.5)
     @test_throws ArgumentError apply(;area_order=3)
     @test_throws ArgumentError apply(;area_stencil=7.)
     @test_throws ArgumentError apply(;area_stencil=6)
@@ -69,4 +71,22 @@ function area_step_tests(p,chain,args,check,lower)
     @test b[:n]==a[:fresh_n] && b[:p]==a[:fresh_p]
     @test step.metrics.kms<=1e-10 && step.metrics.psd>=-1e-10
     @test norm(step.data.FA+step.data.D-step.data.I,1)<1e-10
+    @test_throws ArgumentError test(;restart=input,options...,width_mix=.5)
+    mixed(;kw...)=test(;restart=input,options...,mode=:neutral,kw...)
+    for α in (0.,-1.,1.5,true,NaN,Inf)
+        @test_throws ArgumentError mixed(;width_mix=α)
+    end
+    previous=deepcopy(a)
+    for α in (.5,.25)
+        state=mixed(;width_mix=α)
+        @test state.width_mix===α
+        @test state.metrics.kms<=1e-10 && state.metrics.psd>=-1e-10
+        @test abs(state.metrics.I-1.)<1e-10 && state.metrics.rP<=1e-9
+        expected=(1-α)*(a[:n]+a[:p])+α*(a[:fresh_n]+a[:fresh_p])
+        @test norm(b[:n]+b[:p]-expected)<=1e-12norm(expected)
+        @test a==previous
+    end
+    a[:n][1,1,1,1,1]=-2.
+    @test_throws ArgumentError mixed(;width_mix=.5)
+    @test test(;restart=input,options...).metrics.roots==0
 end

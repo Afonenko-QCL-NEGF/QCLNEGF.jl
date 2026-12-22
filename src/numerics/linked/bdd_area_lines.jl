@@ -30,7 +30,21 @@ function _area_seed!(store,ctx,sub,kT,raw,nodes,workers)
     return nothing
 end
 
-function _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil)
+# Обе пары при одном μ хранятся на одних и тех же узлах. Смешиваем
+# до дисперсии и решения корня, не затрагивая число или профиль.
+function _area_blend!(a,b,raw,j,k,ctx,sub,workers,α)
+    c=_area_read(raw.get,:n,j,k,ctx,sub)
+    d=_area_read(raw.get,:p,j,k,ctx,sub)
+    ring(x)=reshape(x,size(x)...,1)
+    _field_injection_axes(ring(c),ring(d),sub.y,workers)
+    _field_injection_axes(ring(a),ring(b),sub.y,workers)
+    β=1-α
+    @. a=β*c+α*a
+    @. b=β*d+α*b
+    return nothing
+end
+
+function _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil,width_mix=1.)
     # При равном шаге все позиции образуют одну решётку. Пересчёт
     # единицы энергии в ядре Коши меняет длину и высоту верхней линии.
     q=length(nodes)
@@ -44,6 +58,7 @@ function _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil)
         for j in eachindex(nodes)
             a=_area_read(raw.get,:fresh_n,j,k,ctx,sub)
             b=_area_read(raw.get,:fresh_p,j,k,ctx,sub)
+            width_mix<1 && _area_blend!(a,b,raw,j,k,ctx,sub,workers,width_mix)
             @views W[:,:,j:q:end] .= a.+b
             store.put(:n,j,k,a)
             store.put(:p,j,k,b)
