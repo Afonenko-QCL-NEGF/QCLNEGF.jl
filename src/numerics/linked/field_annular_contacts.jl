@@ -218,11 +218,14 @@ function _annular_contacts(cell;orders=(8,12,16,24),atol=_CONTACT_LIMITS,
 end
 
 """
-    linked_annular_contacts(ctx, X, k, j; κ, axis=:k2, orders=(8,12,16,24),
-        atol, matrix_rtol=1e-8, max_dimension=256, width=:rates)
+    linked_annular_contacts(ctx, X, k, j; κ, axis=:k2, at_energy=nothing,
+        at_k2=nothing, orders=(8,12,16,24), atol, matrix_rtol=1e-8,
+        max_dimension=256, width=:rates)
 
 Локальный интеграл вещественной линии по площади кольца на входе БДД
 или при `axis=:energy` по энергетической ячейке исходного радиуса.
+Для среза внутри ячейки используйте `at_energy` или `at_k2`, как
+в [`linked_annular_resolution`](@ref).
 Центральный период целиком сохраняется. Оба плеча проецируются из узлов
 их стыков. Для внутренних полюсов `width=:rates` проверяет согласие ширин по
 двум наборам собственных векторов, `width=:eigen` использует мнимые
@@ -247,8 +250,9 @@ end
 даёт полное число узлов принятого порядка.
 При отказе `accepted=false`, `reason=:kinetic_skew`.
 """
-function linked_annular_contacts(ctx,X,k,j;κ,axis=:k2,kwargs...)
-    cell = _annular_cell(ctx,X,k,j,κ,axis)
+function linked_annular_contacts(ctx,X,k,j;κ,axis=:k2,at_energy=nothing,at_k2=nothing,
+        kwargs...)
+    cell = _annular_cell(ctx,X,k,j,κ,axis;at_energy,at_k2)
     a = _annular_contacts(cell;kwargs...)
     lo,hi = _annular_bounds(cell)
     return (;a...,k,j,lo,hi,cell.energy)

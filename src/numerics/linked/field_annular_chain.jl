@@ -1,6 +1,7 @@
 # Один вход БДД. Исходные r,n,p постоянны внутри каждой ячейки.
 # Индекс по энергии отсчитывается от первой физической ячейки без запаса.
-function _annular_cell(ctx,X,k,j,κ,axis;padded=false,rule=nothing)
+function _annular_cell(ctx,X,k,j,κ,axis;padded=false,rule=nothing,
+        at_energy=nothing,at_k2=nothing)
     (;chain,w,p) = ctx
     (;periods,diagonal,links,x,frame,left,right,hop) = chain
     axis in (:energy,:k2) || throw(ArgumentError("неизвестная ось"))
@@ -24,8 +25,19 @@ function _annular_cell(ctx,X,k,j,κ,axis;padded=false,rule=nothing)
     radial = axis===:k2
     lo,hi = radial ? (grid.faces[k]^2,grid.faces[k+1]^2) : (0.,w.step)
     d = radial ? slope : ones(nz)
-    top = radial ? energy : energy+.5w.step
     base = radial ? diagonal[:,1] : diagonal[:,k]
+    if !isnothing(at_energy)
+        radial || throw(ArgumentError("при интегрировании по энергии задайте at_k2"))
+        energy = _annular_slice(at_energy,energy-.5w.step,energy+.5w.step)
+    end
+    if !isnothing(at_k2)
+        radial && throw(ArgumentError("при интегрировании по кольцу задайте at_energy"))
+        t = _annular_slice(at_k2,grid.faces[k]^2,grid.faces[k+1]^2)
+        # Сдвиг общий для всех периодов. Источник и вес относятся к
+        # исходному кольцу даже на его границе с соседним кольцом.
+        t==κ[k]^2 || (base = diagonal[:,1] .+ slope.*t)
+    end
+    top = radial ? energy : energy+.5w.step
     H = SymTridiagonal(base+X.U+voltage*(.5 .- x),links)
     blocks = Matrix{ComplexF64}[]
     rates = NTuple{2,Matrix{ComplexF64}}[]
@@ -49,6 +61,12 @@ function _annular_cell(ctx,X,k,j,κ,axis;padded=false,rule=nothing)
     scale = p.spin_degeneracy*density/(2π)
     mass = density/(2π*p.wk[k])
     return (;blocks,rates,frame,hop,d,lo,hi,axis,top,energy,voltage,links,p,scale,mass)
+end
+
+function _annular_slice(x,lo,hi)
+    x isa Real && !(x isa Bool) && isfinite(x) && lo<=x<=hi ||
+        throw(ArgumentError("координата среза вне исходной ячейки"))
+    return Float64(x)
 end
 
 # Прямая подстановка в полные блоки БДД, без диагонализации и вычетов.
@@ -140,20 +158,22 @@ function _annular_observables(cell,G,L,P,seams,energy)
 end
 
 """
-    linked_annular_resolution(ctx, X, k, j; κ, axis=:k2, depth=24, radius=2.5,
-        pole_tolerance=1e-8, method=:auto, kwargs...)
+    linked_annular_resolution(ctx, X, k, j; κ, axis=:k2, at_energy=nothing,
+        at_k2=nothing, depth=24, radius=2.5, pole_tolerance=1e-8, method=:auto, kwargs...)
 
 Проверка одной ячейки вещественной оси БДД при фиксированных `U,r,n,p`.
 `k,j` — индексы с единицы в матрицах источников, `κ` — исходные
 безразмерные радиусы. При `axis=:k2` энергия фиксирована в центре,
-при `axis=:energy` фиксирован радиус исходного узла. Возвращает
+при `axis=:energy` фиксирован радиус исходного узла. Срез внутри этой
+же ячейки можно задать безразмерной энергией `at_energy` в первом
+случае или квадратом безразмерного радиуса `at_k2` во втором. Возвращает
 вклад в число и профиль в долях N₀, ток на всех гранях в А/см²,
 спектральную матрицу кольца и мощность в Вт/см² за период.
 `kwargs` передаются в [`linked_resonance_integral`](@ref).
 """
-function linked_annular_resolution(ctx,X,k,j;κ,axis=:k2,depth=24,radius=2.5,
-        pole_tolerance=1.e-8,method=:auto,kwargs...)
-    cell = _annular_cell(ctx,X,k,j,κ,axis)
+function linked_annular_resolution(ctx,X,k,j;κ,axis=:k2,at_energy=nothing,at_k2=nothing,
+        depth=24,radius=2.5,pole_tolerance=1.e-8,method=:auto,kwargs...)
+    cell = _annular_cell(ctx,X,k,j,κ,axis;at_energy,at_k2)
     return _annular_integrate(ctx,cell,k,j;depth,radius,pole_tolerance,method,kwargs...)
 end
 
@@ -183,7 +203,8 @@ function _annular_integrate(ctx,cell,k,j;depth=24,radius=2.5,
 end
 
 """
-    linked_annular_reference(ctx, X, k, j; κ, axis=:k2, max_dimension=2048, width=:rates)
+    linked_annular_reference(ctx, X, k, j; κ, axis=:k2, at_energy=nothing,
+        at_k2=nothing, max_dimension=2048, width=:rates)
 
 Независимый интеграл по одной оси на полной матрице конечной
 цепи. Требует устойчивого разложения и памяти порядка квадрата числа
@@ -192,13 +213,16 @@ end
 обеим кинетикам. `width=:eigen` воспроизводит исходную диагонализацию.
 По умолчанию интегрирует по площади кольца при заданной энергии.
 При `axis=:energy` интегрирует по энергии при заданном радиусе.
+Координата среза `at_energy` или `at_k2` задаётся так же, как в
+[`linked_annular_resolution`](@ref). Сохраняется полный вес второй оси.
 Границы `lo,hi` и полюсы возвращаются в координатах выбранной оси.
 """
-function linked_annular_reference(ctx,X,k,j;κ,axis=:k2,max_dimension=2048,width=:rates)
+function linked_annular_reference(ctx,X,k,j;κ,axis=:k2,at_energy=nothing,at_k2=nothing,
+        max_dimension=2048,width=:rates)
     n,m = ctx.chain.periods,size(ctx.chain.frame,1)
     max_dimension isa Int && 0<n*m<=max_dimension ||
         throw(ArgumentError("превышен бюджет размерности матричной опоры"))
-    cell = _annular_cell(ctx,X,k,j,κ,axis)
+    cell = _annular_cell(ctx,X,k,j,κ,axis;at_energy,at_k2)
     a = _annular_full(cell;width)
     poles = axis===:k2 ? a.poles : cell.top .- a.poles
     lo,hi = _annular_bounds(cell)
