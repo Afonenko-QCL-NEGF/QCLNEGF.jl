@@ -106,6 +106,12 @@ end
         starts = NamedTuple[]
         fromzero = NamedTuple[]
         direct = advance(;start_record=q->push!(starts,q),zero_record=q->push!(fromzero,q))
+        anchor = advance(;lower_only=true,start_record=error,zero_record=error)
+        @test anchor.status===:causal_seed && anchor.physical_validation===:pending
+        @test isnothing(anchor.prepared) && isempty(anchor.history) && !hasproperty(anchor,:bridge)
+        @test anchor.lower.used==direct.lower.used && anchor.lower.passed
+        @test_throws ArgumentError advance(;lower_only=true,restart=(;))
+        @test advance(;max_dress=1,lower_only=true).status===:zero_budget
         @testset "Одна тепловая пара и свободный шаг на всей квадратуре" begin
             area_step_tests(p,chain,args,check,direct.lower)
         end

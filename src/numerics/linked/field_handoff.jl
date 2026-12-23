@@ -76,7 +76,7 @@ end
     linked_matsubara_field(p, chain, thermal; thermal_energy, phonon_energy,
         electrostatics, stride, steps, seed, max_dress=210, free_steps=8,
         grid=:standard, workers=Threads.nthreads(:default), restart=nothing,
-        observe=identity, checkpoint=identity, free_state=nothing, free_record=nothing, start_record=nothing, zero_record=nothing, cell_charge=false, radial_order=0)
+        observe=identity, checkpoint=identity, free_state=nothing, free_record=nothing, start_record=nothing, zero_record=nothing, cell_charge=false, radial_order=0, lower_only=false)
 
 Продолжить проверенный результат [`linked_matsubara_equilibrium`](@ref)
 с двумя контурами в поле с периодическим Хартри. Целый знаковый
@@ -96,6 +96,11 @@ end
 средние по ячейке при её собственных r,n,p,h. При `radial_order=0`
 действует прежний узловой метод. Для интегрального шага нет проверки
 вершинного тока и расширения спектра. Результат диагностический.
+
+При `lower_only=true` вернуть исходную нижнюю линию после восьми
+свободных шагов в нуле. Статус `:causal_seed` допускает только передачу
+в [`linked_bdd_causal_step`](@ref). Здесь нет полевой подстановки,
+проверки нуля или подготовленного рестарта поля.
 
 При заданном `start_record(q)` первая выполненная подстановка передаёт
 доступные только для чтения `q.input` до подготовки, первичные плотности
@@ -164,7 +169,9 @@ end
 function linked_matsubara_field(p::LinkedProblem,chain,thermal;
         thermal_energy,phonon_energy,electrostatics,stride,steps,seed,max_dress=210,
         free_steps=8,grid=:standard,workers=Threads.nthreads(:default),restart=nothing,
-        observe=identity,checkpoint=identity,free_state=nothing,free_record=nothing,start_record=nothing,zero_record=nothing,cell_charge::Bool=false,radial_order=0)
+        observe=identity,checkpoint=identity,free_state=nothing,free_record=nothing,start_record=nothing,zero_record=nothing,cell_charge::Bool=false,radial_order=0,lower_only::Bool=false)
+    lower_only && (!isnothing(restart) || cell_charge) &&
+        throw(ArgumentError("нижняя опора требует чистого входа без измерения поля"))
     all(x->x isa Int && x>0,(steps,max_dress,free_steps,workers)) && free_steps>=8 &&
         all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
             (thermal_energy,phonon_energy,seed)) || throw(ArgumentError("неверные параметры поля"))
@@ -191,6 +198,7 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     isnothing(radial) || (info = (;info...,radial_order,physical_validation=:pending))
     empty = (;history=NamedTuple[],free_count=0,prepared=nothing)
     lower.passed || return (;info...,empty...,status=:zero_budget)
+    lower_only && return (;info...,empty...,status=:causal_seed,physical_validation=:pending)
     # При проверке KMS два буфера разбиваются на L, P и вещественный
     # скачок. Длина не меньше двух запасов оставляет внутренний участок.
     tile = isnothing(radial) ? rule.length : _field_radial_tile(rule.length,rule.pad)
