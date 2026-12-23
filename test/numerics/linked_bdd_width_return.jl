@@ -7,6 +7,7 @@ include("../support/bdd_joint.jl")
 # проверочным состоянием, сходимость свободного шага не предполагается.
 @testset "Прямая подстановка из предвычисленных блоков" begin
     (;p,chain,thermal,lower,state,args)=joint_input()
+    U,mu=state.U,thermal.mu
     @testset "Полный блок сдвига, физические границы и короткий остаток" begin
         kT=args.thermal_energy
         base,_,_=LT._field_contour(thermal,p,chain,args.electrostatics,kT,args.phonon_energy,1)
@@ -31,7 +32,6 @@ include("../support/bdd_joint.jl")
         end
     end
     options=(;args...,stride=1,workers=1)
-    U,mu=state.U,thermal.mu
     function source(name,j,k)
         name in (:fresh_n,:fresh_p) && 1<=j<=48 && 1<=k<=p.nk || error("неверный вход")
         A=name===:fresh_n ? state.n : state.p
