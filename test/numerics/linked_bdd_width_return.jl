@@ -104,5 +104,26 @@ include("../support/bdd_joint.jl")
         return pair
     end
     @test_throws ArgumentError rolling(tile;ref=wrong)
+
+    # Текущая пара создаётся первым проходом. Повтор с новой границей
+    # должен только читать её. Чтение будущих строк запрещено.
+    pair=(;n=similar(state.n),p=similar(state.p))
+    expected=Ref((1,1))
+    function capture(j,rows,x)
+        (j,first(rows))==expected[] || error("повторная запись")
+        for key in (:n,:p)
+            copyto!(view(pair[key],:,:,rows,:),x[key])
+        end
+        expected[]=last(rows)==n ? (j+1,1) : (j,last(rows)+1)
+    end
+    function generated(j,rows,k)
+        (j,last(rows))<expected[] || error("чтение до записи")
+        return (;n=pair.n[:,:,rows,k],p=pair.p[:,:,rows,k])
+    end
+    io=(;get=readblock,reference=generated,capture,emit)
+    saved=LT.linked_bdd_width_return(p,chain,thermal,lower,io,full.rule,U,mu;
+        options...,verify_transfer=true,strip=tile)
+    @test expected[]==(49,1)
+    @test isequal(saved,result)
 end
 end

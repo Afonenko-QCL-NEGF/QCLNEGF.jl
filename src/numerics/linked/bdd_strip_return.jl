@@ -80,7 +80,7 @@ function _bdd_strip_slide!(a,b,shift,overlap)
 end
 
 # Порядок _field_norm_ratio проходит сначала все энергии одного
-# кольца. Читаем по одной уже сверенной полосе эталона в этом порядке.
+# кольца. Читаем по одной уже сверенной полосе в этом порядке.
 function _bdd_strip_norms(store,p,j,X,n,tile)
     a,b,d=ntuple(_->zeros(3),3)
     for k in 1:p.nk, i in 1:tile:n
@@ -167,6 +167,11 @@ function _bdd_strip_pass(store,ctx,op,rule,kT,root,j,X,workers,tile;transfer=fal
         inject(k,name)=_bdd_scatter_rows(plan,op,rule,view(low.kinetics[k].green,:,:,1:m+2pad,:),
             name,workers,rows)
         fresh=(;n=inject(1,:n),p=inject(2,:p))
+        # Выдача до обратного чтения позволяет собрать одну новую позицию
+        # без готовой пары. При повторе передачи запись запрещена.
+        if !transfer && hasproperty(store,:capture)
+            store.capture(j,rows,fresh)
+        end
         delta .= max.(delta,_bdd_strip_match(store,j,rows,p,fresh))
         used=(;n=view(X.n,:,:,rows,:),p=view(X.p,:,:,rows,:))
         _bdd_strip_observe!(acc,p,w,chain,rows,lo,hi,used,fresh)
@@ -205,7 +210,7 @@ function _bdd_strip_one(store,ctx,op,sub,kT,root,nodes,j,workers,tile)
     item=(;data,metrics,currents)
     ctx.verify_transfer || return item
     # Второе чтение входа и второй расчёт на границах полевой проверки.
-    # Обе пары свежих инжекций сверены поэлементно с одним эталоном.
+    # Обе пары свежих инжекций сверены поэлементно с одним поколением.
     other=(;_area_read_state(store,j,ctx,sub)...,root.U)
     isequal(other,X) || throw(ArgumentError("изменён вход поля"))
     checktile=max(1,_field_radial_tile(part.length,part.pad)-1)
