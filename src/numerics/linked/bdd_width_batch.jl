@@ -116,7 +116,7 @@ end
 """
     linked_bdd_width_return(p, chain, thermal, lower, store, rule, U, mu;
         thermal_energy, phonon_energy, electrostatics, stride, grid=:standard,
-        workers=Threads.nthreads(:default), verify_transfer=false)
+        workers=Threads.nthreads(:default), verify_transfer=false, strip=0)
 
 Воспроизвести прямую подстановку БДД при нулевом напряжении на 48
 равномерных позициях с уже известными U и μ в E₀. Геометрия, обе
@@ -129,15 +129,26 @@ ComplexF64 с осями строка, столбец, энергия, коль�
 одного кольца используйте [`linked_bdd_width_batch`](@ref).
 `store.put(name,j,0,A)` получает обе свежие инжекции `:fresh_n,:fresh_p`.
 Ответственность за соответствие поколения и данных лежит на читателе.
+
+При `0 < strip < rule.length` выполняется контроль по полосам. На входе
+по-прежнему полная позиция. Вместо `put` нужны два обратных вызова.
+`store.reference(j,rows,k)` читает неизменный эталон свежих `(;n,p)`
+одного кольца (два массива ComplexF64 ранга 3), `store.emit(j,rows,fresh,optical)`
+получает сверенные полосы всех колец и проверку оптического тождества.
+При отличии от эталона повтор прерывается. Оптическая проверка и повтор
+передачи выполняются отдельно от основной пары линий.
 """
 function linked_bdd_width_return(p::LinkedProblem,chain,thermal,lower,store,rule,U,mu;
         thermal_energy,phonon_energy,electrostatics,stride,grid=:standard,
-        workers=Threads.nthreads(:default),verify_transfer=false)
+        workers=Threads.nthreads(:default),verify_transfer=false, strip=0)
     workers isa Int && workers>0 && verify_transfer isa Bool &&
         all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,(thermal_energy,phonon_energy)) &&
-        store isa NamedTuple && hasproperty(store,:get) && hasproperty(store,:put) &&
+        store isa NamedTuple && hasproperty(store,:get) &&
         rule isa NamedTuple && hasproperty(rule,:length) && rule.length isa Int ||
         throw(ArgumentError("параметры прямой подстановки БДД"))
+    strip isa Int && 0<=strip<rule.length &&
+        (iszero(strip) ? hasproperty(store,:put) : hasproperty(store,:emit) && hasproperty(store,:reference)) ||
+        throw(ArgumentError("неверная проверка полос БДД"))
     kT,Ω=Float64(thermal_energy),Float64(phonon_energy)
     (;base,ctx,op)=_bdd_causal_context(p,chain,thermal,lower,electrostatics,kT,Ω,
         stride,grid,:direct,verify_transfer)
@@ -148,5 +159,5 @@ function linked_bdd_width_return(p::LinkedProblem,chain,thermal,lower,store,rule
     length(keys(sub))==length(keys(rule)) && all(k->get(rule,k,nothing)===sub[k],keys(sub)) ||
         throw(ArgumentError("разные сетки подстановки и опоры"))
     nodes=linked_bdd_causal_nodes(24;area_rule=:midpoint)
-    return _area_return!(store,ctx,op,sub,kT,root,nodes,workers)
+    return _area_return!(store,ctx,op,sub,kT,root,nodes,workers;strip)
 end

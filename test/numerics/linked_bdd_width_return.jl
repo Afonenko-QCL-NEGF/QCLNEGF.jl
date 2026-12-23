@@ -52,5 +52,34 @@ include("../support/bdd_joint.jl")
     @test_throws ArgumentError replay((;full.rule...,step=nextfloat(full.rule.step)))
     @test_throws ArgumentError replay(full.rule,(;lower...,free_count=7))
     @test length(calls)==96
+
+    # Эталон отдаёт только текущую полосу одного кольца. Проверяем
+    # обе границы, неполный хвост, повтор и отказ при подмене поколения.
+    emitted=Tuple{Int,UnitRange{Int}}[]
+    reference(j,rows,k)=(;n=data[:fresh_n][:,:,rows,k,j],p=data[:fresh_p][:,:,rows,k,j])
+    function emit(j,rows,x,optical)
+        @test isequal(x.n,data[:fresh_n][:,:,rows,:,j])
+        @test isequal(x.p,data[:fresh_p][:,:,rows,:,j])
+        @test isfinite(optical.identity) && isfinite(optical.replay)
+        push!(emitted,(j,rows))
+    end
+    function rolling(strip;ref=reference)
+        io=(;get=readblock,reference=ref,emit)
+        LT.linked_bdd_width_return(p,chain,thermal,lower,io,full.rule,U,mu;
+            options...,verify_transfer=true,strip)
+    end
+    n=full.rule.length
+    tile=max(1,n÷3-1)
+    streamed=rolling(tile)
+    @test isequal(streamed,result)
+    @test emitted==[(j,i:min(n,i+tile-1)) for j in 1:48 for i in 1:tile:n]
+    @test_throws ArgumentError rolling(n)
+    @test_throws ArgumentError rolling(true)
+    function wrong(j,rows,k)
+        pair=reference(j,rows,k)
+        pair.n[1]+=1
+        return pair
+    end
+    @test_throws ArgumentError rolling(tile;ref=wrong)
 end
 end

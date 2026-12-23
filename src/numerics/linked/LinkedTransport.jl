@@ -78,6 +78,8 @@ export linked_bdd_width_storage, linked_bdd_width_lines
 include("bdd_width_columns.jl")
 include("bdd_width_lines.jl")
 export linked_bdd_pack_width!, linked_bdd_width_batch, linked_bdd_width_return
+include("bdd_strip_moments.jl")
+include("bdd_strip_return.jl")
 include("bdd_width_batch.jl")
 include("bdd_width_step.jl")
 include("bdd_width_acceleration.jl")

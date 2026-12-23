@@ -42,13 +42,14 @@ function _area_one!(store,ctx,op,sub,kT,root,nodes,j,workers)
     return (;item...,transfer=_area_transfer(store,ctx,op,part,kT,root,j,workers,result))
 end
 
-function _area_return!(store,ctx,op,sub,kT,root,nodes,workers)
+function _area_return!(store,ctx,op,sub,kT,root,nodes,workers;strip=0)
     data=NamedTuple{(:T,:D,:I,:FA)}(ntuple(_->zeros(ctx.p.nz,ctx.p.nk),4))
     metrics=NamedTuple[]
     total=nothing
     transfer=NamedTuple[]
     for (j,u) in enumerate(nodes)
-        result=_area_one!(store,ctx,op,sub,kT,root,nodes,j,workers)
+        result=iszero(strip) ? _area_one!(store,ctx,op,sub,kT,root,nodes,j,workers) :
+            _bdd_strip_one(store,ctx,op,sub,kT,root,nodes,j,workers,strip)
         for key in keys(data)
             data[key] .+= u.weight.*result.data[key]
         end
