@@ -32,6 +32,28 @@ function linked_bdd_pack!(buffer::AbstractArray{Float64},matrices::AbstractArray
 end
 
 """
+    linked_bdd_pack_width!(dest, n, p)
+
+Сложить две комплексные эрмитовы инжекции и записать их сумму в
+формате [`linked_bdd_pack!`](@ref). Все три массива имеют одинаковые
+оси, первые две задают матрицу. Временная память — одна матрица.
+Инжекции остаются самостоятельными входами свободного шага.
+"""
+function linked_bdd_pack_width!(dest::AbstractArray{Float64},n::AbstractArray{ComplexF64},
+        p::AbstractArray{ComplexF64})
+    B,N=_bdd_block_axes(dest,n)
+    _,P=_bdd_block_axes(dest,p)
+    width=Matrix{ComplexF64}(undef,size(B,1),size(B,2))
+    for k in axes(B,3)
+        a,b=view(N,:,:,k),view(P,:,:,k)
+        ishermitian(a) && ishermitian(b) || throw(ArgumentError("неэрмитовы инжекции Γ"))
+        width .= a .+ b
+        linked_bdd_pack!(view(B,:,:,k),width)
+    end
+    return dest
+end
+
+"""
     linked_bdd_unpack!(matrices, buffer)
 
 Восстановить блоки ComplexF64, записанные [`linked_bdd_pack!`](@ref).

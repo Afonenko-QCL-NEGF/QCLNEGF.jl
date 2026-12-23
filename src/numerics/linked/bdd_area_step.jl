@@ -77,16 +77,20 @@ function _area_return!(store,ctx,op,sub,kT,root,nodes,workers)
     return (;result...,transfer=(;stride=0,correction=false,passed=all(t->t.passed,transfer),rows=transfer))
 end
 
-function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic,area_refine=false,prepare_steps=0,prepare_history=0)
-    width_mix isa Float64 && 0<width_mix<=1 &&
-        (width_mix==1 || (mode===:neutral && hasproperty(raw,:get))) ||
-        throw(ArgumentError("смешивание Γ требует повторной тепловой квадратуры"))
+function _bdd_area_rule(ctx,base,raw,m)
     raw.U isa Vector{Float64} && length(raw.U)==ctx.p.nz && all(isfinite,raw.U) &&
         abs(dot(raw.U,ctx.el.grids.wˣ))<=1e-10sum(ctx.el.grids.wˣ) &&
         raw.mu isa Float64 && isfinite(raw.mu) && base.phase==.5 ||
         throw(ArgumentError("неверный тепловой вход"))
-    sub=(;base...,length=base.length*m,first=base.first*m,pad=base.pad*m,
+    return (;base...,length=base.length*m,first=base.first*m,pad=base.pad*m,
         step=base.step/m,y=base.y*m)
+end
+
+function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic,area_refine=false,prepare_steps=0,prepare_history=0)
+    width_mix isa Float64 && 0<width_mix<=1 &&
+        (width_mix==1 || (mode===:neutral && hasproperty(raw,:get))) ||
+        throw(ArgumentError("смешивание Γ требует повторной тепловой квадратуры"))
+    sub=_bdd_area_rule(ctx,base,raw,m)
     nodes=linked_bdd_causal_nodes(order;area_rule=rule)
     if prepare_steps>0
         preparation=_width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,

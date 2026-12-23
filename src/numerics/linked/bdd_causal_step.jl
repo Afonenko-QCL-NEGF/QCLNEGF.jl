@@ -96,6 +96,19 @@ function _bdd_causal_input(ctx,kT,base,seed,m,workers,restart;interpolation=:lin
     return rule,(;lines...,U,mu)
 end
 
+function _bdd_causal_context(p,chain,thermal,lower,electrostatics,kT,Ω,stride,grid,
+        thermal_scattering,verify_transfer)
+    base,_,h = _field_contour(thermal,p,chain,electrostatics,kT,Ω,stride)
+    lower.passed && lower.free_count>=8 && size(lower.used)==size(h) &&
+        all(isfinite,lower.used) || throw(ArgumentError("не проверена нижняя линия"))
+    chain = _field_centres(chain,electrostatics.grids)
+    op = _matsubara_scattering(p,Ω,kT;grid)
+    op.transfer.omega==thermal.omega && op.transfer.moment==thermal.moment ||
+        throw(ArgumentError("изменена тепловая сетка"))
+    ctx = (;p,chain,basis=_field_frame(chain),el=electrostatics,thermal_scattering,verify_transfer)
+    return (;base,h,ctx,op)
+end
+
 """
     linked_bdd_causal_step(p,chain,thermal,lower; thermal_energy,phonon_energy,
         electrostatics,stride,grid=:standard,workers=Threads.nthreads(:default),
@@ -213,14 +226,8 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         _area_check(restart,area_order,interpolation,mode,storage,area_rule,area_stencil;area_refine)
     end
     kT,Ω = Float64(thermal_energy),Float64(phonon_energy)
-    base,_,h = _field_contour(thermal,p,chain,electrostatics,kT,Ω,stride)
-    lower.passed && lower.free_count>=8 && size(lower.used)==size(h) &&
-        all(isfinite,lower.used) || throw(ArgumentError("не проверена нижняя линия"))
-    chain = _field_centres(chain,electrostatics.grids)
-    op = _matsubara_scattering(p,Ω,kT;grid)
-    op.transfer.omega==thermal.omega && op.transfer.moment==thermal.moment ||
-        throw(ArgumentError("изменена тепловая сетка"))
-    ctx = (;p,chain,basis=_field_frame(chain),el=electrostatics,thermal_scattering,verify_transfer)
+    (;base,h,ctx,op)=_bdd_causal_context(p,chain,thermal,lower,electrostatics,kT,Ω,
+        stride,grid,thermal_scattering,verify_transfer)
     if area_order!==0
         result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
             workers,area_rule,area_stencil,width_mix;limiter,area_refine,prepare_steps,prepare_history)

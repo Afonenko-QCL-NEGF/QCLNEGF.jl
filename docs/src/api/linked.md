@@ -105,6 +105,9 @@ LinkedTransport.linked_bdd_causal_nodes
 LinkedTransport.linked_bdd_causal_mass
 LinkedTransport.linked_bdd_width_lines
 LinkedTransport.linked_bdd_width_storage
+LinkedTransport.linked_bdd_pack_width!
+LinkedTransport.linked_bdd_width_batch
+LinkedTransport.linked_bdd_width_return
 ```
 
 ## Открытая цепь и мнимые частоты
