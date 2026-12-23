@@ -155,6 +155,11 @@ function _matsubara_scattering(p::LinkedProblem,phonon_energy,kT;
     all(x->isfinite(x) && x>=0,v.alloy) && all(x->isfinite(x) && x>=0,v.interface_pair) &&
         issymmetric(v.interface_pair) ||
         throw(ArgumentError("Некорректное ядро рассеяния на сплаве или интерфейсах"))
+    B = v.interface_covariance
+    if !isnothing(B)
+        size(B)==(p.nz,p.nz) && issymmetric(B) && all(isfinite,B) && isempty(v.interface_probes) ||
+            throw(ArgumentError("нарушена пространственная ковариация локальной IFR"))
+    end
     frame = real.(v.coordinate_frame)
     norm(frame'*frame-I)<1e-10*sqrt(p.r) ||
         throw(ArgumentError("Нужен ортонормированный локальный базис"))
@@ -163,7 +168,8 @@ function _matsubara_scattering(p::LinkedProblem,phonon_energy,kT;
     transfer = _matsubara_transfer(kT,shifts;grid,dest_indices)
     compression = compress ? _matsubara_compression(transfer,kT,shifts,covariance,frame,v.weights_k) : nothing
     return (;transfer,frame,shifts,covariance,compression,wk=copy(v.weights_k),alloy=copy(v.alloy),
-        probes=real.(v.interface_probes),interfaces=copy(v.interface_pair))
+        probes=real.(v.interface_probes),interfaces=copy(v.interface_pair),v.interface,
+        interface_covariance=isnothing(B) ? nothing : copy(B))
 end
 
 function _matsubara_parts(G,r,n,nk)
@@ -230,6 +236,7 @@ end
 # спроецирована на Q и содержит амплитуду соответствующего интерфейса.
 @views function _matsubara_static!(S,w,op,X,e,part)
     P,Q = op.probes,op.frame
+    B = get(op,:interface_covariance,nothing)
     _matsubara_lift!(w,Q,X)
     _matsubara_shell!(S,w,op,op.covariance,1,e,part,2)
     _matsubara_shell!(S,w,op,op.covariance,size(op.covariance,3),e,part,3)
@@ -238,6 +245,7 @@ end
         for z in eachindex(w.sites)
             w.sites[z] += op.wk[ki]*w.spatial[z,z,ki]
         end
+        isempty(P) && continue
         mul!(w.probe_tmp,P,X[:,:,ki])
         for a in axes(P,1)
             w.faces[a,ki] = op.wk[ki]*dot(P[a,:],w.probe_tmp[a,:])
@@ -249,9 +257,15 @@ end
         _matsubara_add!(S[:,:,e,ko,5],w.local_block,part)
     end
     for ko in eachindex(op.wk)
-        mul!(w.face_sum,w.faces,op.interfaces[:,ko])
-        w.probe_tmp .= w.face_sum.*P
-        mul!(w.local_block,transpose(P),w.probe_tmp)
+        if isnothing(B)
+            mul!(w.face_sum,w.faces,op.interfaces[:,ko])
+            w.probe_tmp .= w.face_sum.*P
+            mul!(w.local_block,transpose(P),w.probe_tmp)
+        else
+            _interface_product!(w.block,w.spatial,B,op.wk,op.interfaces,ko)
+            mul!(w.tmp,w.block,Q)
+            mul!(w.local_block,transpose(Q),w.tmp)
+        end
         _matsubara_add!(S[:,:,e,ko,4],w.local_block,part)
     end
 end

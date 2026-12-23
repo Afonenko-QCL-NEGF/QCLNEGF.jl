@@ -7,6 +7,8 @@ struct LocalCollisionKernels{LO,IMP}
     alloy::Vector{Float64}
     interface_probes::Matrix{ComplexF64}
     interface_pair::Matrix{Float64}
+    interface::Symbol
+    interface_covariance::Union{Nothing,Matrix{Float64}}
     lo_covariance::LO
     impurity_covariance::IMP
     lo_plus::SparseMatrixCSC{Float64,Int}
@@ -18,7 +20,8 @@ end
 # Reuse the already validated vertices and projected interface probes.
 function _kernels_with_lo_transfers(v, plus, minus)
     return typeof(v)(v.coordinate_frame, v.weights_k, v.acoustic, v.alloy,
-        v.interface_probes, v.interface_pair, v.lo_covariance, v.impurity_covariance,
+        v.interface_probes, v.interface_pair, v.interface, v.interface_covariance,
+        v.lo_covariance, v.impurity_covariance,
         plus, minus, v.bose, v.la)
 end
 
@@ -28,10 +31,16 @@ Covariances use (z,z′,incoming k,outgoing k), before multiplication by wk.
 Interface rows are interpolation probes in the physical coordinate period.
 When restoring archived probes already expressed in the columns of `q`,
 pass `projected_interface_probes=true` to keep their recorded representation.
+
+Для `interface=:local_product` передайте вещественные физические зонды
+и положительные `interface_widths` в единицах L₀. Матрица
+`interface_covariance` действует поэлементно в координатах до проекции.
+Массив активных амплитудных зондов `interface_probes` при этом пуст.
 """
 function LocalCollisionKernels(q, wk, acoustic, alloy, interface_sites, interface_pair,
         lo_covariance, impurity_covariance, lo_plus, lo_minus, bose;
-        projected_interface_probes::Bool=false)
+        projected_interface_probes::Bool=false, interface::Symbol=:amplitude,
+        interface_widths=nothing)
     nz,r = size(q)
     nk = length(wk)
     expected_probe_columns = projected_interface_probes ? r : nz
@@ -49,10 +58,20 @@ function LocalCollisionKernels(q, wk, acoustic, alloy, interface_sites, interfac
     all(>(0),wk) && bose>=0 || throw(ArgumentError("negative physical weights"))
     rank_error = norm(q' * q - I)/sqrt(r)
     rank_error < 1e-10 || throw(ArgumentError("local coordinate frame must be orthonormal"))
-    probes = projected_interface_probes ? interface_sites : interface_sites*q
+    if interface===:local_product
+        !projected_interface_probes && !isnothing(interface_widths) ||
+            throw(ArgumentError("для локальной IFR нужны исходные зонды и ширины ячеек"))
+        covariance = _field_interface_covariance(interface_sites,interface_widths)
+        probes = zeros(ComplexF64,0,r)
+    elseif interface===:amplitude && isnothing(interface_widths)
+        probes = projected_interface_probes ? interface_sites : interface_sites*q
+        covariance = nothing
+    else
+        throw(ArgumentError("неверная модель IFR или лишние ширины ячеек"))
+    end
     return LocalCollisionKernels(Matrix{ComplexF64}(q), collect(Float64,wk),
         collect(Float64,acoustic),collect(Float64,alloy),Matrix{ComplexF64}(probes),
-        Matrix{Float64}(interface_pair),lo_covariance,impurity_covariance,
+        Matrix{Float64}(interface_pair),interface,covariance,lo_covariance,impurity_covariance,
         sparse(Float64.(lo_plus)),sparse(Float64.(lo_minus)),Float64(bose),nothing)
 end
 
@@ -73,7 +92,7 @@ function _collision_workspace(ker;spatial=true)
     nz,r = size(ker.coordinate_frame)
     nk = length(ker.weights_k)
     faces = size(ker.interface_probes,1)
-    block = spatial ? nz : 0
+    block = spatial || !isnothing(ker.interface_covariance) ? nz : 0
     return (;zbuf=zeros(ComplexF64,block,block),reduced=zeros(ComplexF64,r,r),
         qtemp=zeros(ComplexF64,nz,r),site_temp=zeros(ComplexF64,faces,r),
         fields=Array{ComplexF64}(undef,block,block,nk),
@@ -94,6 +113,18 @@ function _transfer_column!(out,green,c,e,k,transfer)
     return out
 end
 
+# Общий оператор IFR для поднятых матриц, до проекции на выходе.
+# Вес входного кольца учитывается здесь ровно один раз.
+@views function _interface_product!(out,fields,covariance,wk,interfaces,ko)
+    fill!(out,0)
+    for ki in eachindex(wk)
+        weight = wk[ki]*interfaces[ki,ko]
+        out .+= weight .* fields[:,:,ki]
+    end
+    out .*= covariance
+    return out
+end
+
 function _scatter_elastic!(dest,green,ker,ws,c,e;spatial=true)
     (;zbuf,reduced,qtemp,site_temp,fields,occupation,z_charge,face_charge,charge) = ws
     q,site,wk = ker.coordinate_frame,ker.interface_probes,ker.weights_k
@@ -101,7 +132,7 @@ function _scatter_elastic!(dest,green,ker,ws,c,e;spatial=true)
     @views for kin in eachindex(wk)
         unpack_hermitian!(occupation,green[:,c,e,kin])
         mul!(qtemp,q,occupation)
-        if spatial
+        if spatial || !isnothing(ker.interface_covariance)
             mul!(fields[:,:,kin],qtemp,q')
             for z in eachindex(z_charge)
                 z_charge[z] += wk[kin]*real(fields[z,z,kin])
@@ -111,6 +142,7 @@ function _scatter_elastic!(dest,green,ker,ws,c,e;spatial=true)
                 z_charge[z] += wk[kin]*real(dot(q[z,:],qtemp[z,:]))
             end
         end
+        isempty(site) && continue
         mul!(site_temp,site,occupation)
         for f in eachindex(charge)
             face_charge[f,kin] = real(dot(site[f,:],site_temp[f,:]))
@@ -125,12 +157,18 @@ function _scatter_elastic!(dest,green,ker,ws,c,e;spatial=true)
         end
     end
     @views for kout in eachindex(wk)
-        fill!(charge,0)
-        for kin in eachindex(wk)
-            charge .+= wk[kin]*ker.interface_pair[kin,kout].*face_charge[:,kin]
+        if isnothing(ker.interface_covariance)
+            fill!(charge,0)
+            for kin in eachindex(wk)
+                charge .+= wk[kin]*ker.interface_pair[kin,kout].*face_charge[:,kin]
+            end
+            site_temp .= charge.*site
+            mul!(reduced,site',site_temp)
+        else
+            _interface_product!(zbuf,fields,ker.interface_covariance,wk,ker.interface_pair,kout)
+            mul!(qtemp,zbuf,q)
+            mul!(reduced,q',qtemp)
         end
-        site_temp .= charge.*site
-        mul!(reduced,site',site_temp)
         pack_hermitian!(dest[:,c,e,kout,4],reduced)
         spatial || continue
         contract_spatial!(zbuf,fields,ker.impurity_covariance,wk,kout)
@@ -484,6 +522,7 @@ function with_inelastic_la(v::LocalCollisionKernels,la::InelasticLA;lo_thermal_e
         all(iszero,v.lo_covariance) ||
         throw(ArgumentError("incorrect LO population for the requested optical bath"))
     return typeof(v)(v.coordinate_frame,v.weights_k,v.acoustic,v.alloy,
-        v.interface_probes,v.interface_pair,v.lo_covariance,v.impurity_covariance,
+        v.interface_probes,v.interface_pair,v.interface,v.interface_covariance,
+        v.lo_covariance,v.impurity_covariance,
         t.plus,t.minus,v.bose,la)
 end

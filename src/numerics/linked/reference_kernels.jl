@@ -76,7 +76,7 @@ end
                              longitudinal_tolerance=nothing, roughness=:gaussian,
                              lo_longitudinal=:axis, impurity_radial=:node,
                              impurity_angular_order=nothing, impurity_pair_order=nothing,
-                             channel_angles=(;))
+                             channel_angles=(;), interface=:amplitude)
 
 Build the five linked collision kernels before projection of the coordinate
 fields. Momentum averaging uses the supplied uniform angular nodes or a
@@ -100,12 +100,22 @@ population and independent interface roughness.
 В `channel_angles` допускаются собственные положительные угловые правила
 `(;nodes,weights)` для LO, IFR и узловой примеси, нормированные на единицу.
 Они несовместимы с общим адаптивным углом.
+
+Параметр `interface` задаёт пространственную модель IFR независимо
+от спектра `roughness` и рамы. При `:amplitude` интерполируются амплитуды.
+При `:local_product` интерполируются локальные произведения. Высота
+каждой границы общая для всех ячеек её зонда. На шве в нуле сохранён
+односторонний зонд исходной модели. Полные зонды возвращаются в
+`interface_sites` для обеих моделей.
 """
 function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
         angular_tolerance::Union{Nothing,Real}=nothing, angular_depth::Int=14,
         longitudinal_tolerance::Union{Nothing,Real}=nothing,roughness::Symbol=:gaussian,
         lo_longitudinal::Symbol=:axis,impurity_radial::Symbol=:node,
-        impurity_angular_order=nothing,impurity_pair_order=nothing,channel_angles=(;))
+        impurity_angular_order=nothing,impurity_pair_order=nothing,channel_angles=(;),
+        interface::Symbol=:amplitude)
+    interface===:amplitude || (interface===:local_product && scattering.IFR) ||
+        throw(ArgumentError("нужна модель :amplitude или :local_product при включённой IFR"))
     averaged = impurity_radial === :cell_pair
     impurity_radial === :node || (averaged && scattering.impurity) ||
         throw(ArgumentError("для усреднения по кольцам нужны примеси и правило :cell_pair"))
@@ -203,7 +213,8 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
     transfer = linked_energy_transfers(grids.ε,physics.ħωᴸᴼ)
     bose = scattering.LO ? RefOps._thermal_lo_occupation(p) : 0.
     kernel = LocalCollisionKernels(frame,grids.wᵏ,acoustic,alloy,probes,ifr,lo,impurity,
-        transfer.plus,transfer.minus,bose)
+        transfer.plus,transfer.minus,bose;interface,
+        interface_widths=interface===:local_product ? widths : nothing)
     longitudinal = continuum ?
         (;axis=Float64[],weights=Float64[],diagnostic=nothing,method=:continuum) :
         (;axis=grids.qᶻ,weights=grids.wᑫᶻ,diagnostic=longitudinal_diagnostic)

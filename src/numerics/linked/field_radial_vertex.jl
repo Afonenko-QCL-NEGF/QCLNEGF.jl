@@ -112,7 +112,8 @@ _radial_matrices(W) = (;W.r,W.n,W.p,W.h)
     direct = isnothing(subtract)
     weights = covariance[:,:,:,pair]
     C = direct ? weights : weights .- covariance[:,:,:,_la_pair(subtract,ko)]
-    V = isempty(probes) ? 0. : interfaces[ki,ko] - (direct ? 0. : interfaces[subtract,ko])
+    local_ifr = get(op,:interface_covariance,nothing)
+    V = interfaces[ki,ko] - (direct ? 0. : interfaces[subtract,ko])
     function apply(x)
         lift(g) = frame*x[:,:,g]*frame'
         B = lift(1)
@@ -123,7 +124,15 @@ _radial_matrices(W) = (;W.r,W.n,W.p,W.h)
         reduce(M) = frame'*M*frame
         LO = reduce(C[:,:,ng].*lift(ng))
         impurity = reduce(C[:,:,ng+1].*B)
-        IFR = iszero(V) ? zero(LO) : V.*(probes'*Diagonal(diag(probes*x[:,:,1]*probes'))*probes)
+        IFR = if iszero(V)
+            zero(LO)
+        elseif !isnothing(local_ifr)
+            V.*reduce(local_ifr.*B)
+        elseif isempty(probes)
+            zero(LO)
+        else
+            V.*(probes'*Diagonal(diag(probes*x[:,:,1]*probes'))*probes)
+        end
         mixed = direct ? reduce(Diagonal(alloy.*diag(B))) : zero(LO)
         return (;LO,acoustic=reduce(la),impurity,IFR,alloy=mixed)
     end

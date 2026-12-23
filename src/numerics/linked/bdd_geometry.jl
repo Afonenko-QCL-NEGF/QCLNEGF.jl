@@ -84,6 +84,11 @@ function _bdd_frame(p, s, g, geo, window, interface_count)
     nz, rank = size(geo.local_frame)
     restrictions = reshape(geo.modes,nz,:)
     frame = real.(geo.local_frame)
+    if rank==nz && frame==I
+        iszero(interface_count) ||
+            throw(ArgumentError("дополнять полную координатную раму зондами IFR нельзя"))
+        return (;frame,_bdd_mode_losses(geo.modes,frame,window)...)
+    end
     modes = svd(restrictions)
     # Оптимальная ошибка исходной SVD инвариантна к знакам векторов
     # и ориентации вырожденных подпространств.

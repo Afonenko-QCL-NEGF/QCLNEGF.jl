@@ -9,6 +9,7 @@
     depth = min(maximum(shifts),(ctx.chain.periods÷2)*abs(w.stride))
     C = ntuple(_->zeros(ComplexF64,nz,nz),4)
     ifr = zeros(ComplexF64,r,r)
+    local_ifr = get(op,:interface_covariance,nothing)
     for a in eachindex(op.wk)
         pair = _la_pair(k,a)
         function lift(e)
@@ -21,7 +22,9 @@
         for z in 1:nz
             C[4][z,z] += op.alloy[z]*B[z,z]
         end
-        if !isempty(P)
+        if !isnothing(local_ifr)
+            ifr .+= op.interfaces[a,k].*(transpose(Q)*(local_ifr.*B)*Q)
+        elseif !isempty(P)
             y = P*G[:,:,w.centre[j],a]*transpose(P)
             ifr .+= (op.wk[a]*op.interfaces[a,k]).*(transpose(P)*Diagonal(real.(diag(y)))*P)
         end

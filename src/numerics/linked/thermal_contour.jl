@@ -65,6 +65,11 @@ function _contour_plan(op,rule,z,μ,kT;workrows=length(z))
     nz = size(op.frame,1)
     pairs = [(i,j) for j in 1:nz for i in 1:j]
     C = Array{Float64}(undef,ng*nk,nk,length(pairs))
+    B = get(op,:interface_covariance,nothing)
+    if !isnothing(B)
+        size(B)==(nz,nz) && isempty(op.probes) ||
+            throw(ArgumentError("локальная IFR несовместима с амплитудными зондами"))
+    end
     for (a,(i,j)) in enumerate(pairs), ko in 1:nk, ki in 1:nk
         pair = _la_pair(ki,ko)
         ix = (ki-1)*ng
@@ -72,6 +77,9 @@ function _contour_plan(op,rule,z,μ,kT;workrows=length(z))
             C[ix+g,ko,a] = op.wk[ki]*op.covariance[i,j,g,pair]
         end
         C[ix+1,ko,a] += op.wk[ki]*(op.covariance[i,j,ng+1,pair]+(i==j ? op.alloy[i] : 0.))
+        if !isnothing(B)
+            C[ix+1,ko,a] += op.wk[ki]*op.interfaces[ki,ko]*B[i,j]
+        end
     end
     shifts = round.(Int,op.shifts./step)
     maximum(shifts)==pad && first(shifts)==0 &&

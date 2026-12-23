@@ -1,20 +1,27 @@
 """
     linked_reference_geometry(physical, numerical, scales, grids, profiles;
-                              localization, local_rank, projection_tolerance)
+                              localization, local_rank, projection_tolerance, coordinates=false)
 
 Build an open full-window mode frame and its common coordinate subspace for
 linked transport. The returned frame uses cell-normalized coordinates. The
 Hamiltonian and both current seams come from the same BDD operator. The
 reported projection loss is a representation diagnostic for the window
 modes, independent of scattering and stationarity.
+
+При `coordinates=true` используйте `local_rank=n.N_z`. В этом случае
+локальная рама — единичная матрица в координатах с множителем √w.
+Модальное окно по-прежнему задаёт опорный гамильтониан. Для цепи БДД
+не нужно расширять координатную раму зондами (`interface_count=0`).
 """
 function linked_reference_geometry(p, n, s, grids, profiles;
         localization::Symbol=:pzp_tails, local_rank::Int,
-        projection_tolerance::Real)
+        projection_tolerance::Real, coordinates::Bool=false)
     localization in (:pzp_tails,:wannier_stark) ||
         throw(ArgumentError("linked open-window geometry requires a Dirichlet reference localization"))
     n.N_b <= local_rank <= n.N_z ||
         throw(ArgumentError("linked local rank must be between the modes and the coordinate cells per period"))
+    !coordinates || local_rank==n.N_z ||
+        throw(ArgumentError("координатная рама требует полного числа ячеек периода"))
     isfinite(projection_tolerance) && 0 <= projection_tolerance < 1 ||
         throw(ArgumentError("linked mode projection tolerance must be in [0, 1)"))
     length(grids.x) == n.N_z || throw(DimensionMismatch("linked reference coordinates differ"))
@@ -24,7 +31,9 @@ function linked_reference_geometry(p, n, s, grids, profiles;
     per_period = reshape(modes,n.N_z,:)
     decomposition = svd(per_period)
     nvectors = size(decomposition.U,2)
-    local_frame = if local_rank <= nvectors
+    local_frame = if coordinates
+        Matrix{ComplexF64}(I,n.N_z,n.N_z)
+    elseif local_rank <= nvectors
         decomposition.U[:,1:local_rank]
     else
         qr(decomposition.U).Q * Matrix{ComplexF64}(I,n.N_z,local_rank)
