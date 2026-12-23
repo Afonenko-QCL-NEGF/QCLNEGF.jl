@@ -246,6 +246,15 @@ function _field_free_checks(ctx,used,fresh,data,test)
         spectral_error_by_ring=_field_spectrum(ctx.p,w,test.green))
 end
 
+function _field_map_lines(ctx,X;fit=false,monitor=false)
+    (;p,chain,basis,w,workers) = ctx
+    S = _field_full_sigma(X)
+    lo = _field_chain(chain,basis,w.lower,S,X.U,w.step,w.stride,workers;
+        sources=_field_sources(X,w),fit,monitor)
+    hi = _field_chain(chain,basis,w.upper,X.h,X.U,w.step,w.stride,workers;monitor)
+    return (;lo,hi)
+end
+
 function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,window=nothing,
         measure=nothing,integrand=identity,first_map=nothing,radial=nothing)
     isnothing(window) || (!fit && audit) || error("регистрация только на свободном шаге")
@@ -258,11 +267,7 @@ function _field_map(ctx,X,electrostatics;fit=false,previous=nothing,audit=!fit,w
             fit,previous,audit,window,measure,integrand,first_map,radial)
     end
     monitor = !isnothing(window) && window.reason===:ok
-    (;p,chain,basis,w,workers) = ctx
-    S = _field_full_sigma(X)
-    lo = _field_chain(chain,basis,w.lower,S,X.U,w.step,w.stride,workers;
-        sources=_field_sources(X,w),fit,monitor)
-    hi = _field_chain(chain,basis,w.upper,X.h,X.U,w.step,w.stride,workers;monitor)
+    (;lo,hi) = _field_map_lines(ctx,X;fit,monitor)
     return _field_map_result(ctx,X,electrostatics,lo,hi;fit,previous,audit,window,measure,integrand,first_map)
 end
 
