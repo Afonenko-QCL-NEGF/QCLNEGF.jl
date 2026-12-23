@@ -7,6 +7,29 @@ include("../support/bdd_joint.jl")
 # проверочным состоянием, сходимость свободного шага не предполагается.
 @testset "Прямая подстановка из предвычисленных блоков" begin
     (;p,chain,thermal,lower,state,args)=joint_input()
+    @testset "Полный блок сдвига, физические границы и короткий остаток" begin
+        kT=args.thermal_energy
+        base,_,_=LT._field_contour(thermal,p,chain,args.electrostatics,kT,args.phonon_energy,1)
+        op=LT._matsubara_scattering(p,args.phonon_energy,kT)
+        rule=(;base...,length=320)
+        w=LT._field_split_weights(rule,mu,kT,0)
+        @test LT._bdd_strip_aligned(rule)
+        @test !LT._bdd_strip_aligned((;rule...,length=319))
+        dims=(p.r,p.r,length(w.lower),p.nk)
+        G=reshape([cis(0.37i)*exp(-i/3000) for i in 1:prod(dims)],dims)
+        direct=LT._field_scatter_plan(op,rule,w.lower,mu,kT;tile=256)
+        for key in (:n,:p)
+            ref=LT._field_scatter(direct,op,G,nothing,key,1)
+            for width in (57,64,127,255,256)
+                m=LT._bdd_workrows(rule,width)
+                @test m%32==0 && width<=m<=min(256,width+62)
+                plan=LT._field_scatter_plan(op,rule,w.lower,mu,kT;tile=m)
+                fill!(plan.work,complex(NaN,NaN))
+                got=LT._bdd_transfer_scatter(plan,op,rule,G,key,1,width)
+                @test isequal(got,ref)
+            end
+        end
+    end
     options=(;args...,stride=1,workers=1)
     U,mu=state.U,thermal.mu
     function source(name,j,k)

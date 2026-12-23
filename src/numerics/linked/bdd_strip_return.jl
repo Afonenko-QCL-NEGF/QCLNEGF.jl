@@ -144,7 +144,7 @@ function _bdd_strip_pass(store,ctx,op,rule,kT,root,j,X,workers,tile;transfer=fal
     n,pad=rule.length,rule.pad
     slots=_matsubara_resolvent_workers(workers,p.nk*length(w.lower))
     cells=transfer ? nothing : zeros(p.nz,p.nk,slots)
-    plan=_field_scatter_plan(op,rule,w.lower,root.mu,kT;tile)
+    plan=_field_scatter_plan(op,rule,w.lower,root.mu,kT;tile=_bdd_workrows(rule,tile))
     acc=_bdd_strip_moments(p,w)
     window=1:tile+2pad
     low=_bdd_strip_chain(ctx,w,X,window,workers,cells)
@@ -164,13 +164,8 @@ function _bdd_strip_pass(store,ctx,op,rule,kT,root,j,X,workers,tile;transfer=fal
         end
         centre=pad+1:pad+m
         lo,hi=_bdd_strip_view(low,centre),_bdd_strip_view(high,centre)
-        function cut(a)
-            _,k,l=size(a)
-            return reshape(view(vec(a),1:(m+2pad)*k*l),m+2pad,k,l)
-        end
-        active=(;plan...,plus=view(plan.plus,rows,:),work=cut(plan.work),odd=cut(plan.odd))
-        inject(k,name)=_field_scatter(active,op,view(low.kinetics[k].green,:,:,1:m+2pad,:),
-            nothing,name,workers)
+        inject(k,name)=_bdd_scatter_rows(plan,op,rule,view(low.kinetics[k].green,:,:,1:m+2pad,:),
+            name,workers,rows)
         fresh=(;n=inject(1,:n),p=inject(2,:p))
         delta .= max.(delta,_bdd_strip_match(store,j,rows,p,fresh))
         used=(;n=view(X.n,:,:,rows,:),p=view(X.p,:,:,rows,:))
