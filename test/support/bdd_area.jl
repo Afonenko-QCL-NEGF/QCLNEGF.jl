@@ -204,6 +204,12 @@ function area_step_tests(p,chain,args,check,lower)
     follow,returned=area_buffer(r,n,k,8)
     refined_input=(;fine.fresh...,twice.get,order=4,options...)
     free_step=test(;restart=refined_input,options...,area_order=4,storage=follow)
+    @test_throws ArgumentError advance(;verify_transfer=true)
+    @test_throws ArgumentError double_step(;verify_transfer=true)
+    witness=test(;restart=refined_input,options...,area_order=4,storage=follow,verify_transfer=true)
+    @test witness.transfer.passed && !witness.transfer.correction && witness.transfer.stride==0
+    @test [x.j for x in witness.transfer.rows]==collect(1:8)
+    @test witness.data==free_step.data && witness.fresh.U==free_step.fresh.U
     @test free_step.metrics.roots==0 && free_step.used_mu==fine.used_mu
     @test free_step.used.U==fine.fresh.U
     @test returned[:n]==refined[:fresh_n] && returned[:p]==refined[:fresh_p]

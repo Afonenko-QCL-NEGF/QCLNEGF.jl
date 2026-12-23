@@ -102,7 +102,7 @@ end
         subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,
         area_order=0,area_rule=:gauss,area_stencil=5,storage=nothing,
         width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,
-        prepare_steps=0,prepare_history=0)
+        prepare_steps=0,prepare_history=0,verify_transfer=false)
 
 Исследовательская подстановка в нулевом поле. Из проверенной нижней
 линии БДД строится одна непрерывная ширина и обе причинные линии.
@@ -166,6 +166,10 @@ T,D,I,FA имеют размер координата × кольцо в еди�
 режиме после двух кинетик проверяется тепловая связь L и P. Обе свежие
 инжекции вычисляются за одно применение ядра к вещественной симметричной
 матрице L+P. При `:free` разрешён только обычный вариант `:direct`.
+При `verify_transfer=true` на свободном шаге квадратуры перепроверяются
+входы, плотности, обе инжекции, ток и мощности каждой позиции при V=0
+на полевом Дайсоне до коррекции. Проверка не аттестует последующее
+обновление дисперсии или шаг при ненулевом напряжении.
 В результате `used` и `fresh` при квадратуре содержат общие U и
 обновлённый μ в `fresh`. Остальные матрицы находятся в новом буфере.
 Число и L¹ считаются после интегрирования, для матричных невязок
@@ -184,11 +188,13 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         workers=Threads.nthreads(:default),subdivisions=1,mode=:neutral,
         interpolation=:linear,restart=nothing,area_order=0,area_rule=:gauss,area_stencil=5,
         storage=nothing,width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,
-        prepare_steps=0,prepare_history=0)
+        prepare_steps=0,prepare_history=0,verify_transfer=false)
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) &&
         interpolation in (:linear,:hermite5) && all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
         (thermal_energy,phonon_energy)) || throw(ArgumentError("параметры причинного шага"))
+    verify_transfer isa Bool && (!verify_transfer || (mode===:free && area_order!==0)) ||
+        throw(ArgumentError("передача в поле проверяется на свободном шаге квадратуры"))
     _bdd_check_limiter(interpolation,restart,limiter)
     (thermal_scattering===:direct || (mode===:neutral && thermal_scattering===:real)) ||
         throw(ArgumentError("общая свёртка доступна только при тепловой подготовке"))
@@ -214,7 +220,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
     op = _matsubara_scattering(p,Ω,kT;grid)
     op.transfer.omega==thermal.omega && op.transfer.moment==thermal.moment ||
         throw(ArgumentError("изменена тепловая сетка"))
-    ctx = (;p,chain,basis=_field_frame(chain),el=electrostatics,thermal_scattering)
+    ctx = (;p,chain,basis=_field_frame(chain),el=electrostatics,thermal_scattering,verify_transfer)
     if area_order!==0
         result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
             workers,area_rule,area_stencil,width_mix;limiter,area_refine,prepare_steps,prepare_history)

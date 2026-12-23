@@ -37,19 +37,23 @@ function _area_one!(store,ctx,op,sub,kT,root,nodes,j,workers)
     result=_bdd_causal_update(ctx,op,part,kT,state,workers,:free;thermal_scattering=method)
     store.put(:fresh_n,j,0,result.fresh.n)
     store.put(:fresh_p,j,0,result.fresh.p)
-    return (;result.data,result.metrics,result.currents)
+    item=(;result.data,result.metrics,result.currents)
+    get(ctx,:verify_transfer,false) || return item
+    return (;item...,transfer=_area_transfer(store,ctx,op,part,kT,root,j,workers,result))
 end
 
 function _area_return!(store,ctx,op,sub,kT,root,nodes,workers)
     data=NamedTuple{(:T,:D,:I,:FA)}(ntuple(_->zeros(ctx.p.nz,ctx.p.nk),4))
     metrics=NamedTuple[]
     total=nothing
+    transfer=NamedTuple[]
     for (j,u) in enumerate(nodes)
         result=_area_one!(store,ctx,op,sub,kT,root,nodes,j,workers)
         for key in keys(data)
             data[key] .+= u.weight.*result.data[key]
         end
         push!(metrics,result.metrics)
+        hasproperty(result,:transfer) && push!(transfer,result.transfer)
         total=_bdd_add_currents!(total,result.currents,u.weight)
         if hasproperty(store,:observe)
             store.observe((;j,u,result.metrics,result.data,result.currents))
@@ -67,7 +71,10 @@ function _area_return!(store,ctx,op,sub,kT,root,nodes,workers)
         psd=minimum(a->a.psd,metrics),kms=peak(:kms),jump=peak(:jump),
         window=peak(:window),root.roots)
     currents=_bdd_area_currents(total)
-    return (;used=(;root.U),fresh=(;U,root.mu),used_mu=root.mu,rule=sub,metrics=m,data,nodes,currents)
+    result=(;used=(;root.U),fresh=(;U,root.mu),used_mu=root.mu,rule=sub,metrics=m,data,nodes,currents)
+    isempty(transfer) && return result
+    length(transfer)==length(nodes) || error("неполная проверка поля")
+    return (;result...,transfer=(;stride=0,correction=false,passed=all(t->t.passed,transfer),rows=transfer))
 end
 
 function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic,area_refine=false,prepare_steps=0,prepare_history=0)
