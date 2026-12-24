@@ -56,14 +56,15 @@ function _width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,steps,d
         if depth==0
             state=_width_relax!(state,trial,out,.5)
             coeff=(;c=[1.],extra=false,accepted=false)
+            backtracks=0
         else
-            state,coeff=_width_anderson!(history,state,trial,out,ctx.p,.5)
+            state,coeff,backtracks=_width_anderson!(history,state,trial,out,ctx.p,.5)
         end
         row=(;j,mu_in=previous.mu,mu=out.mu,Iold=sum(held),I=sum(out.profile),
             rP=out.G.r_P,residual=out.residual,psd=out.psd,check=out.check,
             limited=out.limited,coeff...)
         push!(log,row)
-        observe((;row,out,previous,state))
+        observe((;row,out,previous,state,backtracks))
     end
     return (;state,log)
 end

@@ -71,6 +71,7 @@ function _width_anderson!(history,state,trial,update,p,alpha)
     c=_width_extrapolate(gram[1:m,1:m])
     extra=any(!iszero,view(c,1:m-1))
     accepted=false
+    backtracks=0
     if extra
         @. candidate=W+alpha*c[m]*(trial-W)
         cs=0.
@@ -79,7 +80,20 @@ function _width_anderson!(history,state,trial,update,p,alpha)
             cs+=c[j]
             @. candidate+=alpha*c[j]*row.r-cs*row.dx
         end
-        accepted=all(isfinite,candidate) && _width_positive(candidate,p.r)
+        # Уменьшаем только экстраполяцию. Каждый раз и Γ, и веса
+        # потенциалов сдвигаются на полпути к последнему прямому шагу.
+        # Исходные W и trial остаются доступны до принятия решения.
+        while all(isfinite,candidate)
+            if _width_positive(candidate,p.r)
+                accepted=true
+                break
+            end
+            backtracks==4 && break
+            backtracks+=1
+            @. candidate=.5*candidate+.5*((1-alpha)*W+alpha*trial)
+            c .*= .5
+            c[m]+=.5
+        end
     end
     if !accepted
         fill!(c,0.)
@@ -87,7 +101,7 @@ function _width_anderson!(history,state,trial,update,p,alpha)
         @. candidate=(1-alpha)*W+alpha*trial
     end
     @. lastrow.dx=candidate-W
-    Unew=sum(c[i]*rows[i].u for i in 1:m)
+    Unew=extra && !accepted ? (1-alpha)*U+alpha*update.U : sum(c[i]*rows[i].u for i in 1:m)
     copyto!(W,candidate)
-    return (;width=W,U=Unew,update.mu),(;c,extra,accepted)
+    return (;width=W,U=Unew,update.mu),(;c,extra,accepted),backtracks
 end

@@ -149,6 +149,7 @@ function area_step_tests(p,chain,args,check,lower)
     direct=mixed(;prepare_steps=1,storage=prepstore)
     item=only(seen)
     @test only(direct.preparation.log)==item.row
+    @test item.backtracks==0
     @test abs(item.row.Iold-step.metrics.I)<1e-10
     @test abs(item.row.I-1)<1e-10 && abs(direct.metrics.I-1)<1e-10
     @test item.row.residual>0 && item.row.c==[1.] && !item.row.accepted
@@ -178,6 +179,7 @@ function area_step_tests(p,chain,args,check,lower)
     @test length(seen)==length(accelerated.preparation.log)==3
     @test first(seen).row.Iold==item.row.Iold
     @test any(x->x.row.accepted,seen)
+    @test all(x->0<=x.backtracks<=4,seen)
     @test all(x->abs(sum(x.row.c)-1)<1e-12 && x.row.psd>=-1e-10,seen)
     @test accelerated.metrics.kms<=1e-10 && accelerated.metrics.psd>=-1e-10
     @test abs(accelerated.metrics.I-1)<1e-10 && accelerated.metrics.rP<=1e-9
