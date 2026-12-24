@@ -27,6 +27,17 @@ function _area_mass_inputs(p,chain,result,store,restart,stencil,workers)
             chain.radial.weights==p.wk || throw(ArgumentError("изменились поле, рама или мера колец"))
     end
     chain=_field_centres(chain,(;x=chain.spatial.centres,wˣ=chain.spatial.widths))
+    saved=get(result,:radial,nothing)
+    isequal(saved,get(restart,:radial,nothing)) ||
+        throw(ArgumentError("разные радиальные меры при проверке массы"))
+    radial=if !isnothing(saved)
+        hasproperty(chain,:radial) && saved isa NamedTuple && get(saved,:order,0) isa Int &&
+            saved.order>0 || throw(ArgumentError("нет геометрии радиальной меры массы"))
+        rule_k=_field_annular_rule(chain,chain.radial.nodes,chain.radial.weights,saved.order)
+        isequal(_radial_signature(rule_k),saved) ||
+            throw(ArgumentError("изменены радиальные узлы или веса массы"))
+        rule_k
+    end
     basis=_field_frame(chain)
     q=2order
     n=Base.checked_mul(rule.length,q)
@@ -35,7 +46,9 @@ function _area_mass_inputs(p,chain,result,store,restart,stencil,workers)
     last=first+n*step
     # Масштаб удалённых лучей общий для всех колец. До интегрирования
     # проверяем достаточность по интегралу фактической Γ отдельно на k.
-    free=maximum(abs,chain.diagonal)+maximum(abs,U)+abs(chain.left)+abs(chain.right)+
+    diagonal_max=isnothing(radial) ? maximum(abs,chain.diagonal) :
+        maximum(c->maximum(abs,c.diagonal),radial.blocks)
+    free=diagonal_max+maximum(abs,U)+abs(chain.left)+abs(chain.right)+
         2maximum(abs,chain.links)+2abs(chain.hop)
     edge=max(abs(first-step),abs(last+step))
     bound=2max(edge,free)
@@ -55,7 +68,7 @@ function _area_mass_inputs(p,chain,result,store,restart,stencil,workers)
             _area_read(reader,name,j,k,(;p),rule)
         end
     end
-    return (;p,chain,basis,rule,nodes,U,refine,limiter,q,n,first,last,step,free,edge,bound,
+    return (;p,chain,basis,radial,rule,nodes,U,refine,limiter,q,n,first,last,step,free,edge,bound,
         coarse,fine,g,fft,offsets,kernels,readblock)
 end
 
@@ -122,6 +135,33 @@ function _area_mass_ring(ctx,k)
     weight .*= step/(2π)
     radius=max(ctx.free,ctx.edge)+sqrt(opnorm(Hermitian(weight),Inf))
     radius<ctx.bound || throw(ArgumentError("внешние лучи внутри оценки носителя спектра"))
+    # На каждом радиусе узлы и оба контура относятся к одному H(κ).
+    # Между радиусами сохраняем общие коэффициенты сплайна Γ.
+    matrices=nothing
+    mismatch=0.
+    for (block,w) in _area_radial_samples(ctx)
+        part,err=_area_mass_sample((;ctx...,chain=block),k,W,D,F)
+        mismatch=max(mismatch,err)
+        if isnothing(matrices)
+            matrices=part
+            for A in matrices
+                A .*= w
+            end
+        else
+            for (A,B) in zip(matrices,part)
+                A .+= w .* B
+            end
+        end
+    end
+    all(x->all(isfinite,x),matrices) && isfinite(mismatch) ||
+        throw(ArgumentError("нечисловая матричная масса"))
+    row=_area_mass_metrics(k,matrices,radius,mismatch,count(<(1),factors))
+    return (;matrices,row)
+end
+
+function _area_mass_sample(ctx,k,W,D,F)
+    (;chain,basis,p,U)=ctx
+    r=p.r
     c=_field_reduce(chain,basis,k,U,0.,ctx.last)
     ws=(;c,a=_field_chain_workspace(c,nothing),b=_field_chain_workspace(c,0),
         cache=zeros(ComplexF64,2,r+2,1))
@@ -129,10 +169,7 @@ function _area_mass_ring(ctx,k)
     b=_area_mass_integrate(ws,chain,ctx.fine,W,D,F)
     node,mismatch=_area_mass_nodes(ctx,ws,k,W,D,F)
     matrices=(;node,b...,coarse_inner=a.inner,coarse_left=a.left,coarse_right=a.right)
-    all(x->all(isfinite,x),matrices) && isfinite(mismatch) ||
-        throw(ArgumentError("нечисловая матричная масса"))
-    row=_area_mass_metrics(k,matrices,radius,mismatch,count(<(1),factors))
-    return (;matrices,row)
+    return matrices,mismatch
 end
 
 function _area_mass_metrics(k,M,radius,mismatch,limited)
@@ -164,7 +201,8 @@ end
 `storage.get(name,j,k)` возвращает блок ComplexF64 размера r×r×length
 для `:r,:n,:p` позиции j кольца k. На удвоении нужны также
 `restart.get(:fresh_n,j,k)` и `restart.get(:fresh_p,j,k)` до переноса.
-Нехватка блоков, отсутствие предшествующей меры или непроверенная
+При радиальной квадратуре требуются совпадающие `result.radial` и
+`restart.radial`, проверяемые по граням цепи. Нехватка блоков, отсутствие предшествующей меры или непроверенная
 граница носителя дают ошибку. Записи в хранилище не производится.
 
 Энергии и радиус носителя в E₀. В `matrices` возвращаются безразмерные

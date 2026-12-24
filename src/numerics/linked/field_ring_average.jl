@@ -27,6 +27,7 @@ function _field_add_ring!(acc,part,weight)
         length(acc.kinetics)==length(part.kinetics) ||
         throw(ArgumentError("требуется общий набор кинетик без окна"))
     function add!(x,y)
+        isnothing(x) && isnothing(y) && return
         if x===y
             x .*= weight
         else
@@ -135,4 +136,64 @@ function _field_ring_band(ctx,state,radial,previous)
         end
     end
     return (;A=packed,den,mass,band=b)
+end
+
+_radial_signature(r) = (;r.order,r.nodes,r.weights,r.faces)
+
+"""
+    linked_bdd_radial_rule(chain, κ, wk, order)
+
+Проверить геометрию БДД и вернуть меру радиальной подстановки. Грани
+`faces` в κ, векторы `nodes` в κ², `weights` нормированы внутри каждого
+кольца. Площадь кольца уже содержится в `wk`. При нуле остаются узлы κ.
+"""
+function linked_bdd_radial_rule(chain,κ,wk,order)
+    return _radial_signature(_field_annular_rule(chain,κ,wk,order))
+end
+
+function _bdd_radial_context(ctx,op,order,restart=nothing)
+    radial = _field_ring_plan((;ctx...,op),ctx.el.grids,order)
+    if !isnothing(restart) && hasproperty(restart,:get)
+        expected = isnothing(radial) ? nothing : _radial_signature(radial)
+        isequal(get(restart,:radial,nothing),expected) ||
+            throw(ArgumentError("изменена радиальная мера теплового состояния"))
+    end
+    return isnothing(radial) ? ctx : (;ctx...,radial)
+end
+
+function _bdd_radial_result(ctx,result)
+    radial = get(ctx,:radial,nothing)
+    return isnothing(radial) ? result : (;result...,radial=_radial_signature(radial))
+end
+
+# Накопители источников разделены по радиусам. Сохраняем порядок
+# суммирования энергий при переходе от полного шага к полосам.
+function _bdd_cell_buffers(ctx,slots)
+    radial = get(ctx,:radial,nothing)
+    count = isnothing(radial) ? 1 : radial.order
+    return [zeros(ctx.p.nz,ctx.p.nk,slots) for _ in 1:count]
+end
+
+function _bdd_mean_cells(ctx,buffers)
+    radial = get(ctx,:radial,nothing)
+    isnothing(radial) && return only(buffers)
+    total = first(buffers)
+    total .*= first(radial.weights)
+    for i in 2:radial.order
+        total .+= radial.weights[i] .* buffers[i]
+    end
+    return total
+end
+
+# Входные Σ и U общие для кольца. Решаем обе кинетики с контактами
+# на каждом радиусе до усреднения, в том числе в оптической проверке.
+function _bdd_ring_line(sample,ctx)
+    radial = get(ctx,:radial,nothing)
+    isnothing(radial) && return sample(ctx.chain,1)
+    out = sample(first(radial.blocks),1)
+    _field_add_ring!(out,out,first(radial.weights))
+    for i in 2:radial.order
+        _field_add_ring!(out,sample(radial.blocks[i],i),radial.weights[i])
+    end
+    return out
 end

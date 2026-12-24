@@ -59,7 +59,7 @@ include("field_scattering.jl")
 include("field_observables.jl")
 include("field_boundary.jl")
 include("field_map.jl")
-export linked_causal_lines, linked_bdd_causal_step, linked_bdd_causal_nodes
+export linked_causal_lines, linked_bdd_causal_step, linked_bdd_causal_nodes, linked_bdd_radial_rule
 include("field_causal_lines.jl")
 include("field_smooth_width.jl")
 include("field_energy_return.jl")

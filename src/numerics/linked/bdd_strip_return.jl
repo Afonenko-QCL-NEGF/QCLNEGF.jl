@@ -3,7 +3,14 @@
 # Сохраняем глобальную верхнюю границу при исключении полюсов и
 # разбиение исходных (k,e) между накопителями локального источника.
 function _bdd_strip_chain(ctx,w,X,range,workers,cells;upper=false,optical=false)
-    (;p,chain,basis)=ctx
+    return _bdd_ring_line(ctx) do chain,i
+        buffer=isnothing(cells) ? nothing : cells[i]
+        _bdd_strip_node(ctx,chain,w,X,range,workers,buffer,upper,optical)
+    end
+end
+
+function _bdd_strip_node(ctx,chain,w,X,range,workers,cells,upper,optical)
+    (;p,basis)=ctx
     w.stride==0 || throw(ArgumentError("полосы Дайсона только при V=0"))
     firstrow=first(range)-1
     pad=first(w.centre)-1
@@ -143,7 +150,7 @@ function _bdd_strip_pass(store,ctx,op,rule,kT,root,j,X,workers,tile;transfer=fal
     w=_field_split_weights(rule,root.mu,kT,0)
     n,pad=rule.length,rule.pad
     slots=_matsubara_resolvent_workers(workers,p.nk*length(w.lower))
-    cells=transfer ? nothing : zeros(p.nz,p.nk,slots)
+    cells=transfer ? nothing : _bdd_cell_buffers(ctx,slots)
     plan=_field_scatter_plan(op,rule,w.lower,root.mu,kT;tile=_bdd_workrows(rule,tile))
     acc=_bdd_strip_moments(p,w)
     window=1:tile+2pad
@@ -186,7 +193,7 @@ function _bdd_strip_pass(store,ctx,op,rule,kT,root,j,X,workers,tile;transfer=fal
     last(window)==length(w.lower) || error("неполное покрытие Дайсона")
     totals=_bdd_strip_totals(acc,p,w,chain)
     transfer && return (;totals...,delta)
-    source=_bdd_cell_integral(p,w,cells)
+    source=_bdd_cell_integral(p,w,_bdd_mean_cells(ctx,cells))
     return (;totals...,psd,kms,jump,source)
 end
 

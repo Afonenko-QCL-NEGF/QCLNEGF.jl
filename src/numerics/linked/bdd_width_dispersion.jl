@@ -1,6 +1,6 @@
 # При равновесии и вещественной раме храним симметричную Γ по
 # верхнему треугольнику. Первая ось — вся равномерная сетка энергий.
-function _width_compress!(W,k,phase,q,A;scale=1.)
+function _width_compress!(W,k,phase,q,A;scale=1.,add=false)
     n,b,nk=size(W)
     r=size(A,1)
     n%q==0 && size(A)==(r,r,n÷q) && 1<=k<=nk &&
@@ -14,7 +14,7 @@ function _width_compress!(W,k,phase,q,A;scale=1.)
             a+=1
             u,v=A[i,j,e],A[j,i,e]
             w=.5*(real(u)+real(v))
-            W[idx,a,k]=scale*w
+            W[idx,a,k]=add ? W[idx,a,k]+scale*w : scale*w
             norm2+=abs2(u)+abs2(v)
             err2+=abs2(u-w)+abs2(v-w)
         end

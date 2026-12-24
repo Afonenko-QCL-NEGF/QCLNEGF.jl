@@ -25,7 +25,7 @@ end
 # Заменяем дисперсию на спектральную матрицу после Дайсона. Она
 # потребуется для пересборки всех пяти каналов после вычисления μ.
 function _width_source_pass!(ctx,buf,state,R,j,workers)
-    (;p,chain,basis)=ctx
+    (;p,basis)=ctx
     (;q,nodes,sub,kT,W,sigma,A,out,M,energy)=buf
     node=nodes[j]
     part=(;sub...,phase=sub.phase+node.phase)
@@ -36,16 +36,21 @@ function _width_source_pass!(ctx,buf,state,R,j,workers)
     end
     @. sigma-=.5im*W
     sources=(;n=W,p=W,f=view(w.f,w.centre),fb=view(w.fb,w.centre))
-    _field_chain_ranges!(out,chain,basis,w.lower,sigma,state.U,w.step,0,sub.pad,workers,sources)
-    all(isfinite,A) || error("нечисловая спектральная матрица")
     check=0.
-    for k in 1:p.nk
-        check=max(check,_width_compress!(R,k,j,q,view(A,:,:,w.centre,k)))
-        c=node.weight*p.spin_degeneracy*p.wk[k]*sub.step/(2π*p.target_dimless)
-        for (i,e) in enumerate(w.centre)
-            a=q*(i-1)+j
-            energy[a]=real(w.lower[e])
-            @views M[:,a].+=c.*out.kinetics[1].density[:,e,k]
+    # Дисперсия этой позиции уже включена в sigma. Сумму спектральных
+    # матриц накапливаем прямо в её треугольнике, без второй копии A.
+    for (l,(chain,weight)) in enumerate(_area_radial_samples(ctx))
+        _field_chain_ranges!(out,chain,basis,w.lower,sigma,state.U,w.step,0,sub.pad,workers,sources)
+        all(isfinite,A) || error("нечисловая спектральная матрица")
+        for k in 1:p.nk
+            δ=_width_compress!(R,k,j,q,view(A,:,:,w.centre,k);scale=weight,add=l>1)
+            check=max(check,δ)
+            c=weight*node.weight*p.spin_degeneracy*p.wk[k]*sub.step/(2π*p.target_dimless)
+            for (i,e) in enumerate(w.centre)
+                a=q*(i-1)+j
+                energy[a]=real(w.lower[e])
+                @views M[:,a].+=c.*out.kinetics[1].density[:,e,k]
+            end
         end
     end
     return check

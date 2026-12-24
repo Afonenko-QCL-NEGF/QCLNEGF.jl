@@ -125,5 +125,23 @@ include("../support/bdd_joint.jl")
         options...,verify_transfer=true,strip=tile)
     @test expected[]==(49,1)
     @test isequal(saved,result)
+
+    # На том же входе сравниваем применение полной и скользящей мер.
+    g=args.electrostatics.grids
+    radial=LT.linked_bdd_radial_rule(chain,g.κ,g.wᵏ,2)
+    function integrated(prev)
+        LT.linked_bdd_causal_step(p,chain,thermal,lower;options...,mode=:free,radial_order=2,
+            interpolation=:hermite5,area_order=24,area_rule=:midpoint,area_stencil=7,
+            storage=(;get=readblock,put),restart=prev,limiter=:continuous,verify_transfer=true)
+    end
+    @test_throws ArgumentError integrated(raw)
+    gl=integrated((;raw...,radial))
+    @test gl.radial==radial && gl.metrics.I!=full.metrics.I
+    @test gl.transfer.passed
+    glstrips=LT.linked_bdd_width_return(p,chain,thermal,lower,(;get=readblock,reference,emit),
+        full.rule,U,mu;options...,verify_transfer=true,strip=tile,radial_order=2)
+    for key in (:data,:metrics,:currents,:nodes,:used,:used_mu,:rule,:radial,:transfer)
+        @test isequal(glstrips[key],gl[key])
+    end
 end
 end

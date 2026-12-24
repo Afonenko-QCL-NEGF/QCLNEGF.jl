@@ -8,7 +8,9 @@ function _area_transfer(store,ctx,op,part,kT,root,j,workers,direct)
     for name in (:r,:n,:p,:h,:U)
         X[name]==direct.used[name] || throw(ArgumentError("изменён вход поля $name"))
     end
-    (;lo,hi)=_field_map_lines((;ctx...,w,workers),X)
+    field=(;ctx...,w,workers)
+    radial=get(ctx,:radial,nothing)
+    (;lo,hi)=isnothing(radial) ? _field_map_lines(field,X) : _field_ring_pair(field,radial,X)
     used,charge,transfer=_field_prepare(p,w,X,lo,hi,false)
     used===X && iszero(transfer.amount) || error("изменён перенос при V=0")
     # Отличная от прямого шага граница участка сдвига, в том числе

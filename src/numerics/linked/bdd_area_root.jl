@@ -1,8 +1,37 @@
+# Веса внутри каждого кольца нормированы на единицу. Общий вес кольца
+# p.wk применяется отдельно. При отсутствии плана остаются прежние узлы.
+function _area_radial_samples(ctx)
+    radial=get(ctx,:radial,nothing)
+    isnothing(radial) && return ((ctx.chain,1.),)
+    length(radial.blocks)==length(radial.weights)>0 && all(>(0),radial.weights) &&
+        abs(sum(radial.weights)-1)<=64eps(Float64) ||
+        throw(ArgumentError("неполная тепловая мера кольца"))
+    return zip(radial.blocks,radial.weights)
+end
+
+# Один буфер цепи на все радиусы. Диагонали каждой линии складываем
+# сразу в таблицу по координате и энергии, до выбора общего μ.
+function _area_sample_diagonals(f,ctx,z,S,U,step,workers)
+    out=nothing
+    for (chain,weight) in _area_radial_samples(ctx)
+        if isnothing(out)
+            out=_field_chain(chain,ctx.basis,z,S,U,step,0,workers)
+        else
+            pad=(length(z)-size(S,3))÷2
+            _field_chain_ranges!(out,chain,ctx.basis,z,S,U,step,0,pad,workers,nothing)
+            all(a->all(isfinite,a),(out.green,out.diagonal,out.anti)) ||
+                error("нечисловая подстановка цепи БДД")
+        end
+        f(out.diagonal,weight)
+    end
+    return nothing
+end
+
 # Для близкого начального U одна позиция даёт приближение по верхней
 # линии и тепловой поправке BA. Решение проверяется и уточняется ниже
 # на действительной оси по всей площади с положительными весами.
 function _area_initial_potential(ctx,sub,kT,store,raw,nodes,workers)
-    (;p,chain,basis,el)=ctx
+    (;p,el)=ctx
     j=argmin([abs(v.phase) for v in nodes])
     part=(;sub...,phase=sub.phase+nodes[j].phase)
     X=_area_read_state(store,j,ctx,part)
@@ -10,14 +39,19 @@ function _area_initial_potential(ctx,sub,kT,store,raw,nodes,workers)
     U,mu=raw.U,raw.mu
     for _ in 1:15
         w=_field_split_weights(part,mu,kT,0)
-        lo=_field_chain(chain,basis,w.lower,sigma,U,w.step,0,workers)
-        hi=_field_chain(chain,basis,w.upper,X.h,U,w.step,0,workers)
         a=zeros(ComplexF64,p.nz,part.length)
         b=zeros(Float64,p.nz,part.length)
-        for k in 1:p.nk,(l,e) in enumerate(w.centre)
-            factor=-p.spin_degeneracy*p.wk[k]*w.step/(π*p.target_dimless)
-            @views a[:,l] .+= factor .* hi.diagonal[:,e,k]
-            @views b[:,l] .+= factor .* imag.(lo.diagonal[:,e,k])
+        _area_sample_diagonals(ctx,w.lower,sigma,U,w.step,workers) do lo,weight
+            for k in 1:p.nk,(l,e) in enumerate(w.centre)
+                factor=-weight*p.spin_degeneracy*p.wk[k]*w.step/(π*p.target_dimless)
+                @views b[:,l] .+= factor .* imag.(lo[:,e,k])
+            end
+        end
+        _area_sample_diagonals(ctx,w.upper,X.h,U,w.step,workers) do hi,weight
+            for k in 1:p.nk,(l,e) in enumerate(w.centre)
+                factor=-weight*p.spin_degeneracy*p.wk[k]*w.step/(π*p.target_dimless)
+                @views a[:,l] .+= factor .* hi[:,e,k]
+            end
         end
         ma=vec(sum(a;dims=1))
         mb=vec(sum(b;dims=1))
@@ -37,7 +71,7 @@ function _area_initial_potential(ctx,sub,kT,store,raw,nodes,workers)
 end
 
 function _area_diagonals!(A,energy,ctx,sub,kT,U,mu,store,nodes,j,workers)
-    (;p,chain,basis)=ctx
+    p=ctx.p
     u=nodes[j]
     part=(;sub...,phase=sub.phase+u.phase)
     w=_field_split_weights(part,mu,kT,0)
@@ -47,14 +81,15 @@ function _area_diagonals!(A,energy,ctx,sub,kT,U,mu,store,nodes,j,workers)
         throw(ArgumentError("не пройдена тепловая связь инжекций"))
     r=_area_read(store.get,:r,j,0,ctx,sub)
     s=_field_full_sigma((;r,X...))
-    lo=_field_chain(chain,basis,w.lower,s,U,w.step,0,workers)
     q=length(nodes)
-    for (l,e) in enumerate(w.centre)
-        i=q*(l-1)+j
-        energy[i]=real(w.lower[e])
-        for k in 1:p.nk
-            factor=-u.weight*p.spin_degeneracy*p.wk[k]*w.step/(π*p.target_dimless)
-            @views A[:,i] .+= factor .* imag.(lo.diagonal[:,e,k])
+    _area_sample_diagonals(ctx,w.lower,s,U,w.step,workers) do lo,weight
+        for (l,e) in enumerate(w.centre)
+            i=q*(l-1)+j
+            energy[i]=real(w.lower[e])
+            for k in 1:p.nk
+                factor=-weight*u.weight*p.spin_degeneracy*p.wk[k]*w.step/(π*p.target_dimless)
+                @views A[:,i] .+= factor .* imag.(lo[:,e,k])
+            end
         end
     end
     return nothing

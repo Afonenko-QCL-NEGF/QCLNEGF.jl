@@ -115,7 +115,7 @@ end
         subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,
         area_order=0,area_rule=:gauss,area_stencil=5,storage=nothing,
         width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,
-        prepare_steps=0,prepare_history=0,verify_transfer=false)
+        prepare_steps=0,prepare_history=0,verify_transfer=false,radial_order=0)
 
 Исследовательская подстановка в нулевом поле. Из проверенной нижней
 линии БДД строится одна непрерывная ширина и обе причинные линии.
@@ -136,6 +136,9 @@ end
 используется прежний выбор `:dyadic`. Матрицы обеих инжекций в самих узлах сохраняются.
 Число частей исходного интервала — 1, 2 или 4, правило центров. Меры
 T,D,I,FA имеют размер координата × кольцо в единицах целевого листа.
+Параметр `radial_order` от 1 до 128 задаёт среднее по κ² от первого
+теплового корня на площади до свободного шага. Для рестарта передайте
+`result.radial` в `restart.radial`. При нуле сохраняется узловой путь.
 При `area_order=0` используются центры. Для квадратуры Гаусса порядка
 2, 4, 6 или 8 на каждой половине интервала задайте `area_order`,
 `:hermite5` и `storage=(;put,get)`. Начать можно с прежних инжекций
@@ -201,7 +204,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         workers=Threads.nthreads(:default),subdivisions=1,mode=:neutral,
         interpolation=:linear,restart=nothing,area_order=0,area_rule=:gauss,area_stencil=5,
         storage=nothing,width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,
-        prepare_steps=0,prepare_history=0,verify_transfer=false)
+        prepare_steps=0,prepare_history=0,verify_transfer=false,radial_order=0)
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) &&
         interpolation in (:linear,:hermite5) && all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
@@ -220,7 +223,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
           !area_refine && width_mix==1. && restart isa NamedTuple && hasproperty(restart,:get))) ||
         throw(ArgumentError("подготовка Γ требует повторной равномерной меры без смешивания"))
     if area_order===0
-        isnothing(storage) && area_rule===:gauss && area_stencil===5 ||
+        radial_order===0 && isnothing(storage) && area_rule===:gauss && area_stencil===5 ||
             throw(ArgumentError("неожиданные параметры квадратуры"))
     else
         _area_check(restart,area_order,interpolation,mode,storage,area_rule,area_stencil;area_refine)
@@ -229,6 +232,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
     (;base,h,ctx,op)=_bdd_causal_context(p,chain,thermal,lower,electrostatics,kT,Ω,
         stride,grid,thermal_scattering,verify_transfer)
     if area_order!==0
+        ctx=_bdd_radial_context(ctx,op,radial_order,restart)
         result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
             workers,area_rule,area_stencil,width_mix;limiter,area_refine,prepare_steps,prepare_history)
     else
@@ -236,6 +240,6 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation,limiter)
         result=_bdd_causal_update(ctx,op,rule,kT,state,workers,mode;thermal_scattering)
     end
-    result=_bdd_mark_limiter(result,limiter)
+    result=_bdd_radial_result(ctx,_bdd_mark_limiter(result,limiter))
     return thermal_scattering===:direct ? result : (;result...,thermal_scattering)
 end

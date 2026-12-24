@@ -62,11 +62,16 @@ function _field_energy_response(ctx,w,X,workers)
     (;chain,basis,p,el)=ctx
     iszero(w.stride) || throw(ArgumentError("проверка только в нуле"))
     slots=_matsubara_resolvent_workers(workers,p.nk*length(w.lower))
-    cells=zeros(p.nz,p.nk,slots)
-    sources=(;_field_sources(X,w)...,cells)
-    lo=_field_chain(chain,basis,w.lower,_field_full_sigma(X),X.U,w.step,0,workers;sources)
-    source=_bdd_cell_integral(p,w,cells)
-    hi=_field_chain(chain,basis,w.upper,X.h,X.U,w.step,0,workers)
+    buffers=_bdd_cell_buffers(ctx,slots)
+    sigma=_field_full_sigma(X)
+    lo=_bdd_ring_line(ctx) do block,i
+        sources=(;_field_sources(X,w)...,cells=buffers[i])
+        _field_chain(block,basis,w.lower,sigma,X.U,w.step,0,workers;sources)
+    end
+    source=_bdd_cell_integral(p,w,_bdd_mean_cells(ctx,buffers))
+    hi=_bdd_ring_line(ctx) do block,_
+        _field_chain(block,basis,w.upper,X.h,X.U,w.step,0,workers)
+    end
     q=_field_density(p,w,lo,hi)
     direct=vec(sum(reshape(q.zero_measure.I,p.nz,:);dims=2))
     U,G=_field_poisson(el,X.U,p.target_dimless,direct)

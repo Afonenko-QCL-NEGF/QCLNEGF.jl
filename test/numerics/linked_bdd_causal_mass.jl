@@ -112,4 +112,25 @@ end
         @test norm(value-direct)<1e-12
     end
 end
+
+@testset "Масса GL2 на двух независимых диагоналях" begin
+    (;p,chain,result,storage,restart)=fixture()
+    geometry=(;base=[-2.,2.],slope=[.1,.2],faces=[0.,.5,1.],
+        nodes=[0.,1.],weights=fill(1/(8π),2))
+    H=(;chain...,diagonal=[-2. -1.9;2. 2.2],radial=geometry)
+    radial=LT.linked_bdd_radial_rule(H,geometry.nodes,geometry.weights,2)
+    run(x,y,z)=LT.linked_bdd_causal_mass(p,x,y,storage;restart=z,area_stencil=7,workers=1)
+    actual=run(H,(;result...,radial),(;restart...,radial))
+    @test_throws ArgumentError run(H,(;result...,radial),restart)
+    wrong=(;radial...,weights=[.2,.8])
+    @test_throws ArgumentError run(H,(;result...,radial=wrong),(;restart...,radial=wrong))
+    refs=map((-1,1)) do sign
+        t=[.25,.75].+sign/(4sqrt(3.))
+        d=geometry.base .+ geometry.slope .* transpose(t)
+        run((;chain...,diagonal=d),result,restart)
+    end
+    for name in (:node,:left,:right,:inner)
+        @test actual.matrices[name]≈(refs[1].matrices[name]+refs[2].matrices[name])/2 atol=1e-10
+    end
+end
 end
