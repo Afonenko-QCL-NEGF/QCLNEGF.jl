@@ -121,6 +121,7 @@ include("field_cell_charge.jl")
 include("field_ring_average.jl")
 include("field_shared_response.jl")
 include("field_shared_band.jl")
+include("field_shared_family.jl")
 export linked_radial_sources, linked_radial_step
 include("field_radial_sources.jl")
 export linked_radial_lines, linked_radial_weights, linked_radial_vertex, linked_radial_product

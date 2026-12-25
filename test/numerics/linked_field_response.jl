@@ -122,4 +122,65 @@ end
     end
 end
 
+@testset "Одна глобальная строка и несвязанные заполнения" begin
+    weights = [.37,.63]
+    target = .017
+    M = zeros(21,20)
+    rhs = zeros(21)
+    D = zeros(20)
+    families = map(eachindex(weights)) do i
+        ctx,X = fixture(2;phonon=false)
+        if i==2
+            # Вторая энергетическая позиция имеет ту же ориентацию и
+            # другую опору, без переноса между разными позициями.
+            X = (;X...,U=X.U.+[.004,-.003,.009])
+        end
+        a = direct(ctx,X)
+        model = LT._field_shared_matrix(ctx,a.st;band_budget=2^20)
+        ix = (10i-9):10i
+        order = model.layout.position
+        M[ix,ix] .= dense(model)[order,order]
+        rhs[ix] .= a.rhs
+        M[end,ix] .= weights[i].*model.mass[order]
+        for j in 1:5,k in 1:2
+            gamma = X.n[:,:,j,k]+X.p[:,:,j,k]
+            D[ix[k+2(j-1)]] = weights[i]*ctx.p.wk[k]*sum(abs2,gamma)
+        end
+        f = LT._field_shared_family(ctx,a.st,model)
+        @test length(f.pieces)==2
+        if i==1
+            invalid = copy(model.rhs)
+            invalid[1] += .001
+            invalid[end] -= .001
+            @test abs(sum(invalid))<1e-12
+            g = LT._field_shared_family(ctx,a.st,(;model...,rhs=invalid))
+            no = LT._field_shared_minimum([g],[1.],target)
+            @test !no.ok
+            @test all(q->abs(q.lambda)>1e-5,only(no.result).groups)
+        end
+        f
+    end
+    answer = LT._field_shared_minimum(families,weights,target)
+    rhs[end] = target
+    x = vcat((s.x for s in answer.result)...)
+    S = Diagonal(inv.(sqrt.(D)))
+    expected = S*pinv(M*S;rtol=1e-11)*rhs
+    @test rank(M;rtol=1e-11)==17
+    @test answer.ok && abs(answer.direct-target)<1e-12
+    @test x≈expected rtol=5e-12
+    @test norm(M*x-rhs)<1e-12
+    @test dot(D,x.^2)≈answer.norm2
+    for z in eachcol(nullspace(M;rtol=1e-11))
+        @test abs(dot(D,x.*z))<1e-12
+        @test dot(D,(x+z).^2)>answer.norm2
+    end
+    for s in answer.result, q in s.groups
+        @test abs(q.lambda)<1e-12
+        @test abs(q.gradient-answer.multiplier)<1e-12
+        @test abs(q.t-q.direct)<1e-12
+    end
+    @test_throws ArgumentError LT._field_shared_minimum(families,[.2,.3],target)
+    @test_throws ArgumentError LT._field_shared_minimum(families,weights,NaN)
+end
+
 end

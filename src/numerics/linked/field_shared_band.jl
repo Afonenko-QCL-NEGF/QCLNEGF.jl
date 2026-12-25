@@ -22,10 +22,9 @@ function _field_shared_layout(n,nk,stride,shifts)
     neighbor(i) = (mod1(i+h,d) for h in jumps)
     seen = falses(d)
     lanes = Int[]
-    groups = 0
+    stops = Int[]
     for root in 1:d
         seen[root] && continue
-        groups += 1
         push!(lanes,root)
         seen[root] = true
         pos = length(lanes)
@@ -37,6 +36,7 @@ function _field_shared_layout(n,nk,stride,shifts)
             end
             pos += 1
         end
+        push!(stops,length(lanes))
     end
     order = Int[]
     first = zeros(Int,d)
@@ -52,7 +52,9 @@ function _field_shared_layout(n,nk,stride,shifts)
     count = n*nk
     original = sizeof(Float64)*_field_band_length(big(count),big(band))+sizeof(Int)*count
     lu = sizeof(Float64)*(3big(band)+1)*count
-    return (;order,position=invperm(order),band,groups,lanes,original,lu)
+    start = vcat(1,stops[1:end-1].+1)
+    components = [first[lanes[a]]:last[lanes[b]] for (a,b) in zip(start,stops)]
+    return (;order,position=invperm(order),band,groups=length(stops),components,lanes,original,lu)
 end
 
 function _field_shared_layout(ctx)
