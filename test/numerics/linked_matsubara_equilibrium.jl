@@ -63,7 +63,12 @@ end
     @test out.potential ≈ again.potential atol=1e-10
     @test !hasproperty(out,:contour)
     @test_throws ArgumentError solve(;spectral_charge=true)
-    @test !hasproperty(solve(;max_dress=1,contour=true),:contour)
+    span = LT.linked_contour_grid(LT._thermal_stride(p,args.thermal_energy,args.phonon_energy),
+        args.phonon_energy,args.thermal_energy).span
+    @test_throws ArgumentError solve(;max_dress=1,contour_span=span+1)
+    @test_throws ArgumentError solve(;max_dress=1,contour=true,contour_span=span-1)
+    limited = solve(;max_dress=1,contour=true,contour_span=span+1)
+    @test !hasproperty(limited,:contour) && limited.contour_span==span+1
     @test_throws ArgumentError LT.linked_contour_grid(0,.1,.1)
     @test_throws ArgumentError LT.linked_contour_grid(5,.1,NaN)
     @test_throws ArgumentError LT.linked_contour_grid(5,-.1,.1)
@@ -71,12 +76,14 @@ end
     @test (grid.pad,grid.length,grid.stride)==(64,960,1)
     calls = NamedTuple[]
     check = solve(;workers=2,contour=true,observe_contour=x->push!(calls,x))
+    @test !hasproperty(check,:contour_span)
     @test check.status===:converged
     @test check.contour.passed
     @test check.contour.profile_L1<=1e-10
     @test check.mu==out.mu && check.potential==out.potential
     @test !hasproperty(check.contour,:spectral)
-    alt = solve(;workers=2,contour=true,spectral_charge=true)
+    alt = solve(;workers=2,contour=true,spectral_charge=true,contour_span=span)
+    @test alt.contour_span==span
     trial = alt.contour.spectral
     @test trial.method===:two_height && trial.physical_validation===:pending
     @test trial.consistent && trial.gauss.r_P<=1e-9
@@ -324,6 +331,9 @@ end
         @test all(x->x.mode===:prepare && abs(x.number-1)<1e-10,direct.history)
         trial = (;direct.rule,direct.shift,check.potential,check.mu,direct.lower,
             prepared=direct.state.used)
+        @test_throws ArgumentError advance(;initial=(;check...,contour_span=span+1),restart=trial)
+        short = (;direct.lower...,used=direct.lower.used[:,:,2:end,:])
+        @test_throws ArgumentError advance(;restart=(;trial...,lower=short))
         captured,records = [],[]
         empty!(starts)
         empty!(fromzero)

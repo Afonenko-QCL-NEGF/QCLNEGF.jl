@@ -4,7 +4,7 @@ export linked_bdd_axes, linked_bdd_window
 # пока не получено μ. Номера частот и запас от μ не зависят.
 """
     linked_bdd_axes(p, s, g; grid, cutoff, order, nangle, phase_limit,
-                    vertex, longitudinal, impurity, periods, stride, ...)
+                    vertex, longitudinal, impurity, periods, stride, contour_span=nothing)
 
 Параметры осей БДД без решения стационарной задачи. Энергии в E₀,
 импульсы в 1/L₀. Радиальные веса включают 1/(2π), угловые нормированы
@@ -12,7 +12,7 @@ export linked_bdd_axes, linked_bdd_window
 по каждой неупорядоченной паре и сдвигу.
 """
 function linked_bdd_axes(p,s,g;grid,cutoff,order,nangle,phase_limit,vertex,
-        longitudinal,impurity,periods,stride)
+        longitudinal,impurity,periods,stride,contour_span=nothing)
     Ω = N.scaled_value(p.ħωᴸᴼ,s,:energy)
     step,lo = _thermal_spacing(g.ε,Ω)
     a = _la_parameters(p,s,step,cutoff)
@@ -21,7 +21,7 @@ function linked_bdd_axes(p,s,g;grid,cutoff,order,nangle,phase_limit,vertex,
         nangle isa Int && nangle>0 && isfinite(phase_limit) && phase_limit>0 &&
         periods isa Int && isodd(periods) && periods>=3 && stride isa Int ||
         throw(ArgumentError("неверная схема осей БДД"))
-    contour = linked_contour_grid(lo,Ω,a.kT)
+    contour = linked_contour_grid(lo,Ω,a.kT;contour_span)
     abs(big(stride))*contour.stride<contour.length ||
         throw(ArgumentError("нет перекрытия соседних периодов"))
     shift = stride*contour.stride

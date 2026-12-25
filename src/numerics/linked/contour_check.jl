@@ -108,7 +108,7 @@ end
 
 function _contour_pair(p,ctx,op,thermal,kT,Ω,electrostatics,weights,workers,observe;
         spectral_charge=false)
-    grid = linked_contour_grid(_thermal_stride(p,kT,Ω),Ω,kT)
+    grid = _thermal_contour_grid(thermal,p,kT,Ω)
     nodes = ntuple(i->_contour_rule(grid,thermal.mu,Ω,i),2)
     spectral_plan = spectral_charge ? _spectral_rules(nodes[2],nodes[1],thermal.mu,kT) : nothing
     rules = map(1:2) do index

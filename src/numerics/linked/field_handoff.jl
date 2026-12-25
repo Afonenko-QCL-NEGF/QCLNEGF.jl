@@ -41,7 +41,7 @@ function _field_contour(thermal,p,chain,electrostatics,kT,Ω,stride)
         isapprox(dot(grids.wˣ,profiles.Nᴰ),p.target_dimless;rtol=1e-12) &&
         size(chain.diagonal)==(p.nz,p.nk) && length(grids.wˣ)==length(thermal.potential)==p.nz ||
         throw(ArgumentError("изменились рама, мера, цепь или доза"))
-    grid = linked_contour_grid(_thermal_stride(p,kT,Ω),Ω,kT)
+    grid = _thermal_contour_grid(thermal,p,kT,Ω)
     rule = _contour_rule(grid,thermal.mu,Ω,1)
     stride isa Int && 0<abs(big(stride))*grid.stride<rule.length ||
         throw(ArgumentError("нет перекрытия соседних периодов"))
@@ -52,10 +52,15 @@ function _field_contour(thermal,p,chain,electrostatics,kT,Ω,stride)
         all(k->getproperty(line.report,k)==getproperty(expected,k),keys(expected)) &&
             line.report.passed && line.report.free_count>=8 ||
             throw(ArgumentError("изменены границы или контроль контура"))
+        # При рестарте вторая линия может храниться только в отчёте.
+        used = hasproperty(line,:used) ? line.used : nothing
+        if i==1 || !isnothing(used)
+            used isa AbstractArray && size(used)==(p.r,p.r,rule.length,p.nk) ||
+                throw(DimensionMismatch("матрицы на верхней линии $i"))
+        end
     end
     h = thermal.contour.rules[1].used
-    size(h)==(p.r,p.r,rule.length,p.nk) && all(isfinite,h) ||
-        throw(DimensionMismatch("матрицы на верхней линии"))
+    all(isfinite,h) || throw(DimensionMismatch("матрицы на верхней линии"))
     return rule,grid.stride*stride,h
 end
 
@@ -187,7 +192,7 @@ function linked_matsubara_field(p::LinkedProblem,chain,thermal;
     lower = if resume
         get(restart,:radial_order,0)===radial_order && restart.rule==rule && restart.shift==shift &&
             restart.potential==thermal.potential && restart.mu==thermal.mu &&
-            restart.lower.passed && restart.lower.free_count>=8 ||
+            restart.lower.passed && restart.lower.free_count>=8 && size(restart.lower.used)==size(H) ||
             throw(ArgumentError("изменились данные контрольной точки поля"))
         restart.lower
     else

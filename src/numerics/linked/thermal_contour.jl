@@ -3,13 +3,16 @@
 export linked_contour_grid
 
 """
-    linked_contour_grid(lo_steps, phonon_energy, thermal_energy)
+    linked_contour_grid(lo_steps, phonon_energy, thermal_energy; contour_span=nothing)
 
 Размер двух контрольных квадратур над вещественной осью. Энергии в E₀.
 Целое уточнение оставляет все оптические и акустические сдвиги точными.
 Вся сетка, включая двусторонний запас, сдвигается на одну и ту же высоту.
+Целое `contour_span` задаёт число фононных интервалов с каждой стороны
+отрезка, содержащего μ. Увеличение оставляет узлы старого окна на месте.
+Сужение относительно автоматического окна запрещено.
 """
-function linked_contour_grid(lo_steps, phonon_energy, thermal_energy)
+function linked_contour_grid(lo_steps, phonon_energy, thermal_energy; contour_span=nothing)
     lo_steps isa Int && lo_steps>0 || throw(ArgumentError("неверный сдвиг LO"))
     Ω,θ = _matsubara_real_input(phonon_energy),_matsubara_real_input(thermal_energy)
     min(Ω,θ)>0 || throw(ArgumentError("нужны положительные Ω и kT"))
@@ -21,16 +24,28 @@ function linked_contour_grid(lo_steps, phonon_energy, thermal_energy)
     reach = (40θ+144step)/Ω
     0<step && reach<typemax(Int) || throw(ArgumentError("непредставимая ширина контура"))
     span = max(7,ceil(Int,reach))
+    if !isnothing(contour_span)
+        contour_span isa Int && contour_span>=span ||
+            throw(ArgumentError("contour_span должен быть Int не меньше $span"))
+        span = contour_span
+    end
     n = Base.checked_mul(Base.checked_add(Base.checked_mul(2,span),1),pad)
     Base.checked_add(n,Base.checked_mul(2,pad))
     return (;step,pad,stride,span,length=n)
 end
 
+function _thermal_contour_grid(thermal,p,kT,Ω)
+    contour_span = hasproperty(thermal,:contour_span) ? thermal.contour_span : nothing
+    return linked_contour_grid(_thermal_stride(p,kT,Ω),Ω,kT;contour_span)
+end
+
 function _contour_rule(grid,μ,Ω,i)
     (;pad,step,span) = grid
     j = Base.checked_mul(Base.checked_sub(floor(Int,μ/Ω),span),pad)
+    Base.checked_sub(j,pad)
+    Base.checked_add(Base.checked_add(j,grid.length),pad)
     phase,y,offset = i==1 ? (.5,5.75,144) : (0.,5.25,136)
-    return (;first=j,grid.length,pad,step,phase,y,cut=(j+offset)*step,tau=4step)
+    return (;first=j,grid.length,pad,step,phase,y,cut=Base.checked_add(j,offset)*step,tau=4step)
 end
 
 # Обе половины частот при одном и том же z. Взятие вещественной части
