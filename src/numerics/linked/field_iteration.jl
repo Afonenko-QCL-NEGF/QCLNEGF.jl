@@ -69,6 +69,15 @@ function _field_check_input(ctx,X)
     return nothing
 end
 
+# После переноса заряда линейный отклик и прямой ход могут отличаться
+# в слабых хвостах n,p. На границе подготовки строим выход от тех же
+# матриц, которые читает рестарт. В журнале оставляем фактический перенос.
+function _field_checkpoint_map(ctx,used,transfer,electrostatics,previous,radial)
+    direct = _field_map(ctx,used,electrostatics;fit=false,previous,audit=false,radial)
+    abs(direct.charge.number-1)<=1e-11 || error("нарушена нейтральность перед свободным ходом")
+    return (;direct...,transfer)
+end
+
 function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,observe=identity,
         checkpoint=identity,window=nothing,free_state=nothing,free_record=nothing,first_map=nothing,radial=nothing)
     steps isa Int && steps>=1 && free_steps isa Int && free_steps>=8 || throw(ArgumentError("неверное число шагов поля"))
@@ -88,6 +97,12 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
         state = _field_map(ctx,X,electrostatics;fit=!free,previous,audit=free && !replay,
             radial,window=mode===:free ? window : nothing,first_map=step==1 ? first_map : nothing)
         score = _field_score(state)
+        if !free && step<steps && score<2e-10 && !iszero(state.transfer.amount)
+            (;used,transfer) = state
+            state = nothing
+            state = _field_checkpoint_map(ctx,used,transfer,electrostatics,previous,radial)
+            score = _field_score(state)
+        end
         isfinite(score) || error("нечисловая невязка поля")
         pass = mode===:free && _field_equations(state)
         free_count = pass ? free_count+1 : 0

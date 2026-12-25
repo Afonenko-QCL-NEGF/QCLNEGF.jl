@@ -193,6 +193,19 @@ end
                 direct.lower.used,h,2)
             v=LT._field_map(c,X,electrostatics;fit=false)
             @test v.charge==e.raw
+            @testset "Прямая подстановка после переноса заряда" begin
+                for radial in (nothing, LT._field_ring_plan(c,electrostatics.grids,2))
+                    a=LT._field_map(c,X,electrostatics;fit=true,radial)
+                    @test !iszero(a.transfer.amount)
+                    clean=LT._field_checkpoint_map(c,a.used,a.transfer,electrostatics,v.data,radial)
+                    replay=LT._field_map(c,a.used,electrostatics;fit=false,previous=v.data,audit=false,radial)
+                    @test clean.transfer==a.transfer
+                    @test iszero(replay.transfer.amount)
+                    @test clean.used===a.used && clean.fresh==replay.fresh
+                    @test clean.data==replay.data && clean.errors==replay.errors
+                    @test clean.charge==replay.charge && clean.currents==replay.currents
+                end
+            end
             @test isapprox(sum(e.raw.profile),e.raw.number;atol=1.e-14)
             direct_number=sum(sum(e.occupied[:,:,k])*p.wk[k] for k in 1:p.nk)*
                 p.spin_degeneracy*e.rule.step/(2π*p.target_dimless)
