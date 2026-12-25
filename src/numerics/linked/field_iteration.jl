@@ -26,12 +26,17 @@ end
 
 _field_equations(state) = _field_numerical(state) && all(_field_balances(state.currents.balance))
 
-function _field_record(state,step,mode,free_count,prediction)
+function _field_record(state,step,mode,free_count,prediction;halving=nothing)
     (;charge,transfer,gauss,currents,errors,check,jump_error) = state
-    return (;step,mode,free_count,errors...,jump_error,
+    row = (;step,mode,free_count,errors...,jump_error,
         before=transfer.before,amount=transfer.amount,charge.number,
         charge.direct_number,charge.direct_difference,gauss...,current=first(currents.current),
         flux=first(currents.flux),currents.balance...,check,prediction,state.boundary)
+    if hasproperty(transfer,:thermal_response)
+        occupied_transfer = (;transfer.response,transfer.thermal_response)
+        row = (;row...,occupied_transfer)
+    end
+    return isnothing(halving) ? row : (;row...,halving)
 end
 
 function _field_preconditioner(ctx,state;joint=false,radial=nothing,previous=nothing)
@@ -78,11 +83,34 @@ function _field_checkpoint_map(ctx,used,transfer,electrostatics,previous,radial)
     return (;direct...,transfer)
 end
 
+# Проба принадлежит _field_trial!, её буферы не используются в истории.
+# Оба конца допустимы по положительности n и p. Проверяем всю новую карту,
+# поскольку между пробами меняются Γ, дисперсия и потенциал.
+function _field_retry!(solve,trial,anchor)
+    rejected = NamedTuple[]
+    while true
+        state = try
+            solve(trial)
+        catch err
+            err isa _FieldTransferRange && length(rejected)<8 || rethrow()
+            push!(rejected,(;err.before,err.thermal_response,err.occupied))
+            for key in (:r,:n,:p,:h,:U)
+                a,b = trial[key],anchor[key]
+                a .= .5 .* a .+ .5 .* b
+            end
+            continue
+        end
+        halving = isempty(rejected) ? nothing : (;fraction=ldexp(1.,-length(rejected)),rejected)
+        return state,halving
+    end
+end
+
 function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,observe=identity,
         checkpoint=identity,window=nothing,free_state=nothing,free_record=nothing,first_map=nothing,radial=nothing)
     steps isa Int && steps>=1 && free_steps isa Int && free_steps>=8 || throw(ArgumentError("неверное число шагов поля"))
     _field_check_input(ctx,X)
     previous = nothing
+    anchor = nothing
     mixing = pre = kernel = nothing
     refreshed = 0
     prepared = resume ? X : nothing
@@ -94,8 +122,17 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
     for step in 1:steps
         replay = resume && step==1
         mode = replay ? :replay : free ? :free : :prepare
-        state = _field_map(ctx,X,electrostatics;fit=!free,previous,audit=free && !replay,
-            radial,window=mode===:free ? window : nothing,first_map=step==1 ? first_map : nothing)
+        halving = nothing
+        if !free && step>1
+            state,halving = _field_retry!(X,anchor) do trial
+                _field_map(ctx,trial,electrostatics;fit=true,previous,audit=false,radial)
+            end
+            anchor = nothing
+            isnothing(halving) || (mixing = nothing)
+        else
+            state = _field_map(ctx,X,electrostatics;fit=!free,previous,audit=free && !replay,
+                radial,window=mode===:free ? window : nothing,first_map=step==1 ? first_map : nothing)
+        end
         score = _field_score(state)
         if !free && step<steps && score<2e-10 && !iszero(state.transfer.amount)
             (;used,transfer) = state
@@ -167,7 +204,7 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
                 end
             end
         end
-        row = _field_record(state,step,mode,free_count,prediction)
+        row = _field_record(state,step,mode,free_count,prediction;halving)
         push!(history,row)
         observe(row)
         if stop
@@ -176,5 +213,6 @@ function _field_iterate(ctx,X,electrostatics,steps;resume=false,free_steps=8,obs
             return (;status,free_count,prepared,history,state)
         end
         previous = state.data
+        anchor = free ? nothing : state.used
     end
 end

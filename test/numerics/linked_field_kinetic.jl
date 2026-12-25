@@ -1,6 +1,7 @@
 module LinkedFieldKineticTests
 using Test, LinearAlgebra
 import QCLNEGF.LinkedTransport as LT
+include("../support/bdd_field_prepare.jl")
 
 const chain = (;diagonal=[.19 .23;.12 .13;.48 .49;3.75 4.81;.15 .21],
     links=[-.042,-.13,-.09,-.11],hop=-.077,left=.025,right=-.018,
@@ -20,6 +21,33 @@ function context(stride,workers)
     w = LT._field_split_weights(rule,.013,.073,stride)
     scatter = LT._field_scatter_plan(op,rule,w.lower,.013,.073)
     return (;p=params,w,op,chain,basis=LT._field_frame(chain),scatter,workers)
+end
+
+@testset "Полный перенос и прямое обращение цепи с двумя контактами" begin
+    for stride in (-1,1)
+        ctx = context(stride,2)
+        # F=0 оставляет в Q прямую кинетику. Целевой лист выбран между
+        # границами теплового и полного переноса, независимо от тока.
+        original = ctx.w
+        w = (;original...,F=zero(original.F),Fy=zero(original.Fy),B=original.f)
+        solve(a,fit) = LT._field_chain(chain,ctx.basis,w.lower,LT._field_full_sigma(a),
+            U,w.step,stride,ctx.workers;sources=LT._field_sources(a,w),fit)
+        lo = solve(x,true)
+        hi = (;diagonal=zero(lo.diagonal))
+        total(v) = sum(params.spin_degeneracy*params.wk[k]*w.step/(2π)*
+            sum(v.density[:,w.centre,k]) for k in 1:params.nk)
+        I0 = total(lo.kinetics[1])
+        target = (I0-total(lo.kinetics[3]))/2
+        @test 0 < target < I0/2
+        used,charge,transfer = LT._field_prepare((;params...,target_dimless=target),w,x,lo,hi,true)
+        @test transfer.thermal_response < transfer.before < transfer.response
+        @test abs(charge.number-1) <= 1e-11
+        @test used.n+used.p ≈ x.n+x.p rtol=2e-15
+        check = solve(used,false)
+        for i in 1:2, key in (:density,:green,:flow)
+            @test lo.kinetics[i][key] ≈ check.kinetics[i][key] rtol=1e-12 atol=1e-13
+        end
+    end
 end
 
 function direct(ctx,t)

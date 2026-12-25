@@ -50,6 +50,16 @@ function _field_density(p,w,lo,hi)
     return (;charge...,zero_measure=(;T=vec(T),D=vec(D),I=vec(direct),FA=vec(FA)))
 end
 
+struct _FieldTransferRange <: Exception
+    before::Float64
+    thermal_response::Float64
+    occupied::Float64
+end
+function Base.showerror(io::IO,err::_FieldTransferRange)
+    print(io,"невозможен перенос при фиксированной ширине, Q−1=",err.before,
+        ", тепловой отклик=",err.thermal_response,", I=",err.occupied)
+end
+
 # Меняем долю между двумя положительными источниками только при подготовке.
 # Суммарная ширина и R неизменны, поэтому производная числа точна и учитывает
 # также инжекцию обоих соседей. Сохраняем число до вмешательства.
@@ -65,12 +75,22 @@ function _field_prepare(p,w,X,lo,hi,fit)
     for k in 1:p.nk, e in w.centre, i in 1:p.nz
         response += p.spin_degeneracy*p.wk[k]*w.step*v.density[i,e,k]/(2π*p.target_dimless)
     end
+    all(isfinite,(err,response,raw.direct_number)) || error("нечисловой отклик листа")
+    # При избытке заряда можно переносить долю всей занятой компоненты.
+    # Производная Q равна I, включая вклад соседей. Обратный перенос
+    # из всей пустой компоненты загрязнил бы высокоэнергетический хвост.
+    thermal_response = response
+    full = ix==1 && !(response>1e-12 && err<=response)
+    if full
+        response = raw.direct_number
+        v = lo.kinetics[1]
+    end
+    response>1e-12 && abs(err)<=response ||
+        throw(_FieldTransferRange(err,thermal_response,raw.direct_number))
     amount = -err/response
-    response>1e-12 && isfinite(amount) && abs(amount)<=1 ||
-        error("невозможен перенос при фиксированной ширине")
     N,P = copy(X.n),copy(X.p)
     for k in 1:p.nk, (j,e) in enumerate(w.centre), b in 1:p.r, a in 1:p.r
-        shift = amount*(ix==1 ? w.fb[e]*N[a,b,j,k] : w.f[e]*P[a,b,j,k])
+        shift = amount*(full ? N[a,b,j,k] : ix==1 ? w.fb[e]*N[a,b,j,k] : w.f[e]*P[a,b,j,k])
         N[a,b,j,k] += shift
         P[a,b,j,k] -= shift
     end
@@ -78,12 +98,14 @@ function _field_prepare(p,w,X,lo,hi,fit)
         first = getproperty(lo.kinetics[1],name)
         last = getproperty(lo.kinetics[2],name)
         delta = getproperty(v,name)
-        first .+= amount .* delta
+        # При полном направлении delta и first ссылаются на один массив.
         last .-= amount .* delta
+        first .+= amount .* delta
     end
     fixed = _field_density(p,w,lo,hi)
     abs(fixed.number-1)<=1e-11 || error("ошибка линейного отклика листа")
-    return (;X...,n=N,p=P),fixed,(;before=err,amount,response)
+    transfer = (;before=err,amount,response)
+    return (;X...,n=N,p=P),fixed,full ? (;transfer...,thermal_response) : transfer
 end
 
 function _field_moments(p,w,chain,lo,hi,used,fresh)
