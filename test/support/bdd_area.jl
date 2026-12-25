@@ -206,6 +206,29 @@ function area_step_tests(p,chain,args,check,lower)
     @test check_free.used_mu==together.used_mu && check_free.metrics.roots==0
     @test actual[:n]==f[:fresh_n] && actual[:p]==f[:fresh_p] && a==previous
     @test test(;restart=start,options...,storage=rerun).metrics==check_free.metrics
+    @test_throws ArgumentError mixed(;prepare_steps=3,prepare_history=2,prepare_metric=:root)
+    @test_throws ArgumentError mixed(;prepare_steps=3,prepare_history=3,prepare_metric=:root,
+        thermal_scattering=:real)
+    reference=mixed(;storage=rerun)
+    empty!(seen)
+    closed=mixed(;prepare_steps=3,prepare_history=3,prepare_metric=:root,storage=prepstore)
+    rows=closed.preparation.log
+    @test 1<=length(rows)<=4 && rows==[item.row for item in seen]
+    @test first(rows).direction===:initial && last(rows).status in (:sources,:stalled,:limit)
+    for name in (:I,:wn,:wp,:width)
+        @test first(rows)[name]≈reference.metrics[name] atol=1e-10
+        @test last(rows)[name]==closed.metrics[name]
+    end
+    score(v)=max(v.wn,v.wp,v.width)
+    for j in 2:length(rows)
+        @test rows[j].status===:stalled ? score(rows[j])==score(rows[j-1]) :
+            score(rows[j])<score(rows[j-1])
+    end
+    @test all(v->max(v.kms,v.jump,abs(v.I-1))<=1.e-10 && v.rP<=1.e-9,rows)
+    closed_input=(;closed.fresh...,faststore.get,order=2,options...)
+    closed_free=test(;restart=closed_input,options...,storage=rerun)
+    @test closed_free.used.U==closed.fresh.U && closed_free.used_mu==closed.used_mu
+    @test actual[:n]==f[:fresh_n] && actual[:p]==f[:fresh_p] && a==previous
     twice,refined=area_buffer(r,n,k,8)
     double_step(;kw...)=mixed(;storage=twice,area_order=4,area_refine=true,kw...)
     @test_throws ArgumentError double_step(;area_refine=false)
@@ -215,7 +238,12 @@ function area_step_tests(p,chain,args,check,lower)
     @test_throws ArgumentError double_step(;area_rule=:gauss)
     @test_throws ArgumentError double_step(;restart=seed.fresh)
     @test_throws ArgumentError double_step(;area_refine=1)
+    @test_throws ArgumentError mixed(;compare_refinement=true)
+    frozen=double_step(;compare_refinement=true)
     fine=double_step()
+    @test frozen.metrics==fine.metrics && frozen.frozen.mu==mid.fresh.mu && frozen.frozen.U==mid.fresh.U
+    @test frozen.frozen.L1==norm(frozen.frozen.coarse-frozen.frozen.fine,1)
+    @test frozen.frozen.coarse≈vec(sum(step.data.I;dims=2)) atol=1e-10
     @test fine.area_refine && length(fine.nodes)==8 && fine.metrics.roots>0
     @test abs(fine.metrics.I-1.)<1e-10 && fine.metrics.rP<=1e-9
     @test fine.metrics.kms<=1e-10 && fine.metrics.psd>=-1e-10
@@ -233,6 +261,39 @@ function area_step_tests(p,chain,args,check,lower)
     @test free_step.metrics.roots==0 && free_step.used_mu==fine.used_mu
     @test free_step.used.U==fine.fresh.U
     @test returned[:n]==refined[:fresh_n] && returned[:p]==refined[:fresh_p]
+    @testset "Повторный корень на удвоенной мере и пять прямых возвратов" begin
+        # Подготовка на четырёх позициях не переносит историю на восемь.
+        refined_root=double_step(;restart=closed_input,compare_refinement=true)
+        @test refined_root.frozen.mu==closed.fresh.mu
+        source=(;refined_root.fresh...,twice.get,order=4,options...)
+        direct8(;kw...)=test(;restart=source,options...,area_order=4,storage=follow,
+            verify_transfer=true,kw...)
+        before=direct8()
+        rootstore,rootdata=area_buffer(r,n,k,8)
+        updated=test(;restart=source,options...,area_order=4,mode=:neutral,
+            prepare_steps=3,prepare_history=3,prepare_metric=:root,storage=rootstore)
+        @test first(updated.preparation.log).direction===:initial
+        @test updated.metrics.roots>0 && abs(updated.metrics.I-1)<=1e-10
+        @test updated.metrics.rP<=1e-9
+        # Следующий шаг берёт обе фактические инжекции из предыдущего.
+        prev_support,prev_data=rootstore,rootdata
+        prior=updated
+        for j in 1:5
+            start8=(;prior.fresh...,prev_support.get,order=4,options...)
+            next8,buf=area_buffer(r,n,k,8)
+            q=direct8(;restart=start8,storage=next8)
+            @test q.metrics.roots==0 && q.used_mu==prior.fresh.mu && q.used.U==prior.fresh.U
+            @test buf[:n]==prev_data[:fresh_n] && buf[:p]==prev_data[:fresh_p]
+            @test q.transfer.passed && !q.transfer.correction
+            if j==1
+                again=direct8(;restart=start8)
+                @test again.metrics==q.metrics && again.currents==q.currents
+                @test returned==buf
+            end
+            @info "Решение на удвоенной мере" j frozen=refined_root.frozen.L1 initial=before.metrics.I I=q.metrics.I L1=q.metrics.L1 rP=q.metrics.rP
+            prior,prev_support,prev_data=q,next8,buf
+        end
+    end
     a[:n][1,1,1,1,1]=-2.
     @test_throws ArgumentError mixed(;width_mix=.5)
     @test test(;restart=input,options...).metrics.roots==0

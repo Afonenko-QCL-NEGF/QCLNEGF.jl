@@ -114,7 +114,7 @@ end
         electrostatics,stride,grid=:standard,workers=Threads.nthreads(:default),
         subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,
         area_order=0,area_rule=:gauss,area_stencil=5,storage=nothing,
-        width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,
+        width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,compare_refinement=false,
         prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0)
 
 Исследовательская подстановка в нулевом поле. Из проверенной нижней
@@ -161,6 +161,10 @@ T,D,I,FA имеют размер координата × кольцо в еди�
 линии и положительная ширина в новых точках вычисляются по одному
 сплайну старой Γ. Обычный рестарт из результата сохраняет новую меру.
 Уточнение несовместимо со смешиванием и со свободным шагом.
+При `compare_refinement=true` перед поиском нового корня сравниваются
+тепловые профили fA на обеих квадратурах по одному сплайну свежей Γ
+из предыдущего шага при прежних μ,U. В `frozen` возвращаются оба профиля
+и L¹ разности в N₀. Это контроль площади при фиксированном состоянии.
 На повторном тепловом шаге с равномерной мерой можно сначала выполнить
 `prepare_steps` подстановок на действительной оси с общей вещественной Γ.
 Среднее входа и выхода с долей 1/2 для Γ и U можно ускорить скользящей
@@ -191,6 +195,16 @@ T,D,I,FA имеют размер координата × кольцо в еди�
 В `guard_reference` и `guard_proposal` записаны относительные невязки Γ, n, p,
 максимум изменения U, |Iold−1| до нового корня, L¹ профиля и |rP|.
 Рост любой величины возвращает прямую смесь. Без сравнения оба массива пусты.
+При `prepare_metric=:root` нужны история 3 и прямое рассеяние. Каждая
+проба Γ выполняет полный тепловой корень при собственных μ,U. Андерсон
+применяется только к Γ. Требуется уменьшение максимума относительных
+невязок n, p и Γ по позициям. На каждом направлении допускается до
+четырёх делений шага. При отказе экстраполяции история сбрасывается
+и проверяется прямое направление. В журнале сохраняются исходный корень
+и принятые состояния, при остановке также повтор последнего корня.
+`status` различает `:sources` при максимуме до 10⁻⁸, `:limit` при исчерпании
+числа обновлений и `:stalled` при отсутствии снижения. В `area` записана
+L¹(T−FA) в N₀. Это отдельная проверка от свободного шага и массы спектра.
 История начинается заново при каждом вызове. После подготовки выполняется
 полный контрольный тепловой шаг на обеих линиях с собственными μ и U.
 Подготовка исключает одновременные `width_mix`, `area_refine` и `:free`.
@@ -224,7 +238,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         thermal_energy,phonon_energy,electrostatics,stride,grid=:standard,
         workers=Threads.nthreads(:default),subdivisions=1,mode=:neutral,
         interpolation=:linear,restart=nothing,area_order=0,area_rule=:gauss,area_stencil=5,
-        storage=nothing,width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,
+        storage=nothing,width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,compare_refinement=false,
         prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0)
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) &&
@@ -239,8 +253,11 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         throw(ArgumentError("смешивание Γ требует общей квадратуры"))
     area_refine isa Bool && (!area_refine || (area_order!==0 && width_mix==1.)) ||
         throw(ArgumentError("уточнение требует квадратуры без смешивания"))
+    compare_refinement isa Bool && (!compare_refinement || area_refine) ||
+        throw(ArgumentError("сравнение fA требует удвоенной меры"))
     prepare_steps isa Int && prepare_history isa Int && 0<=prepare_history<=prepare_steps &&
-        (prepare_metric===:width || ((prepare_metric===:joint || prepare_metric===:guarded) && prepare_history>0)) &&
+        (prepare_metric===:width || (prepare_metric===:root && prepare_history==3 && thermal_scattering===:direct) ||
+            ((prepare_metric===:joint || prepare_metric===:guarded) && prepare_history>0)) &&
         (prepare_steps==0 || (mode===:neutral && area_order!==0 && area_rule===:midpoint &&
           !area_refine && width_mix==1. && restart isa NamedTuple && hasproperty(restart,:get))) ||
         throw(ArgumentError("подготовка Γ требует повторной равномерной меры без смешивания"))
@@ -256,7 +273,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
     if area_order!==0
         ctx=_bdd_radial_context(ctx,op,radial_order,restart)
         result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
-            workers,area_rule,area_stencil,width_mix;limiter,area_refine,prepare_steps,prepare_history,prepare_metric)
+            workers,area_rule,area_stencil,width_mix;limiter,area_refine,compare_refinement,prepare_steps,prepare_history,prepare_metric)
     else
         seed = (;lower=lower.used,h,U=thermal.potential,thermal.mu)
         rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation,limiter)

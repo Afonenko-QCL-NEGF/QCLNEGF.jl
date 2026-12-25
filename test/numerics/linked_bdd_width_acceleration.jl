@@ -104,4 +104,25 @@ end
         @test_throws ErrorException checked_pair(bad)
     end
 end
+
+@testset "Поиск Γ по сырой паре после внутреннего корня" begin
+    p=(;r=1,nk=1,wk=[1.])
+    W=ones(1,1,1)
+    h=LT._width_history(W,[0.],3)
+    # Прямой шаг до 3 проходит минимум 1.75, половинный шаг принимается.
+    probe(x)=(;score=abs(first(x)-1.75),valid=true)
+    result,row=LT._width_root_search!(probe,h,W,3W,p,.75)
+    @test row.direction===:direct && row.halvings==1 && only(W)==2.
+    @test result.score==.25 && only(h.rows[1].dx)==1.
+    # Коэффициенты выбраны по Γ. Если по n,p снижения нет, экстраполяция
+    # отбрасывается вместе с историей. Успех требует новой подстановки.
+    count=Ref(0)
+    reject(x)=(count[]+=1; (;score=0.,valid=false))
+    result,row=LT._width_root_search!(reject,h,W,W.+1.,p,.25)
+    @test isnothing(result) && row.direction===:stalled && row.reset
+    @test count[]==10 && h.size[]==0 && only(W)==2.
+    result,row=LT._width_root_search!(probe,h,W,W.-.125,p,.25)
+    @test row.direction===:direct && !row.reset && row.halvings==0
+    @test result.score==.125 && only(W)==1.875
+end
 end

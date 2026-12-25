@@ -87,12 +87,17 @@ function _bdd_area_rule(ctx,base,raw,m)
         step=base.step/m,y=base.y*m)
 end
 
-function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic,area_refine=false,prepare_steps=0,prepare_history=0,prepare_metric=:width)
+include("bdd_width_root.jl")
+
+function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic,area_refine=false,compare_refinement=false,prepare_steps=0,prepare_history=0,prepare_metric=:width)
     width_mix isa Float64 && 0<width_mix<=1 &&
         (width_mix==1 || (mode===:neutral && hasproperty(raw,:get))) ||
         throw(ArgumentError("смешивание Γ требует повторной тепловой квадратуры"))
     sub=_bdd_area_rule(ctx,base,raw,m)
     nodes=linked_bdd_causal_nodes(order;area_rule=rule)
+    if prepare_metric===:root
+        return _width_root!(store,ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,prepare_steps)
+    end
     if prepare_steps>0
         preparation=_width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,
             prepare_steps,prepare_history;prepare_metric,observe=get(store,:prepare,identity))
@@ -101,7 +106,16 @@ function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gau
     if area_refine
         mode===:neutral && rule===:midpoint && width_mix==1. && order==2raw.order ||
             throw(ArgumentError("неверный переход к удвоенной мере"))
+        if compare_refinement
+            before=linked_bdd_causal_nodes(raw.order;area_rule=rule)
+            _area_repeat!(store,ctx,sub,raw,before,workers,rule,stencil;limiter)
+            coarse=_width_frozen_profile(store,ctx,sub,kT,raw,before,workers)
+        end
         _area_refine!(store,ctx,sub,kT,raw,nodes,workers,stencil;limiter)
+        if compare_refinement
+            fine=_width_frozen_profile(store,ctx,sub,kT,raw,nodes,workers)
+            frozen=(;raw.mu,raw.U,coarse,fine,L1=norm(fine-coarse,1))
+        end
     elseif hasproperty(raw,:get)
         _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil,width_mix;limiter)
     else
@@ -111,6 +125,7 @@ function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gau
         (;raw.U,raw.mu,roots=0)
     result=_area_return!(store,ctx,op,sub,kT,root,nodes,workers)
     prepare_steps>0 && return (;result...,preparation)
+    compare_refinement && return (;result...,area_refine=true,frozen)
     area_refine && return (;result...,area_refine=true)
     return width_mix==1 ? result : (;result...,width_mix)
 end
