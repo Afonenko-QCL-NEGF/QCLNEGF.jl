@@ -123,6 +123,10 @@ function area_step_tests(p,chain,args,check,lower)
             verify_transfer=true,kw...)
         @test_throws ArgumentError drive(;width_mix=.5)
         @test_throws ArgumentError drive(;thermal_scattering=:real)
+        @test_throws ArgumentError drive(;prepare_charge=true,verify_transfer=false)
+        @test_throws ArgumentError drive(;prepare_charge=true,mode=:free)
+        @test_throws ArgumentError drive(;prepare_charge=true,mode=:neutral)
+        @test_throws ArgumentError drive(;prepare_charge=1)
         @test_throws ArgumentError drive(;prepare_steps=3,prepare_history=3,prepare_metric=:root)
         grid=LT._thermal_contour_grid(check,p,args.thermal_energy,args.phonon_energy)
         for sign in (-1,1)
@@ -150,6 +154,24 @@ function area_step_tests(p,chain,args,check,lower)
             @test afterdata[:n]==fielddata[:fresh_n] && afterdata[:p]==fielddata[:fresh_p]
             replay=drive(;stride=sign,restart=prior,storage=afterbuf,verify_transfer=false)
             @test replay.metrics==second_step.metrics && replay.currents==second_step.currents
+            fixed=drive(;stride=sign,prepare_charge=true)
+            @test fixed.transfer.correction && fixed.transfer.passed
+            q=fixed.transfer.charge
+            @test q.before≈first_step.metrics.I-1 atol=1e-11
+            @test q.raw_n≈first_step.metrics.wn atol=1e-11
+            @test q.raw_p≈first_step.metrics.wp atol=1e-11
+            @test abs(q.amount)<=1 && abs(q.before+q.response*q.amount)<=1e-14
+            @test abs(fixed.metrics.I-1)<=1e-10 && fixed.metrics.psd>=-1e-10
+            @test fixed.used_mu==mid.used_mu && fixed.used.U==mid.fresh.U
+            @test fielddata[:h]==b[:h] && fielddata[:r]==b[:r]
+            @test fielddata[:n]+fielddata[:p]≈a[:fresh_n]+a[:fresh_p] rtol=2e-15
+            again=drive(;stride=sign,prepare_charge=true)
+            @test again.metrics==fixed.metrics && again.transfer==fixed.transfer
+            parent=(;fixed.fresh...,fieldbuf.get,order=2,options...)
+            free=drive(;stride=sign,restart=parent,storage=afterbuf)
+            @test !free.transfer.correction && !hasproperty(free.transfer,:charge)
+            @test free.transfer.passed && free.used.U==fixed.fresh.U
+            @test afterdata[:n]==fielddata[:fresh_n] && afterdata[:p]==fielddata[:fresh_p]
         end
     end
     @test_throws ArgumentError test(;restart=input,options...,width_mix=.5)

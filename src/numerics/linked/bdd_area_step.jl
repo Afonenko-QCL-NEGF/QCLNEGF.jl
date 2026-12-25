@@ -92,8 +92,9 @@ function _bdd_area_rule(ctx,base,raw,m)
 end
 
 include("bdd_width_root.jl")
+include("bdd_area_charge.jl")
 
-function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic,area_refine=false,compare_refinement=false,prepare_steps=0,prepare_history=0,prepare_metric=:width)
+function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic,area_refine=false,compare_refinement=false,prepare_steps=0,prepare_history=0,prepare_metric=:width,prepare_charge=false)
     width_mix isa Float64 && 0<width_mix<=1 &&
         (width_mix==1 || (mode===:neutral && hasproperty(raw,:get))) ||
         throw(ArgumentError("смешивание Γ требует повторной тепловой квадратуры"))
@@ -127,7 +128,13 @@ function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gau
     end
     root=mode===:neutral ? _area_neutral(ctx,sub,kT,store,raw,nodes,workers) :
         (;raw.U,raw.mu,roots=0)
+    charge=prepare_charge ? _area_charge!(store,ctx,op,sub,kT,root,nodes,workers) : nothing
     result=_area_return!(store,ctx,op,sub,kT,root,nodes,workers)
+    if prepare_charge
+        abs(result.metrics.I-1.)<=1e-10 || error("не воспроизведено прямое число полевой подготовки")
+        transfer=(;result.transfer...,correction=true,charge)
+        return (;result...,transfer)
+    end
     prepare_steps>0 && return (;result...,preparation)
     compare_refinement && return (;result...,area_refine=true,frozen)
     area_refine && return (;result...,area_refine=true)

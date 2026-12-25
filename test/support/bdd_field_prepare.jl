@@ -64,3 +64,20 @@ end
     @test_throws LT._FieldTransferRange LT._field_retry!(x->throw(failure),trial,anchor)
     @test trial==data(1/256)
 end
+
+@testset "Одна доля прямого числа на полевой квадратуре" begin
+    for (number,thermal,channel,amount) in ((2.,0.,:occupied,-.5),(.25,1.5,:thermal,.5),
+            (0.,1.,:thermal,1.),(1.,.25,:none,0.),(1. + eps(),0.,:none,0.))
+        x=LT._area_charge_fraction(number,thermal)
+        @test x.before==number-1 && x.thermal==thermal
+        @test x.channel===channel && x.amount==amount
+        @test abs(number+x.amount*x.response-1.)<=1e-14
+    end
+    for (number,thermal) in ((.25,.5),(.9,0.),(0.,prevfloat(1.)))
+        @test_throws LT._FieldTransferRange LT._area_charge_fraction(number,thermal)
+    end
+    for bad in (NaN,Inf,-1.)
+        @test_throws ArgumentError LT._area_charge_fraction(bad,1.)
+        @test_throws ArgumentError LT._area_charge_fraction(1.,bad)
+    end
+end

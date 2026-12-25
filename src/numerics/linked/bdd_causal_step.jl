@@ -115,7 +115,8 @@ end
         subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,
         area_order=0,area_rule=:gauss,area_stencil=5,storage=nothing,
         width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,compare_refinement=false,
-        prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0)
+        prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0,
+        prepare_charge=false)
 
 Исследовательская подстановка на единой мере энергии. Из проверенной нижней
 линии БДД строится одна непрерывная ширина и обе причинные линии.
@@ -150,6 +151,16 @@ KMS измеряет отклонение от равновесия и в пол
 В `fresh.drive_shift` хранится сдвиг для проверки следующего входа.
 При `verify_transfer=true` на каждой позиции независимо выполняется
 полевой проход с теми же источниками, без подбора заряда.
+
+При явной подготовке `mode=:driven, prepare_charge=true, verify_transfer=true`
+сначала измеряются прямое число I и отклик на f(E)p во всех позициях.
+При избытке переносится доля n в p, при недостатке доля f(E)p в n.
+Одна доля для всей меры сохраняет Γ и обе причинные линии. После этого
+выполняется полный шаг и проверяется число I. В `transfer.charge` записаны
+ошибка до коррекции в единицах дозы, тепловой и выбранный отклики,
+доля, две исходные невязки и относительные изменения обеих инжекций.
+Шаг с такой меткой относится к подготовке и при нулевой поправке.
+Для прямого продолжения передайте свежие источники и отключите подготовку.
 
 При `area_order=0` используются центры. Для квадратуры Гаусса порядка
 2, 4, 6 или 8 на каждой половине интервала задайте `area_order`,
@@ -251,7 +262,8 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         workers=Threads.nthreads(:default),subdivisions=1,mode=:neutral,
         interpolation=:linear,restart=nothing,area_order=0,area_rule=:gauss,area_stencil=5,
         storage=nothing,width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,compare_refinement=false,
-        prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0)
+        prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0,
+        prepare_charge=false)
     driven = mode===:driven
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
         (mode===:neutral || ((mode===:free || driven) && !isnothing(restart))) &&
@@ -259,9 +271,11 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         (thermal_energy,phonon_energy)) || throw(ArgumentError("параметры причинного шага"))
     driven && !(area_order!==0 && area_rule===:midpoint && restart isa NamedTuple &&
         hasproperty(restart,:get) && width_mix===1. && area_refine===false && prepare_steps===0) &&
-        throw(ArgumentError("поле требует повторной равномерной меры без подготовки"))
+        throw(ArgumentError("поле требует повторной равномерной меры без подбора Γ"))
     verify_transfer isa Bool && (!verify_transfer || ((mode===:free || driven) && area_order!==0)) ||
         throw(ArgumentError("передача в поле проверяется на свободном шаге квадратуры"))
+    prepare_charge isa Bool && (!prepare_charge || (driven && verify_transfer)) ||
+        throw(ArgumentError("прямая подготовка числа требует полевого шага с проверкой переноса"))
     _bdd_check_limiter(interpolation,restart,limiter)
     (thermal_scattering===:direct || (mode===:neutral && thermal_scattering===:real)) ||
         throw(ArgumentError("общая свёртка доступна только при тепловой подготовке"))
@@ -295,7 +309,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
     if area_order!==0
         ctx=_bdd_radial_context(ctx,op,radial_order,restart)
         result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
-            workers,area_rule,area_stencil,width_mix;limiter,area_refine,compare_refinement,prepare_steps,prepare_history,prepare_metric)
+            workers,area_rule,area_stencil,width_mix;limiter,area_refine,compare_refinement,prepare_steps,prepare_history,prepare_metric,prepare_charge)
     else
         seed = (;lower=lower.used,h,U=thermal.potential,thermal.mu)
         rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation,limiter)
