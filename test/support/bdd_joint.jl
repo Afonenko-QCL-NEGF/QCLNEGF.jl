@@ -1,5 +1,5 @@
 # Трёхслойная задача с пятью ненулевыми каналами при общей температуре.
-function joint_problem(;coordinates=false,interface=:amplitude)
+function joint_grid()
     base = reference_parameters(;V_period=0u"mV",Tᴸ=140u"K",Ω₀=.045u"nm^3",ΔV_alloy=.6u"eV")
     barrier = Layer(;d=3u"nm",material=:AlGaAs,x_Al=.01,Eᶜ=.011u"eV",
         mᶻᵣ=.067,m_parallelᵣ=.067,εᵣ=12.9)
@@ -16,6 +16,11 @@ function joint_problem(;coordinates=false,interface=:amplitude)
     g = build_grids(phys,n,s)
     @test [0.;cumsum(g.wˣ)] ≈ [0.,.3,.7,1.] atol=16eps()
     profiles = build_profiles(phys,n,s,g)
+    return (;phys,n,s,g,profiles)
+end
+
+function joint_problem(;coordinates=false,interface=:amplitude)
+    (;phys,n,s,g,profiles) = joint_grid()
     geo,_ = LT.linked_reference_geometry(phys,n,s,g,profiles;
         local_rank=3,projection_tolerance=1e-12,coordinates)
     chain = LT.linked_bdd_chain(phys,n,s,g,profiles,geo;periods=3)
