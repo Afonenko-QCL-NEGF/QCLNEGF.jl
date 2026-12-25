@@ -189,6 +189,7 @@ function area_step_tests(p,chain,args,check,lower)
     @test !hasproperty(free,:preparation) && free.used_mu==accelerated.used_mu
     @test actual[:n]==f[:fresh_n] && actual[:p]==f[:fresh_p]
     @test_throws ArgumentError mixed(;prepare_steps=1,prepare_metric=:joint)
+    @test_throws ArgumentError mixed(;prepare_steps=1,prepare_metric=:guarded)
     @test_throws ArgumentError mixed(;prepare_steps=2,prepare_history=2,prepare_metric=:other)
     empty!(seen)
     together=mixed(;prepare_steps=3,prepare_history=2,prepare_metric=:joint,storage=prepstore)

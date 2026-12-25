@@ -57,4 +57,51 @@ end
     check_pair(.125,4;singular=true)
     check_pair(.125,0;corrupt=true)
 end
+
+function checked_pair(scores;singular=false)
+    p=(;r=1,nk=1,wk=[1.])
+    state=(;width=fill(4.,2,1,1),U=[1.],mu=0.)
+    history=LT._width_history(state.width,state.U,2)
+    seen=NamedTuple[]
+    function guard(x,scratch)
+        @test !Base.mightalias(x.width,scratch)
+        push!(seen,deepcopy(x))
+        fill!(scratch,-1.)
+        return length(seen)==1 ? ones(7) : scores
+    end
+    one,row,_=LT._width_anderson!(history,state,state.width.+2.,(;U=[3.],mu=1.),p,.5;guard)
+    @test isempty(seen) && isempty(row.guard_reference) && isempty(row.guard_proposal)
+    before=deepcopy(one)
+    trial=one.width.+1.
+    update=(;U=[6.],mu=2.)
+    direct=LT._width_relax!(deepcopy(one),trial,update,.5)
+    singular && (history.rows[1].dx[1]=-1.e4)
+    result,row,n=LT._width_anderson!(history,one,trial,update,p,.5;guard)
+    @test row.extra && history.rows[2].dx==Float32.(result.width.-before.width)
+    if singular
+        @test isempty(seen) && isempty(row.guard_reference) && isempty(row.guard_proposal)
+        @test n==4 && !row.accepted && result==direct
+        return
+    end
+    @test n==0 && length(seen)==2 && first(seen)==direct
+    @test last(seen).width≈fill(6.,2,1,1) && last(seen).U≈[6.] && last(seen).mu==update.mu
+    @test row.guard_reference==ones(7) && row.guard_proposal==scores
+    @test row.accepted==all(scores .<= 1.)
+    @test result==seen[1+row.accepted]
+    @test row.accepted ? row.c≈[-1.,2.] : row.c==[0.,1.]
+end
+
+@testset "Сравнение подстановок после проверки положительности Γ" begin
+    checked_pair(ones(7))
+    checked_pair(zeros(7))
+    checked_pair(ones(7);singular=true)
+    for i=1:7
+        scores=zeros(7)
+        scores[i]=nextfloat(1.)
+        checked_pair(scores)
+    end
+    for bad in (ones(6),fill(Inf,7),fill(NaN,7),fill(-1.,7))
+        @test_throws ErrorException checked_pair(bad)
+    end
+end
 end

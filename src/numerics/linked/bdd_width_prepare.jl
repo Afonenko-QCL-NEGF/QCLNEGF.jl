@@ -37,6 +37,21 @@ function _width_start(ctx,raw,sub,nodes,workers)
     return (;width=W,U=copy(raw.U),raw.mu)
 end
 
+function _width_checked_action!(ctx,op,buf,state,trial,workers;observe=identity)
+    out=_width_action!(ctx,op,buf,state,trial,workers;observe)
+    held=buf.M*_contour_fermi.((buf.energy.-state.mu)./buf.kT)
+    abs(sum(out.profile)-1)<=1e-10 || error("не воспроизведён тепловой корень Γ")
+    out.check<=1e-10 || error("нарушена вещественная симметрия Γ")
+    return out,held
+end
+
+function _width_guard_scores(ctx,op,buf,state,trial,workers)
+    out,held=_width_checked_action!(ctx,op,buf,state,trial,workers)
+    d=_width_defects(ctx,state,out,held)
+    x=_width_joint_diagnostics(state.width,trial,ctx.p,buf.energy,buf.kT,d)
+    return [out.residual,x.wn_thermal,x.wp_thermal,x.dU,abs(d.number),x.profile_L1,abs(out.G.r_P)]
+end
+
 # История принадлежит только этой подготовке. На повторном входе
 # начальное состояние определяется свежими инжекциями, а не смесью.
 function _width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,steps,depth;
@@ -47,18 +62,17 @@ function _width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,steps,d
     trial=similar(state.width)
     history=depth==0 ? nothing : _width_history(state.width,state.U,depth)
     joint=prepare_metric===:joint ? _width_joint_history(depth) : nothing
+    probe(x,y)=_width_guard_scores(ctx,op,buf,x,y,workers)
+    guard=prepare_metric===:guarded ? probe : nothing
     log=NamedTuple[]
     for j in 1:steps
-        out=_width_action!(ctx,op,buf,state,trial,workers;observe=x->progress((;j,part=x)))
-        held=buf.M*_contour_fermi.((buf.energy.-state.mu)./kT)
+        out,held=_width_checked_action!(ctx,op,buf,state,trial,workers;observe=x->progress((;j,part=x)))
         previous=(;state.mu,state.U)
-        abs(sum(out.profile)-1)<=1e-10 || error("не воспроизведён тепловой корень Γ")
-        out.check<=1e-10 || error("нарушена вещественная симметрия Γ")
         control=nothing
         diagnostics=(;)
-        if !isnothing(joint)
+        if !isnothing(joint) || !isnothing(guard)
             d=_width_defects(ctx,state,out,held)
-            control=(;joint,d,buf.energy,kT)
+            isnothing(joint) || (control=(;joint,d,buf.energy,kT))
             diagnostics=_width_joint_diagnostics(state.width,trial,ctx.p,buf.energy,kT,d)
             all(isfinite,diagnostics) || error("нечисловая совместная невязка")
         end
@@ -67,7 +81,7 @@ function _width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,steps,d
             coeff=(;c=[1.],extra=false,accepted=false)
             backtracks=0
         else
-            state,coeff,backtracks=_width_anderson!(history,state,trial,out,ctx.p,.5;control)
+            state,coeff,backtracks=_width_anderson!(history,state,trial,out,ctx.p,.5;control,guard)
         end
         row=(;j,mu_in=previous.mu,mu=out.mu,Iold=sum(held),I=sum(out.profile),
             rP=out.G.r_P,residual=out.residual,psd=out.psd,check=out.check,

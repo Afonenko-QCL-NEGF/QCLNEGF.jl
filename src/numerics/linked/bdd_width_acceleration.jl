@@ -52,7 +52,7 @@ function _width_positive(W,r)
     return true
 end
 
-function _width_anderson!(history,state,trial,update,p,alpha;control=nothing)
+function _width_anderson!(history,state,trial,update,p,alpha;control=nothing,guard=nothing)
     (;rows,gram,candidate)=history
     W,U=state.width,state.U
     if history.size[]==length(rows)
@@ -107,6 +107,33 @@ function _width_anderson!(history,state,trial,update,p,alpha;control=nothing)
     end
     @. lastrow.dx=candidate-W
     Unew=extra && !accepted ? (1-alpha)*U+alpha*update.U : sum(c[i]*rows[i].u for i in 1:m)
+    audit=(;)
+    if !isnothing(guard)
+        reference=Float64[]
+        proposal=Float64[]
+        if accepted
+            # Обе пробы стартуют с одним μ. После построения двух входов
+            # W свободен для результата подстановки, trial хранит прямой шаг.
+            @. trial=(1-alpha)*W+alpha*trial
+            direct=(1-alpha)*U+alpha*update.U
+            reference=guard((;width=trial,U=direct,update.mu),W)
+            proposal=guard((;width=candidate,U=Unew,update.mu),W)
+            all(v->v isa Vector{Float64} && length(v)==7 &&
+                all(x->isfinite(x) && x>=0,v),(reference,proposal)) ||
+                error("неверные невязки проверки Андерсона")
+            if any(proposal .> reference)
+                accepted=false
+                fill!(c,0.)
+                c[m]=1.
+                copyto!(candidate,trial)
+                Unew=direct
+                # Прямое приращение в точности истории. Состояние
+                # восстанавливается из прямой пробы Float64 без округления.
+                @. lastrow.dx=alpha*lastrow.r
+            end
+        end
+        audit=(;guard_reference=reference,guard_proposal=proposal)
+    end
     copyto!(W,candidate)
-    return (;width=W,U=Unew,update.mu),(;c,extra,accepted),backtracks
+    return (;width=W,U=Unew,update.mu),(;c,extra,accepted,audit...),backtracks
 end

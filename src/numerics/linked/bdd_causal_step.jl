@@ -185,6 +185,12 @@ T,D,I,FA имеют размер координата × кольцо в еди�
 В событии `backtracks` равен числу делений, включая неудачные пробы.
 В журнал попадают фактические веса `row.c`. Поле `row.accepted` сообщает,
 сохранена ли экстраполяция после проверки.
+При `prepare_metric=:guarded` с ненулевой историей веса определяются по Γ.
+После проверки положительности Solver выполняет две дополнительные тепловые
+подстановки с одним входным μ, от прямой смеси и от экстраполяции.
+В `guard_reference` и `guard_proposal` записаны относительные невязки Γ, n, p,
+максимум изменения U, |Iold−1| до нового корня, L¹ профиля и |rP|.
+Рост любой величины возвращает прямую смесь. Без сравнения оба массива пусты.
 История начинается заново при каждом вызове. После подготовки выполняется
 полный контрольный тепловой шаг на обеих линиях с собственными μ и U.
 Подготовка исключает одновременные `width_mix`, `area_refine` и `:free`.
@@ -234,7 +240,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
     area_refine isa Bool && (!area_refine || (area_order!==0 && width_mix==1.)) ||
         throw(ArgumentError("уточнение требует квадратуры без смешивания"))
     prepare_steps isa Int && prepare_history isa Int && 0<=prepare_history<=prepare_steps &&
-        (prepare_metric===:width || (prepare_metric===:joint && prepare_history>0)) &&
+        (prepare_metric===:width || ((prepare_metric===:joint || prepare_metric===:guarded) && prepare_history>0)) &&
         (prepare_steps==0 || (mode===:neutral && area_order!==0 && area_rule===:midpoint &&
           !area_refine && width_mix==1. && restart isa NamedTuple && hasproperty(restart,:get))) ||
         throw(ArgumentError("подготовка Γ требует повторной равномерной меры без смешивания"))
