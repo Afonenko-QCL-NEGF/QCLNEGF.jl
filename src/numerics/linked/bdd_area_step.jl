@@ -78,7 +78,8 @@ function _area_return!(store,ctx,op,sub,kT,root,nodes,workers;strip=0)
     end
     isempty(transfer) && return result
     length(transfer)==length(nodes) || error("неполная проверка поля")
-    return (;result...,transfer=(;stride=0,correction=false,passed=all(t->t.passed,transfer),rows=transfer))
+    return (;result...,transfer=(;stride=get(ctx,:drive_shift,0),correction=false,
+        passed=all(t->t.passed,transfer),rows=transfer))
 end
 
 function _bdd_area_rule(ctx,base,raw,m)

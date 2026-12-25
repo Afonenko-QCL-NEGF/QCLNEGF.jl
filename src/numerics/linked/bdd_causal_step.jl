@@ -15,7 +15,7 @@ end
 function _bdd_causal_update(ctx,op,rule,kT,state,workers,mode;thermal_scattering=:direct)
     (;chain,basis,el) = ctx
     (;r,n,p,h,U,mu) = state
-    w = _field_split_weights(rule,mu,kT,0)
+    w = _field_split_weights(rule,mu,kT,get(ctx,:drive_shift,0))
     K = _field_energy_defect(n,p,w)
     X = (;r,n,p,h,U)
     roots = 0
@@ -98,7 +98,7 @@ end
 
 function _bdd_causal_context(p,chain,thermal,lower,electrostatics,kT,Ω,stride,grid,
         thermal_scattering,verify_transfer)
-    base,_,h = _field_contour(thermal,p,chain,electrostatics,kT,Ω,stride)
+    base,shift,h = _field_contour(thermal,p,chain,electrostatics,kT,Ω,stride)
     lower.passed && lower.free_count>=8 && size(lower.used)==size(h) &&
         all(isfinite,lower.used) || throw(ArgumentError("не проверена нижняя линия"))
     chain = _field_centres(chain,electrostatics.grids)
@@ -106,7 +106,7 @@ function _bdd_causal_context(p,chain,thermal,lower,electrostatics,kT,Ω,stride,g
     op.transfer.omega==thermal.omega && op.transfer.moment==thermal.moment ||
         throw(ArgumentError("изменена тепловая сетка"))
     ctx = (;p,chain,basis=_field_frame(chain),el=electrostatics,thermal_scattering,verify_transfer)
-    return (;base,h,ctx,op)
+    return (;base,h,ctx,op,shift)
 end
 
 """
@@ -117,7 +117,7 @@ end
         width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,compare_refinement=false,
         prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0)
 
-Исследовательская подстановка в нулевом поле. Из проверенной нижней
+Исследовательская подстановка на единой мере энергии. Из проверенной нижней
 линии БДД строится одна непрерывная ширина и обе причинные линии.
 При подготовке `:neutral` для заданной ширины совместно определяются
 μ и периодический U по прямому числу. Обе кинетики дают новый заряд и
@@ -142,6 +142,15 @@ T,D,I,FA имеют размер координата × кольцо в еди�
 Параметр `radial_order` от 1 до 128 задаёт среднее по κ² от первого
 теплового корня на площади до свободного шага. Для рестарта передайте
 `result.radial` в `restart.radial`. При нуле сохраняется узловой путь.
+Режим `:driven` задаёт прямой шаг при ненулевом смещении периода.
+Нужен повторный вход на равномерной мере `:midpoint`. Сохраняются обе
+инжекции, U и μ. Сдвиг равен `subdivisions` исходным сдвигам. В метриках
+KMS измеряет отклонение от равновесия и в поле не накладывается.
+Пуассон решается после суммирования прямого заряда всех позиций.
+В `fresh.drive_shift` хранится сдвиг для проверки следующего входа.
+При `verify_transfer=true` на каждой позиции независимо выполняется
+полевой проход с теми же источниками, без подбора заряда.
+
 При `area_order=0` используются центры. Для квадратуры Гаусса порядка
 2, 4, 6 или 8 на каждой половине интервала задайте `area_order`,
 `:hermite5` и `storage=(;put,get)`. Начать можно с прежних инжекций
@@ -243,11 +252,15 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         interpolation=:linear,restart=nothing,area_order=0,area_rule=:gauss,area_stencil=5,
         storage=nothing,width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,compare_refinement=false,
         prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0)
+    driven = mode===:driven
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
-        (mode===:neutral || (mode===:free && !isnothing(restart))) &&
+        (mode===:neutral || ((mode===:free || driven) && !isnothing(restart))) &&
         interpolation in (:linear,:hermite5) && all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
         (thermal_energy,phonon_energy)) || throw(ArgumentError("параметры причинного шага"))
-    verify_transfer isa Bool && (!verify_transfer || (mode===:free && area_order!==0)) ||
+    driven && !(area_order!==0 && area_rule===:midpoint && restart isa NamedTuple &&
+        hasproperty(restart,:get) && width_mix===1. && area_refine===false && prepare_steps===0) &&
+        throw(ArgumentError("поле требует повторной равномерной меры без подготовки"))
+    verify_transfer isa Bool && (!verify_transfer || ((mode===:free || driven) && area_order!==0)) ||
         throw(ArgumentError("передача в поле проверяется на свободном шаге квадратуры"))
     _bdd_check_limiter(interpolation,restart,limiter)
     (thermal_scattering===:direct || (mode===:neutral && thermal_scattering===:real)) ||
@@ -271,8 +284,14 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         _area_check(restart,area_order,interpolation,mode,storage,area_rule,area_stencil;area_refine)
     end
     kT,Ω = Float64(thermal_energy),Float64(phonon_energy)
-    (;base,h,ctx,op)=_bdd_causal_context(p,chain,thermal,lower,electrostatics,kT,Ω,
+    (;base,h,ctx,op,shift)=_bdd_causal_context(p,chain,thermal,lower,electrostatics,kT,Ω,
         stride,grid,thermal_scattering,verify_transfer)
+    drive_shift=driven ? Base.checked_mul(shift,subdivisions) : 0
+    if restart isa NamedTuple && hasproperty(restart,:drive_shift)
+        driven && restart.drive_shift===drive_shift ||
+            throw(ArgumentError("изменён сдвиг поля при рестарте"))
+    end
+    driven && (ctx=(;ctx...,drive_shift))
     if area_order!==0
         ctx=_bdd_radial_context(ctx,op,radial_order,restart)
         result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
@@ -281,6 +300,10 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         seed = (;lower=lower.used,h,U=thermal.potential,thermal.mu)
         rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation,limiter)
         result=_bdd_causal_update(ctx,op,rule,kT,state,workers,mode;thermal_scattering)
+    end
+    if driven
+        voltage=drive_shift*result.rule.step
+        result=(;result...,drive_shift,voltage,fresh=(;result.fresh...,drive_shift))
     end
     result=_bdd_radial_result(ctx,_bdd_mark_limiter(result,limiter))
     return thermal_scattering===:direct ? result : (;result...,thermal_scattering)

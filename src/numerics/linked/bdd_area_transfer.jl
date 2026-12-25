@@ -3,7 +3,7 @@
 # Подгонка числа, обновление Пуассона и дисперсии здесь запрещены.
 function _area_transfer(store,ctx,op,part,kT,root,j,workers,direct)
     (;p,chain)=ctx
-    w=_field_split_weights(part,root.mu,kT,0)
+    w=_field_split_weights(part,root.mu,kT,get(ctx,:drive_shift,0))
     X=(;_area_read_state(store,j,ctx,part)...,root.U)
     for name in (:r,:n,:p,:h,:U)
         X[name]==direct.used[name] || throw(ArgumentError("изменён вход поля $name"))
@@ -11,8 +11,8 @@ function _area_transfer(store,ctx,op,part,kT,root,j,workers,direct)
     field=(;ctx...,w,workers)
     radial=get(ctx,:radial,nothing)
     (;lo,hi)=isnothing(radial) ? _field_map_lines(field,X) : _field_ring_pair(field,radial,X)
-    used,charge,transfer=_field_prepare(p,w,X,lo,hi,false)
-    used===X && iszero(transfer.amount) || error("изменён перенос при V=0")
+    used,charge,transfer=_field_prepare(p,w,X,lo,hi,false;integrals=true)
+    used===X && iszero(transfer.amount) || error("изменён вход свободной подстановки")
     # Отличная от прямого шага граница участка сдвига, в том числе
     # для малого окна и последнего неполного участка.
     tile=max(1,_field_radial_tile(part.length,part.pad)-1)

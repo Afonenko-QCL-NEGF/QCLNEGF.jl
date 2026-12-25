@@ -114,6 +114,44 @@ function area_step_tests(p,chain,args,check,lower)
     @test b[:n]==a[:fresh_n] && b[:p]==a[:fresh_p]
     @test step.metrics.kms<=1e-10 && step.metrics.psd>=-1e-10
     @test norm(step.data.FA+step.data.D-step.data.I,1)<1e-10
+    @testset "Полевой сдвиг на общей энергетической мере" begin
+        @test_throws ArgumentError advance(;mode=:driven,restart=seed.fresh)
+        @test_throws ArgumentError test(;mode=:driven)
+        fieldbuf,fielddata=area_buffer(r,n,k,4)
+        afterbuf,afterdata=area_buffer(r,n,k,4)
+        drive(;kw...)=test(;mode=:driven,storage=fieldbuf,restart=input,options...,
+            verify_transfer=true,kw...)
+        @test_throws ArgumentError drive(;width_mix=.5)
+        @test_throws ArgumentError drive(;thermal_scattering=:real)
+        @test_throws ArgumentError drive(;prepare_steps=3,prepare_history=3,prepare_metric=:root)
+        grid=LT._thermal_contour_grid(check,p,args.thermal_energy,args.phonon_energy)
+        for sign in (-1,1)
+            first_step=drive(;stride=sign)
+            shift=sign*grid.stride
+            @test first_step.drive_shift==first_step.fresh.drive_shift==shift
+            @test first_step.voltage==first_step.rule.step*shift
+            @test first_step.transfer.stride==shift && first_step.transfer.passed
+            @test first_step.metrics.roots==0 && first_step.used_mu==mid.used_mu
+            @test first_step.used.U==mid.fresh.U
+            @test fielddata[:n]==a[:fresh_n] && fielddata[:p]==a[:fresh_p]
+            @test fielddata[:h]==b[:h] && fielddata[:r]==b[:r]
+            @test first_step.metrics.jump<=1e-10 && first_step.metrics.psd>=-1e-10
+            @test first_step.metrics.kms>step.metrics.kms
+            @test norm(first_step.data.I-first_step.data.FA-first_step.data.D,1)<1e-10
+            @test length(first_step.currents.current)==p.nz+1
+            @test first_step.currents.balance.field≈first_step.voltage*p.energy_scale_eV*first_step.currents.current[1] atol=1e-12
+            prior=(;first_step.fresh...,fieldbuf.get,order=2,options...)
+            for mode in (:neutral,:free)
+                @test_throws ArgumentError test(;mode,restart=prior,storage=afterbuf,options...)
+            end
+            @test_throws ArgumentError drive(;stride=-sign,restart=prior,storage=afterbuf)
+            second_step=drive(;stride=sign,restart=prior,storage=afterbuf)
+            @test second_step.transfer.passed && second_step.used.U==first_step.fresh.U
+            @test afterdata[:n]==fielddata[:fresh_n] && afterdata[:p]==fielddata[:fresh_p]
+            replay=drive(;stride=sign,restart=prior,storage=afterbuf,verify_transfer=false)
+            @test replay.metrics==second_step.metrics && replay.currents==second_step.currents
+        end
+    end
     @test_throws ArgumentError test(;restart=input,options...,width_mix=.5)
     mixed(;kw...)=test(;restart=input,options...,mode=:neutral,kw...)
     for α in (0.,-1.,1.5,true,NaN,Inf)

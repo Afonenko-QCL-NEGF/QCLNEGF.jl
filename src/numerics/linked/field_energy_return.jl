@@ -60,19 +60,19 @@ end
 
 function _field_energy_response(ctx,w,X,workers)
     (;chain,basis,p,el)=ctx
-    iszero(w.stride) || throw(ArgumentError("проверка только в нуле"))
+    w.stride===get(ctx,:drive_shift,0) || throw(ArgumentError("изменено смещение периода"))
     slots=_matsubara_resolvent_workers(workers,p.nk*length(w.lower))
     buffers=_bdd_cell_buffers(ctx,slots)
     sigma=_field_full_sigma(X)
     lo=_bdd_ring_line(ctx) do block,i
         sources=(;_field_sources(X,w)...,cells=buffers[i])
-        _field_chain(block,basis,w.lower,sigma,X.U,w.step,0,workers;sources)
+        _field_chain(block,basis,w.lower,sigma,X.U,w.step,w.stride,workers;sources)
     end
     source=_bdd_cell_integral(p,w,_bdd_mean_cells(ctx,buffers))
     hi=_bdd_ring_line(ctx) do block,_
-        _field_chain(block,basis,w.upper,X.h,X.U,w.step,0,workers)
+        _field_chain(block,basis,w.upper,X.h,X.U,w.step,w.stride,workers)
     end
-    q=_field_density(p,w,lo,hi)
+    q=_field_density(p,w,lo,hi;integrals=true)
     direct=vec(sum(reshape(q.zero_measure.I,p.nz,:);dims=2))
     U,G=_field_poisson(el,X.U,p.target_dimless,direct)
     spec=_field_spectrum(p,w,lo.green)

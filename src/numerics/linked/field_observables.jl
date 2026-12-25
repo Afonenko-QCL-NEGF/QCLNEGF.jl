@@ -19,7 +19,7 @@ function _field_split_weights(rule,μ,kT,stride)
     return (;lower,upper,f,fb,B,F,By,Fy,centre,step,stride,voltage=step*stride)
 end
 
-function _field_density(p,w,lo,hi)
+function _field_density(p,w,lo,hi;integrals=iszero(w.stride))
     n,h = lo.kinetics[1].density,lo.kinetics[2].density
     T = zeros(p.nz,p.nk)
     D,direct = similar(T),similar(T)
@@ -37,7 +37,7 @@ function _field_density(p,w,lo,hi)
     charge = (;profile=vec(sum(by_ring;dims=2)),by_ring,number=sum(by_ring),
         thermal=sum(T),correction=sum(D),direct_number=sum(direct),
         direct_difference=norm(by_ring-direct,1))
-    iszero(w.stride) || return charge
+    integrals || return charge
     # F — действительная доля с той же отсечкой, что и на верхнем контуре.
     # A получаем из скачка G независимо от обеих кинетических компонент.
     FA = zeros(p.nz,p.nk)
@@ -63,8 +63,8 @@ end
 # Меняем долю между двумя положительными источниками только при подготовке.
 # Суммарная ширина и R неизменны, поэтому производная числа точна и учитывает
 # также инжекцию обоих соседей. Сохраняем число до вмешательства.
-function _field_prepare(p,w,X,lo,hi,fit)
-    raw = _field_density(p,w,lo,hi)
+function _field_prepare(p,w,X,lo,hi,fit;integrals=iszero(w.stride))
+    raw = _field_density(p,w,lo,hi;integrals)
     err = raw.number-1
     if !fit || abs(err)<=1e-14
         return X,raw,(;before=err,amount=0.,response=0.)
