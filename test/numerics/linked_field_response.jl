@@ -183,4 +183,87 @@ end
     @test_throws ArgumentError LT._field_shared_minimum(families,weights,NaN)
 end
 
+@testset "Границы источников и прямая строка" begin
+    # Симметричное преобразование меняет собственные оси, сохраняя
+    # границы обобщённой задачи. Два знака в малой компоненте.
+    C = ComplexF64[1 .6im; .1-.2im .9]
+    n = Matrix(Hermitian(C*Diagonal([.12,.64])*C'))
+    p = Matrix(Hermitian(C*Diagonal([.88,.36])*C'))
+    a,b,pd = LT._field_shared_interval(n,p)
+    @test pd
+    @test a≈-.12 atol=2e-8
+    @test b≈.36 atol=2e-8
+    @test min(eigmin(Hermitian(n+a*(n+p))),eigmin(Hermitian(p-b*(n+p))))>0
+    @test eigmin(Hermitian(n+1.001a*(n+p)))<0
+    @test eigmin(Hermitian(p-1.001b*(n+p)))<0
+    @test LT._field_shared_interval(zeros(2,2),zeros(2,2))==(0.,0.,false)
+    box = (;lo=[-.1,-.8],hi=[.4,.2],metric=[8.,.25],mass=[1.,.5])
+    other = (;lo=[-.75,0.],hi=[.25,0.],metric=[1.,0.],mass=[1.5,0.])
+    weights = [.6,.4]
+    # Для первого и последнего узла ограничения активны. На двух
+    # остальных уравнения стационарности после деления на θ одинаковы.
+    result = [(;x=[.7,-.3]),(;x=[-.4,0.])]
+    answer = (;result,ok=true,target=.09)
+    ans = LT._field_shared_bounded([box,other],weights,answer)
+    @test ans.ok && ans.free≈.4/.7
+    @test ans.direct≈answer.target atol=1e-14
+    @test ans.alpha≈.18/1.5
+    @test ans.result[1].x≈[.4,-.06]
+    @test ans.result[2].x≈[-.22,0.]
+    @test sum(q.active for q in ans.result)==2
+    @test ans.distance≈.6*(8*.3^2+.25*.24^2)+.4*.18^2
+    neg = LT._field_shared_bounded([box,other],weights,(;answer...,target=-.5))
+    @test neg.ok && neg.alpha<0
+    @test neg.direct≈-.5
+    @test neg.result[2].x[1]==-.75
+    bad = LT._field_shared_bounded([box,other],weights,(;answer...,target=2.))
+    @test !bad.ok && isnothing(bad.result) && bad.upper≈.45
+    @test_throws ArgumentError LT._field_shared_bounded([box,other],weights,(;answer...,ok=false))
+    @test_throws ArgumentError LT._field_shared_bounded([box,other],weights,answer;fraction=0.)
+    @test_throws ArgumentError LT._field_shared_bounded([box,other],reverse(weights)./2,answer)
+    tiny = LT._field_shared_bounded([box,other],weights,answer;fraction=.5)
+    @test tiny.ok && tiny.free==1 && iszero(tiny.alpha) && iszero(tiny.distance)
+    @test tiny.direct≈.045
+    for scale in (1e-130,1.,1e150)
+        rescaled = [(;q...,metric=scale.*q.metric) for q in (box,other)]
+        res = LT._field_shared_bounded(rescaled,weights,answer)
+        @test res.ok && res.result[1].x≈ans.result[1].x
+        @test res.alpha≈scale*ans.alpha
+    end
+end
+
+@testset "Ограниченная проба при двух ориентациях поля" begin
+    for s in (-2,2)
+        ctx,X = fixture(s)
+        a = direct(ctx,X)
+        model = LT._field_shared_matrix(ctx,a.st;band_budget=2^20)
+        box = LT._field_shared_limits(ctx,X,model)
+        @test box.frozen==0
+        f = LT._field_shared_family(ctx,a.st,model)
+        target = .017
+        answer = LT._field_shared_minimum([f],[1.],target)
+        @test answer.ok
+        for fraction in (1.,.125)
+            ans = LT._field_shared_bounded([box],[1.],answer;fraction)
+            @test ans.ok
+            q = only(ans.result)
+            dn = LT._field_shared_direction(ctx,X,q.x)
+            Y = (;X...,n=X.n+dn,p=X.p-dn)
+            @test minimum(LT._field_positivity((Y.n,Y.p),1))>=-1e-10
+            @test Y.n+Y.p≈X.n+X.p
+            trial = direct(ctx,Y)
+            v = LT._field_shared_action(ctx,a.st,dn)
+            @test sum(trial.I-a.I)≈fraction*target atol=5e-14
+            @test trial.I-a.I≈v.profile atol=5e-14
+            @test abs(sum(trial.rhs))<1e-12
+            raw = norm(trial.rhs)
+            d = LT._field_shared_response(ctx,X,dn)
+            curvature,_ = LT._field_drive(ctx,d)
+            predicted = norm(a.rhs-LT._field_shared_product(model,q.x).A+curvature)
+            @test raw≈predicted atol=2e-13
+            @test raw<norm(a.rhs)
+        end
+    end
+end
+
 end
