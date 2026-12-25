@@ -13,6 +13,10 @@ end
 # Тепловой корень меняет заполнение, но не ширину. Перед свободным
 # шагом обе фактические инжекции из предыдущей подстановки неприкосновенны.
 function _bdd_causal_update(ctx,op,rule,kT,state,workers,mode;thermal_scattering=:direct)
+    return _bdd_causal_sample(ctx,op,rule,kT,state,workers,mode;thermal_scattering).result
+end
+
+function _bdd_causal_sample(ctx,op,rule,kT,state,workers,mode;thermal_scattering=:direct)
     (;chain,basis,el) = ctx
     (;r,n,p,h,U,mu) = state
     w = _field_split_weights(rule,mu,kT,get(ctx,:drive_shift,0))
@@ -55,7 +59,8 @@ function _bdd_causal_update(ctx,op,rule,kT,state,workers,mode;thermal_scattering
         mean=G.mean,dU=G.delta_U,wn,wp,width,psd=minimum_psd,
         kms=max(K.kms,kin.kms,src.kms,chk.kms),jump=kin.jump,
         window=maximum(spec),roots)
-    return (;used=X,fresh,used_mu=mu,rule,metrics,data,currents)
+    result = (;used=X,fresh,used_mu=mu,rule,metrics,data,currents)
+    return (;result,w,lo)
 end
 
 function _bdd_check_limiter(interpolation,restart,limiter)
