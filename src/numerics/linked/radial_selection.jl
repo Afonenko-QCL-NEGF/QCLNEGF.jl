@@ -45,7 +45,7 @@ function restrict_linked_radial(candidate::LinkedProblem,candidate_nodes,retaine
     kernels = LocalCollisionKernels{typeof(lo),typeof(impurity)}(v.coordinate_frame,weights,
         v.acoustic,v.alloy,v.interface_probes,v.interface_pair[indices,indices],
         v.interface,v.interface_covariance,lo,impurity,
-        v.lo_plus,v.lo_minus,v.bose,nothing)
+        v.lo_plus,v.lo_minus,v.bose,nothing,0,false)
     return LinkedProblem(candidate.en,candidate.we,weights,candidate.geo.modes,candidate.nb,
         candidate.geo.offsets,candidate.geo.voltage,candidate.geo.reach,candidate.h[:,:,indices],
         candidate.hops[:,indices],candidate.const_by_channel[:,:,indices,:],kernels;

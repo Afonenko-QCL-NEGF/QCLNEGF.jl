@@ -168,7 +168,7 @@ function _matsubara_scattering(p::LinkedProblem,phonon_energy,kT;
     transfer = _matsubara_transfer(kT,shifts;grid,dest_indices)
     compression = compress ? _matsubara_compression(transfer,kT,shifts,covariance,frame,v.weights_k) : nothing
     return (;transfer,frame,shifts,covariance,compression,wk=copy(v.weights_k),alloy=copy(v.alloy),
-        probes=real.(v.interface_probes),interfaces=copy(v.interface_pair),v.interface,
+        probes=real.(v.interface_probes),interfaces=copy(v.interface_pair),v.interface,v.reduced,
         interface_covariance=isnothing(B) ? nothing : copy(B))
 end
 
@@ -315,6 +315,12 @@ function _matsubara_scatter(op,G;Gdest=nothing,workers::Int=Threads.nthreads(:de
     n = length(t.dest_indices)
     isnothing(Gdest) && t.indices!=t.dest_indices &&
         throw(ArgumentError("Нужна независимая Gdest на оси частот назначения"))
+    if get(op,:reduced,false) && !direct
+        one = (;_single_op(op)...,covariance=view(op.covariance,:,:,:,1:1),compression=nothing)
+        value = _matsubara_scatter(one,_radial_sum(G,op.wk);
+            Gdest=_radial_sum(Gdest,op.wk),workers,direct=true,observe)
+        return repeat(value,1,1,1,nk,1)
+    end
     X = _matsubara_parts(G,r,length(t.indices),nk)
     Y = isnothing(Gdest) ? X : _matsubara_parts(Gdest,r,n,nk)
     S = zeros(ComplexF64,r,r,n,nk,length(COLLISION_CHANNELS))

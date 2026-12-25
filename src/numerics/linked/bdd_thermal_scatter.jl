@@ -17,6 +17,11 @@ function _bdd_real_plan(op,rule,z,μ,kT;tile=rule.length)
 end
 
 function _bdd_thermal_lift!(S,plan,op,A::AbstractArray{Float64,4},f,workers)
+    if get(op,:reduced,false)
+        _bdd_thermal_lift!(view(S,:,:,:,1:1),_single_plan(plan,op),_single_op(op),
+            _radial_sum(A,op.wk),f,workers)
+        return _replicate_radial!(S)
+    end
     @assert size(plan.work,1)==size(A,3)==length(f)
     _field_lift!(plan,A,plan.work,false,workers)
     _bdd_real_shift!(plan,f,workers)

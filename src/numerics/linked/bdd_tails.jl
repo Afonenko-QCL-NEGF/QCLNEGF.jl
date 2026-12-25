@@ -80,7 +80,7 @@ function _bdd_tail_operator(v,Ω)
     shifts = [v.la.step.*(0:length(v.la.emission)-1);Ω]
     return (;frame=real.(v.coordinate_frame),wk=v.weights_k,shifts,covariance,
         probes=real.(v.interface_probes),interfaces=v.interface_pair,alloy=v.alloy,
-        v.interface,v.interface_covariance)
+        v.interface,v.interface_covariance,v.reduced)
 end
 
 function _bdd_tail_response!(X,states,inner,z,shift,kT,part)

@@ -15,6 +15,8 @@ struct LocalCollisionKernels{LO,IMP}
     lo_minus::SparseMatrixCSC{Float64,Int}
     bose::Float64
     la::Union{Nothing,InelasticLA}
+    radial_groups::Int
+    reduced::Bool
 end
 
 # Reuse the already validated vertices and projected interface probes.
@@ -22,7 +24,7 @@ function _kernels_with_lo_transfers(v, plus, minus)
     return typeof(v)(v.coordinate_frame, v.weights_k, v.acoustic, v.alloy,
         v.interface_probes, v.interface_pair, v.interface, v.interface_covariance,
         v.lo_covariance, v.impurity_covariance,
-        plus, minus, v.bose, v.la)
+        plus, minus, v.bose, v.la, v.radial_groups, v.reduced)
 end
 
 """Build local kernels from device-supplied spatial vertices and energy translations.
@@ -72,7 +74,7 @@ function LocalCollisionKernels(q, wk, acoustic, alloy, interface_sites, interfac
     return LocalCollisionKernels(Matrix{ComplexF64}(q), collect(Float64,wk),
         collect(Float64,acoustic),collect(Float64,alloy),Matrix{ComplexF64}(probes),
         Matrix{Float64}(interface_pair),interface,covariance,lo_covariance,impurity_covariance,
-        sparse(Float64.(lo_plus)),sparse(Float64.(lo_minus)),Float64(bose),nothing)
+        sparse(Float64.(lo_plus)),sparse(Float64.(lo_minus)),Float64(bose),nothing,0,false)
 end
 
 function contract_spatial!(dest, fields, cov, weights, k_out)
@@ -524,5 +526,5 @@ function with_inelastic_la(v::LocalCollisionKernels,la::InelasticLA;lo_thermal_e
     return typeof(v)(v.coordinate_frame,v.weights_k,v.acoustic,v.alloy,
         v.interface_probes,v.interface_pair,v.interface,v.interface_covariance,
         v.lo_covariance,v.impurity_covariance,
-        t.plus,t.minus,v.bose,la)
+        t.plus,t.minus,v.bose,la,0,false)
 end

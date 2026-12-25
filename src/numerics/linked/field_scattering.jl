@@ -187,6 +187,11 @@ function _field_scatter(plan,op,G,H,kind,workers)
 end
 
 function _field_scatter_part!(S,plan,op,G,H,kind,rate,workers)
+    if get(op,:reduced,false)
+        _field_scatter_part!(view(S,:,:,:,1:1),_single_plan(plan,op),_single_op(op),
+            _radial_sum(G,op.wk),_radial_sum(H,op.wk),kind,rate,workers)
+        return _replicate_radial!(S)
+    end
     for imaginary in (false,true)
         _field_lift!(plan,G,plan.work,imaginary,workers)
         iszero(rate) && _field_lift!(plan,H,plan.odd,imaginary,workers)

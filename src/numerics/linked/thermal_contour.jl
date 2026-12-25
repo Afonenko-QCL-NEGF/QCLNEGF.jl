@@ -158,6 +158,11 @@ end
 end
 
 @views function _contour_scatter!(S,plan,op,G,regular,workers)
+    if get(op,:reduced,false)
+        _contour_scatter!(view(S,:,:,:,1:1),_single_plan(plan,op),_single_op(op),
+            _radial_sum(G,op.wk),regular,workers)
+        return _replicate_radial!(S)
+    end
     _contour_lift!(plan,G,workers)
     _contour_shift!(plan,regular,workers)
     (;Q,P,pairs,work) = plan

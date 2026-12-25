@@ -25,6 +25,11 @@ end
 # координаты. Для m выходных строк читаются только m+2pad настоящих
 # строк. Дополнительные строки исключены перед обратной проекцией.
 function _bdd_scatter_rows!(out,plan,op,rule,G,kind,workers,rows)
+    if get(op,:reduced,false)
+        _bdd_scatter_rows!(view(out,:,:,:,1:1),_single_plan(plan,op),_single_op(op),
+            rule,_radial_sum(G,op.wk),kind,workers,rows)
+        return _replicate_radial!(out)
+    end
     pad=rule.pad
     limit=size(plan.work,1)-2pad
     size(G,3)==length(rows)+2pad && size(out,3)==length(rows) && kind in (:n,:p) ||
