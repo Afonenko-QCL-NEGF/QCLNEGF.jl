@@ -5,7 +5,7 @@ function _bdd_joint_free(ctx,ann,X,fresh,data)
     (;w,basis,workers) = ctx
     sources = _field_sources(fresh,w)
     sample(j) = _field_chain(ann.blocks[j],basis,w.lower,data.S,X.U,w.step,w.stride,
-        workers;sources,projected_only=true)
+        workers;sources,projected_only=true,shared_contacts=_field_shared(ctx))
     acc = sample(1)
     blocks(a) = (a.green,a.kinetics[1].green,a.kinetics[2].green)
     for A in blocks(acc)

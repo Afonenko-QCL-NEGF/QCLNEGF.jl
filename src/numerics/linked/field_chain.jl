@@ -120,11 +120,39 @@ end
 # Для левого и правого торцов в центр входят по одному скалярному
 # запаздывающему источнику и по одной интенсивности каждой кинетики.
 # У обеих строк одно и то же начало энергии и точный целый сдвиг.
-function _field_feeds!(tape,src,chain,cache,a,stride,pad,side,trial,parts=nothing)
-    r = size(cache,2)-2
+function _field_feed_step!(tape,src,chain,G,q,side,trial,g,parts=nothing,m=0)
+    r = size(G,2)-2
     i,j = r+side,r+3-side
     # Внешнему периоду достаточно двух строк торцов. У вершины кэш полный.
-    ii,jj = size(cache,1)-2+side,size(cache,1)+1-side
+    ii,jj = size(G,1)-2+side,size(G,1)+1-side
+    α = g*G[jj,i]/(1-G[ii,i]*g)
+    if !isnothing(src)
+        for l in 1:r
+            trial[l] = conj(G[jj,l]+α*G[ii,l])
+        end
+        contact = abs2(G[jj,i]+α*G[ii,i])
+        if !isnothing(parts)
+            parts .*= contact*chain.hop^2
+        end
+        inside = 1<=q<=size(src.n,3)
+        for p in 1:min(2,length(tape))
+            f = 0.
+            if inside
+                A = p==1 ? src.n : src.p
+                f = _field_injection(trial,view(A,:,:,q))
+            end
+            isnothing(parts) || (parts[m] += chain.hop^2*f)
+            tape[p] = chain.hop^2*(contact*tape[p]+f)
+            if length(tape)==4
+                w = inside ? (p==1 ? src.fb[q] : src.f[q]) : 0.
+                tape[p+2] = chain.hop^2*(contact*tape[p+2]+w*f)
+            end
+        end
+    end
+    return chain.hop^2*(G[jj,j]+α*G[ii,j])
+end
+
+function _field_feeds!(tape,src,chain,cache,a,stride,pad,side,trial,parts=nothing)
     g = complex(side==1 ? chain.left : chain.right)
     v = (2side-3)*stride
     offset = abs(stride)*(chain.periods÷2)
@@ -133,32 +161,7 @@ function _field_feeds!(tape,src,chain,cache,a,stride,pad,side,trial,parts=nothin
     for m in chain.periods÷2:-1:1
         e = a+v*m
         G = view(cache,:,:,e+offset)
-        α = g*G[jj,i]/(1-G[ii,i]*g)
-        if !isnothing(src)
-            for l in 1:r
-                trial[l] = conj(G[jj,l]+α*G[ii,l])
-            end
-            contact = abs2(G[jj,i]+α*G[ii,i])
-            if !isnothing(parts)
-                parts .*= contact*chain.hop^2
-            end
-            q = e-pad
-            inside = 1<=q<=size(src.n,3)
-            for p in 1:min(2,length(tape))
-                f = 0.
-                if inside
-                    A = p==1 ? src.n : src.p
-                    f = _field_injection(trial,view(A,:,:,q))
-                end
-                isnothing(parts) || (parts[m] += chain.hop^2*f)
-                tape[p] = chain.hop^2*(contact*tape[p]+f)
-                if length(tape)==4
-                    w = inside ? (p==1 ? src.fb[q] : src.f[q]) : 0.
-                    tape[p+2] = chain.hop^2*(contact*tape[p+2]+w*f)
-                end
-            end
-        end
-        g = chain.hop^2*(G[jj,j]+α*G[ii,j])
+        g = _field_feed_step!(tape,src,chain,G,e-pad,side,trial,g,parts,m)
     end
     return g
 end
@@ -305,7 +308,7 @@ end
 # включая сдвинутые края. Второй читает его после завершения всех диапазонов.
 # При nk < workers несколько исполнителей получают разные энергии одного
 # кольца. У диапазона своя рабочая память, у результата один писатель.
-function _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sources,transfer=nothing)
+function _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sources,transfer=nothing; shared_contacts=false)
     r,nk,m = basis.r,size(S,4),length(z)
     offset = abs(stride)*(chain.periods÷2)
     span = m+2offset
@@ -314,7 +317,11 @@ function _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sour
     cells = [_field_reduce(chain,basis,k,U,step*stride,top) for k in 1:nk]
     contacts = Array{ComplexF64}(undef,2,r+2,span,nk)
     nkin = isnothing(transfer) ? length(out.kinetics) : 2
+    shared_contacts && !isnothing(transfer) &&
+        throw(ArgumentError("полосовая производная не поддерживает общие границы"))
     for cached in (false,true)
+        shared = cached && shared_contacts && stride!=0 ?
+            _field_shared_contacts(chain,contacts,m,stride,pad,sources,nkin,slots) : nothing
         width = cached ? m : span
         N._production_worker_ranges!(nk*width,slots;nested=true) do slot,lo,hi
             for k in cld(lo,width):cld(hi,width)
@@ -334,7 +341,7 @@ function _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sour
                         src = (;src...,cells=view(sources.cells,:,k,slot),
                             sigma=view(S,:,:,:,k),Q=c.Q)
                     end
-                    _field_chain_values!(ws,c,cache,chain,z,S,k,pad,stride,start:stop,out,src,transfer)
+                    _field_chain_values!(ws,c,cache,chain,z,S,k,pad,stride,start:stop,out,src,transfer,shared)
                 end
             end
         end
@@ -379,13 +386,18 @@ function _field_chain_cache!(ws,c,cache,z,S,k,pad,step,offset,rows,frame=nothing
     end
 end
 
-function _field_chain_values!(ws,c,cache,chain,z,S,k,pad,stride,rows,out,src,transfer)
+function _field_chain_values!(ws,c,cache,chain,z,S,k,pad,stride,rows,out,src,transfer,shared=nothing)
     (;feeds,trial) = ws
     projected_only = isnothing(transfer) && isnothing(out.diagonal)
     full = isnothing(transfer) && !projected_only
     for e in rows
-        tails = ntuple(a->_field_feeds!(view(feeds,:,a),src,chain,cache,e,stride,pad,a,trial,
-            isnothing(transfer) ? nothing : view(transfer.fraction,:,a,e,k)),2)
+        if isnothing(shared)
+            tails = ntuple(a->_field_feeds!(view(feeds,:,a),src,chain,cache,e,stride,pad,a,trial,
+                isnothing(transfer) ? nothing : view(transfer.fraction,:,a,e,k)),2)
+        else
+            tails = (shared.tails[1,e,k],shared.tails[2,e,k])
+            copyto!(feeds,view(shared.feeds,:,:,e,k))
+        end
         σ = 1<=e-pad<=size(S,3) ? view(S,:,:,e-pad,k) : nothing
         _field_marginal!(ws,c,z[e],σ)
         diag = full ? view(out.diagonal,:,e,k) : nothing
@@ -402,7 +414,8 @@ function _field_chain_values!(ws,c,cache,chain,z,S,k,pad,stride,rows,out,src,tra
     return nothing
 end
 
-function _field_chain(chain,basis,z,S,U,step,stride,workers; sources=nothing,fit=false,projected_only=false,monitor=false)
+function _field_chain(chain,basis,z,S,U,step,stride,workers;
+        sources=nothing,fit=false,projected_only=false,monitor=false,shared_contacts=false)
     r,nz,nk,m,n = basis.r,size(chain.frame,1),size(chain.diagonal,2),length(z),size(S,3)
     iseven(m-n) && m>=n>0 && length(U)==nz && size(S)==(r,r,n,nk) ||
         throw(DimensionMismatch("несогласованные матрицы периода БДД"))
@@ -411,6 +424,8 @@ function _field_chain(chain,basis,z,S,U,step,stride,workers; sources=nothing,fit
         all(isfinite,U) && all(isfinite,z) && imag(first(z))>=0 &&
         all(x->abs(x-step)<=tol,diff(z)) ||
         throw(ArgumentError("неверная сдвинутая сетка БДД"))
+    shared_contacts isa Bool && !(shared_contacts && stride!=0 && monitor) ||
+        throw(ArgumentError("неверный режим общих границ БДД"))
     pad = (m-n)÷2
     nkin = isnothing(sources) ? 0 : fit ? 4 : 2
     if nkin>0
@@ -430,7 +445,7 @@ function _field_chain(chain,basis,z,S,U,step,stride,workers; sources=nothing,fit
     tap = monitor ? _field_window_tap(r,m,nk,nkin) : nothing
     out = (;tap,green=Array{ComplexF64}(undef,r,r,m,nk),diagonal=local_output(ComplexF64,nz),
         anti=local_output(ComplexF64,nz-1),kinetics=kin)
-    _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sources)
+    _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sources;shared_contacts)
     all(isfinite,out.green) && valid(out.diagonal) && valid(out.anti) &&
         all(x->all(isfinite,x.green) && valid(x.density) && valid(x.flow),kin) ||
         error("нечисловая подстановка цепи БДД")

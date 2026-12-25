@@ -40,7 +40,8 @@ end
 
 """
     linked_bdd_replay(p, chain, thermal, lower; thermal_energy, phonon_energy,
-        electrostatics, stride, mode=:step, state=nothing, radial_order=0, ...)
+        electrostatics, stride, mode=:step, state=nothing, radial_order=0,
+        drive_boundary=:window_paired, ...)
 
 Воспроизведение сохранённого состояния без подготовки и переноса заряда.
 Для `:step`, `:dyson` и `:integrate` требуется вход `state` с r, n, p, h, U.
@@ -54,6 +55,12 @@ end
 задаёт ту же меру, что и в [полевом шаге](@ref linked_matsubara_field).
 Кеш узлового шага к кольцевым средним неприменим.
 
+На этих трёх прямых путях можно задать `drive_boundary=:shared_paired`.
+У всех энергий класса сдвига будут общие концы, за которыми нет источников.
+Выбор исключает использование кеша и замену других операторов. У полной
+подстановки остаются парные коллизии и соответствующая им дисперсия.
+По умолчанию сохраняется `:window_paired` с отдельными окнами.
+
 Для `:step` по умолчанию выполняется прямое вычисление. При явном
 `cache=LinkedBDDReplayCache(...)` нужны `tolerances` в виде непустого
 именованного кортежа численных допусков. Они определяют применимость
@@ -64,7 +71,12 @@ function linked_bdd_replay(p::LinkedProblem,chain,thermal,lower;
         thermal_energy,phonon_energy,electrostatics,stride,grid=:standard,
         workers=Threads.nthreads(:default),mode=:step,state=nothing,profile=nothing,
         operator=nothing,observe=identity,observe_step=identity,spectrum=nothing,
-        measure=nothing,cache=nothing,tolerances=(;),observe_cache=identity,radial_order=0)
+        measure=nothing,cache=nothing,tolerances=(;),observe_cache=identity,radial_order=0,
+        drive_boundary=:window_paired)
+    shared_contacts = drive_boundary===:shared_paired
+    (drive_boundary===:window_paired || (shared_contacts && isnothing(cache) &&
+        isnothing(operator) && mode in (:step,:dyson,:integrate))) ||
+        throw(ArgumentError("неверный вариант границ при повторе БДД"))
     radial_order===0 || (mode in (:step,:dyson,:integrate) && isnothing(cache)) ||
         throw(ArgumentError("кольцевая мера требует подстановки поля без узлового кеша"))
     mode in (:step,:poisson,:dyson,:integrate,:feedback) ||
@@ -97,6 +109,11 @@ function linked_bdd_replay(p::LinkedProblem,chain,thermal,lower;
             kT,Ω,shift,grid,workers,operator,tolerances,state,measure,observe_cache)
     end
     ctx = _bdd_replay_direct(p,centred,thermal,lower.used,H,rule,kT,Ω,shift,grid,workers,operator)
+    if shared_contacts
+        iszero(shift) && throw(ArgumentError("для общих границ нужен ненулевой сдвиг"))
+        ctx = (;ctx...,drive_boundary)
+    end
+    marked(result) = shared_contacts ? (;result...,drive_boundary) : result
     if mode===:feedback
         X = _field_initial(lower.used,H,thermal.potential,ctx.w)
         return _field_zero_cell_feedback(ctx,thermal,X,electrostatics,kT;
@@ -107,19 +124,19 @@ function linked_bdd_replay(p::LinkedProblem,chain,thermal,lower;
         result = _bdd_replay_step(ctx,state,electrostatics,operator,measure;radial)
         observe_cache((;method=:direct,reason=:disabled,hit=false,key="",required_bytes=0,
             max_bytes=0,block_size=64))
-        return isnothing(radial) ? result : (;result...,radial_order)
+        return marked(isnothing(radial) ? result : (;result...,radial_order))
     end
     _field_check_input(ctx,state)
     (;w,basis) = ctx
     if isnothing(radial)
         lo = _field_chain(centred,basis,w.lower,_field_full_sigma(state),state.U,w.step,
-            w.stride,workers;sources=_field_sources(state,w))
-        hi = _field_chain(centred,basis,w.upper,state.h,state.U,w.step,w.stride,workers)
+            w.stride,workers;sources=_field_sources(state,w),shared_contacts)
+        hi = _field_chain(centred,basis,w.upper,state.h,state.U,w.step,w.stride,workers;shared_contacts)
     else
         (;lo,hi) = _field_ring_pair(ctx,radial,state)
     end
     data = _field_data(ctx,state,lo,hi)
-    mode===:dyson && return (;data,physical_validation=:pending)
+    mode===:dyson && return marked((;data,physical_validation=:pending))
     charge = _field_density(p,w,lo,hi)
-    return (;charge,data,physical_validation=:pending)
+    return marked((;charge,data,physical_validation=:pending))
 end

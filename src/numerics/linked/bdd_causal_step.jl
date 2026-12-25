@@ -40,7 +40,7 @@ function _bdd_causal_update(ctx,op,rule,kT,state,workers,mode;thermal_scattering
     sources = if thermal_scattering===:real
         _bdd_thermal_inject(op,w,rule,mu,kT,lo,workers)
     else
-        _field_energy_inject(op,w,rule,mu,kT,lo,workers)
+        _field_energy_inject(op,w,rule,mu,kT,lo,workers;paired=_field_paired(ctx))
     end
     fresh = (;sources.n,sources.p,U,mu)
     moments = _field_moments(ctx.p,w,chain,lo,(;anti),X,fresh)
@@ -116,7 +116,7 @@ end
         area_order=0,area_rule=:gauss,area_stencil=5,storage=nothing,
         width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,compare_refinement=false,
         prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0,
-        prepare_charge=false)
+        prepare_charge=false,drive_boundary=:window)
 
 Исследовательская подстановка на единой мере энергии. Из проверенной нижней
 линии БДД строится одна непрерывная ширина и обе причинные линии.
@@ -151,6 +151,15 @@ KMS измеряет отклонение от равновесия и в пол
 В `fresh.drive_shift` хранится сдвиг для проверки следующего входа.
 При `verify_transfer=true` на каждой позиции независимо выполняется
 полевой проход с теми же источниками, без подбора заряда.
+
+По умолчанию `drive_boundary=:window` оставляет своё окно периодов у каждой
+энергии. При `:shared` все энергии, связанные сдвигом, имеют общие концы.
+За каждым краем полной сетки своего класса добавляются `chain.periods÷2`
+периодов без источников. Варианты `:window_paired` и `:shared_paired`
+дополнительно исключают из свежих инжекций переходы без обратного
+уравнения на рабочей полосе. Варианты требуют `verify_transfer=true`
+и неизменны при рестарте поля. Для нестандартного варианта в повторный
+вход передайте также `fresh.drive_boundary`. В нуле действует прежний путь.
 
 При явной подготовке `mode=:driven, prepare_charge=true, verify_transfer=true`
 сначала измеряются прямое число I и отклик на f(E)p во всех позициях.
@@ -263,7 +272,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         interpolation=:linear,restart=nothing,area_order=0,area_rule=:gauss,area_stencil=5,
         storage=nothing,width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,compare_refinement=false,
         prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0,
-        prepare_charge=false)
+        prepare_charge=false,drive_boundary=:window)
     driven = mode===:driven
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
         (mode===:neutral || ((mode===:free || driven) && !isnothing(restart))) &&
@@ -276,6 +285,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         throw(ArgumentError("передача в поле проверяется на свободном шаге квадратуры"))
     prepare_charge isa Bool && (!prepare_charge || (driven && verify_transfer)) ||
         throw(ArgumentError("прямая подготовка числа требует полевого шага с проверкой переноса"))
+    _bdd_drive_boundary(drive_boundary,driven,verify_transfer,restart)
     _bdd_check_limiter(interpolation,restart,limiter)
     (thermal_scattering===:direct || (mode===:neutral && thermal_scattering===:real)) ||
         throw(ArgumentError("общая свёртка доступна только при тепловой подготовке"))
@@ -305,7 +315,11 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         driven && restart.drive_shift===drive_shift ||
             throw(ArgumentError("изменён сдвиг поля при рестарте"))
     end
-    driven && (ctx=(;ctx...,drive_shift))
+    if driven
+        drive_boundary!==:window && iszero(drive_shift) &&
+            throw(ArgumentError("вариант границ требует ненулевого сдвига"))
+        ctx=(;ctx...,drive_shift,drive_boundary)
+    end
     if area_order!==0
         ctx=_bdd_radial_context(ctx,op,radial_order,restart)
         result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
@@ -318,6 +332,9 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
     if driven
         voltage=drive_shift*result.rule.step
         result=(;result...,drive_shift,voltage,fresh=(;result.fresh...,drive_shift))
+        if drive_boundary!==:window
+            result=(;result...,drive_boundary,fresh=(;result.fresh...,drive_boundary))
+        end
     end
     result=_bdd_radial_result(ctx,_bdd_mark_limiter(result,limiter))
     return thermal_scattering===:direct ? result : (;result...,thermal_scattering)

@@ -29,6 +29,7 @@
 end
 
 function _field_transfer(ctx,used)
+    _field_shared(ctx) && throw(ArgumentError("полосовая производная построена для отдельных окон"))
     (;p,basis,chain,w,workers) = ctx
     z = w.lower
     r,nk,m = p.r,p.nk,length(z)

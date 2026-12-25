@@ -32,10 +32,10 @@ end
 
 # Выходные энергии зависят лишь от строк источника на известных сдвигах.
 # Разбиение по полосам не усредняет подынтервалы с разными f(E).
-function _field_energy_inject(op,w,sub,mu,kT,lo,workers)
+function _field_energy_inject(op,w,sub,mu,kT,lo,workers;paired=false)
     tile = _field_radial_tile(sub.length,sub.pad)
     plan = _field_scatter_plan(op,sub,w.lower,mu,kT;tile)
-    L,P = map(u->u.green,lo.kinetics)
+    L,P = map(u->_field_rate_input(u.green,w.centre,paired),lo.kinetics)
     n = _field_scatter(plan,op,L,nothing,:n,workers)
     p = _field_scatter(plan,op,P,nothing,:p,workers)
     return (;n,p)
@@ -64,13 +64,14 @@ function _field_energy_response(ctx,w,X,workers)
     slots=_matsubara_resolvent_workers(workers,p.nk*length(w.lower))
     buffers=_bdd_cell_buffers(ctx,slots)
     sigma=_field_full_sigma(X)
+    shared_contacts=_field_shared(ctx)
     lo=_bdd_ring_line(ctx) do block,i
         sources=(;_field_sources(X,w)...,cells=buffers[i])
-        _field_chain(block,basis,w.lower,sigma,X.U,w.step,w.stride,workers;sources)
+        _field_chain(block,basis,w.lower,sigma,X.U,w.step,w.stride,workers;sources,shared_contacts)
     end
     source=_bdd_cell_integral(p,w,_bdd_mean_cells(ctx,buffers))
     hi=_bdd_ring_line(ctx) do block,_
-        _field_chain(block,basis,w.upper,X.h,X.U,w.step,w.stride,workers)
+        _field_chain(block,basis,w.upper,X.h,X.U,w.step,w.stride,workers;shared_contacts)
     end
     q=_field_density(p,w,lo,hi;integrals=true)
     direct=vec(sum(reshape(q.zero_measure.I,p.nz,:);dims=2))

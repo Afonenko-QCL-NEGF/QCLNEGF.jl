@@ -49,11 +49,12 @@ function _field_ring_pair(ctx,rule,X;observe=nothing,fit=false)
     (;basis,w,workers) = ctx
     S = _field_full_sigma(X)
     sources = _field_sources(X,w)
+    shared_contacts = _field_shared(ctx)
     function sample(index)
         c = rule.blocks[index]
         # Не захватывать переменные аккумулятора из внешнего блока.
-        lnode = _field_chain(c,basis,w.lower,S,X.U,w.step,w.stride,workers;sources,fit)
-        hnode = _field_chain(c,basis,w.upper,X.h,X.U,w.step,w.stride,workers)
+        lnode = _field_chain(c,basis,w.lower,S,X.U,w.step,w.stride,workers;sources,fit,shared_contacts)
+        hnode = _field_chain(c,basis,w.upper,X.h,X.U,w.step,w.stride,workers;shared_contacts)
         isnothing(observe) || observe(index,lnode,hnode)
         return lnode,hnode
     end

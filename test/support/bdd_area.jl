@@ -172,6 +172,32 @@ function area_step_tests(p,chain,args,check,lower)
             @test !free.transfer.correction && !hasproperty(free.transfer,:charge)
             @test free.transfer.passed && free.used.U==fixed.fresh.U
             @test afterdata[:n]==fielddata[:fresh_n] && afterdata[:p]==fielddata[:fresh_p]
+            @test !hasproperty(first_step,:drive_boundary)
+            for boundary in (:shared,:window_paired,:shared_paired)
+                x=drive(;stride=sign,drive_boundary=boundary)
+                @test x.drive_boundary===x.fresh.drive_boundary===boundary
+                @test x.transfer.passed && iszero(x.metrics.roots)
+                @test x.used.U==mid.fresh.U && x.used_mu==mid.used_mu
+                @test fielddata[:n]==a[:fresh_n] && fielddata[:p]==a[:fresh_p]
+                if boundary!==:window_paired
+                    @test x.currents.balance.seam_L1<1e-6
+                    @test abs(x.currents.balance.collision_used)<1e-6
+                end
+                if boundary!==:shared
+                    @test abs(x.currents.balance.collision_fresh)<1e-6
+                end
+                prev=(;x.fresh...,fieldbuf.get,order=2,options...)
+                @test_throws ArgumentError drive(;stride=sign,restart=prev,storage=afterbuf)
+                second=drive(;stride=sign,restart=prev,storage=afterbuf,drive_boundary=boundary)
+                @test second.transfer.passed && second.used.U==x.fresh.U
+                @test afterdata[:n]==fielddata[:fresh_n] && afterdata[:p]==fielddata[:fresh_p]
+                again=drive(;stride=sign,restart=prev,storage=afterbuf,drive_boundary=boundary)
+                @test again.metrics==second.metrics && again.currents==second.currents
+            end
+            normalized=drive(;stride=sign,drive_boundary=:shared_paired,prepare_charge=true)
+            @test normalized.transfer.correction && normalized.transfer.passed
+            @test abs(normalized.metrics.I-1)<=1e-10
+            @test fielddata[:n]+fielddata[:p]≈a[:fresh_n]+a[:fresh_p] rtol=2e-15
         end
     end
     @test_throws ArgumentError test(;restart=input,options...,width_mix=.5)

@@ -70,6 +70,18 @@ end
         repeated = LT.linked_bdd_replay(p,chain,thermal,lower;args...,stride=1,workers=1,state=X,radial_order=2)
         @test repeated.radial_order==2 && repeated.fresh==paired.fresh
         @test repeated.check.r_identity<1e-8
+        common=(;args...,stride=1,workers=1,state=X,radial_order=2,drive_boundary=:shared_paired)
+        shared=LT.linked_bdd_replay(p,chain,thermal,lower;common...)
+        @test shared.drive_boundary===:shared_paired
+        @test shared.check.r_identity<1e-8 && iszero(shared.transfer.amount)
+        @test shared.currents.balance.seam_L1<1e-6
+        @test abs(shared.currents.balance.collision_used)<1e-6
+        @test abs(shared.currents.balance.collision_fresh)<1e-6
+        dyson=LT.linked_bdd_replay(p,chain,thermal,lower;common...,mode=:dyson)
+        integral=LT.linked_bdd_replay(p,chain,thermal,lower;common...,mode=:integrate)
+        @test dyson.data==integral.data==shared.data
+        @test integral.charge==shared.charge
+        @test_throws ArgumentError LT.linked_bdd_replay(p,chain,thermal,lower;common...,drive_boundary=:shared)
         @test paired.radial.order==2 && iszero(paired.transfer.amount)
         @test abs(paired.currents.balance.collision_fresh)<1e-6
         @test minimum(LT._field_positivity((paired.fresh.n,paired.fresh.p),1)) >= -1e-10

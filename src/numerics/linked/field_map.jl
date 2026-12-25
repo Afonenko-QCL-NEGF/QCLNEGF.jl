@@ -214,7 +214,7 @@ function _field_free_checks(ctx,used,fresh,data;radial=nothing)
     # Меняем только источник. Ретардированная матрица и потенциал
     # принадлежат измеряемому входу, включая оба конца цепи.
     test = _field_chain(chain,basis,w.lower,data.S,used.U,w.step,w.stride,workers;
-        sources=_field_sources(fresh,w),projected_only=true)
+        sources=_field_sources(fresh,w),projected_only=true,shared_contacts=_field_shared(ctx))
     return _field_free_checks(ctx,used,fresh,data,test)
 end
 
@@ -249,9 +249,10 @@ end
 function _field_map_lines(ctx,X;fit=false,monitor=false)
     (;p,chain,basis,w,workers) = ctx
     S = _field_full_sigma(X)
+    shared_contacts = _field_shared(ctx)
     lo = _field_chain(chain,basis,w.lower,S,X.U,w.step,w.stride,workers;
-        sources=_field_sources(X,w),fit,monitor)
-    hi = _field_chain(chain,basis,w.upper,X.h,X.U,w.step,w.stride,workers;monitor)
+        sources=_field_sources(X,w),fit,monitor,shared_contacts)
+    hi = _field_chain(chain,basis,w.upper,X.h,X.U,w.step,w.stride,workers;monitor,shared_contacts)
     return (;lo,hi)
 end
 

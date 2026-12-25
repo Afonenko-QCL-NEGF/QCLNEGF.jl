@@ -8,7 +8,8 @@ function _area_charge_sample(store,ctx,op,part,root,kT,j,workers)
     sigma=_field_full_sigma(X)
     sources=_field_sources(X,w)
     lo=_bdd_ring_line(ctx) do block,_
-        _field_chain(block,basis,w.lower,sigma,root.U,w.step,w.stride,workers;sources,fit=true)
+        _field_chain(block,basis,w.lower,sigma,root.U,w.step,w.stride,workers;
+            sources,fit=true,shared_contacts=_field_shared(ctx))
     end
     # В канале 4 f взята при энергии источника до сдвига контакта.
     function sheet(channel)
@@ -23,7 +24,7 @@ function _area_charge_sample(store,ctx,op,part,root,kT,j,workers)
         return value
     end
     pair=(;kinetics=(lo.kinetics[1],lo.kinetics[2]))
-    fresh=_field_energy_inject(op,w,part,root.mu,kT,pair,workers)
+    fresh=_field_energy_inject(op,w,part,root.mu,kT,pair,workers;paired=_field_paired(ctx))
     return (;direct=sheet(1),thermal=sheet(4),
         raw_n=_field_norm_ratio(X.n,fresh.n,p.wk),raw_p=_field_norm_ratio(X.p,fresh.p,p.wk))
 end

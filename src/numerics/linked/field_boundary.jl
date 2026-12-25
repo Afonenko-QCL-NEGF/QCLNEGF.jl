@@ -6,7 +6,9 @@
     (;Q,pairs,shifts) = scatter
     pad,ng = maximum(shifts),length(shifts)
     n,nk,r = length(w.centre),p.nk,p.r
-    depth = min(pad,(chain.periods÷2)*abs(w.stride))
+    # При общей цепи источник способен достичь всей внешней полосы.
+    depth = _field_shared(ctx) && !iszero(w.stride) ? pad :
+        min(pad,(chain.periods÷2)*abs(w.stride))
     shape = (r,r,n,nk)
     dn,dp = zeros(ComplexF64,shape),zeros(ComplexF64,shape)
     depth==0 && return dn,dp
