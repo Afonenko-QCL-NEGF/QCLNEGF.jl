@@ -52,7 +52,7 @@ function _width_positive(W,r)
     return true
 end
 
-function _width_anderson!(history,state,trial,update,p,alpha)
+function _width_anderson!(history,state,trial,update,p,alpha;control=nothing)
     (;rows,gram,candidate)=history
     W,U=state.width,state.U
     if history.size[]==length(rows)
@@ -65,10 +65,15 @@ function _width_anderson!(history,state,trial,update,p,alpha)
     lastrow=rows[m]
     @. lastrow.r=trial-W
     @. lastrow.u=U+alpha*(update.U-U)
-    for i=1:m
-        gram[i,m]=gram[m,i]=_width_pair(rows[i].r,lastrow.r,p)
+    if isnothing(control)
+        for i=1:m
+            gram[i,m]=gram[m,i]=_width_pair(rows[i].r,lastrow.r,p)
+        end
+        G=gram[1:m,1:m]
+    else
+        G=_width_joint_gram!(control.joint,rows,m,control.d,control.energy,control.kT,p)
     end
-    c=_width_extrapolate(gram[1:m,1:m])
+    c=_width_extrapolate(G)
     extra=any(!iszero,view(c,1:m-1))
     accepted=false
     backtracks=0

@@ -188,6 +188,23 @@ function area_step_tests(p,chain,args,check,lower)
     free=test(;restart=repeated,options...,storage=rerun)
     @test !hasproperty(free,:preparation) && free.used_mu==accelerated.used_mu
     @test actual[:n]==f[:fresh_n] && actual[:p]==f[:fresh_p]
+    @test_throws ArgumentError mixed(;prepare_steps=1,prepare_metric=:joint)
+    @test_throws ArgumentError mixed(;prepare_steps=2,prepare_history=2,prepare_metric=:other)
+    empty!(seen)
+    together=mixed(;prepare_steps=3,prepare_history=2,prepare_metric=:joint,storage=prepstore)
+    @test first(seen).state==item.state
+    @test first(seen).row.Iold==item.row.Iold
+    @test first(seen).row.dU≈norm(item.out.U-mid.fresh.U,Inf)
+    @test all(v->all(x->isfinite(x) && x>=0,
+        (v.row.wn_thermal,v.row.wp_thermal,v.row.profile_L1)),seen)
+    @test any(i->seen[i].row.c!=accelerated.preparation.log[i].c,2:3)
+    @test together.metrics.kms<=1e-10 && together.metrics.psd>=-1e-10
+    @test abs(together.metrics.I-1)<1e-10 && together.metrics.rP<=1e-9
+    start=(;together.fresh...,faststore.get,order=2,options...)
+    check_free=test(;restart=start,options...,storage=rerun)
+    @test check_free.used_mu==together.used_mu && check_free.metrics.roots==0
+    @test actual[:n]==f[:fresh_n] && actual[:p]==f[:fresh_p] && a==previous
+    @test test(;restart=start,options...,storage=rerun).metrics==check_free.metrics
     twice,refined=area_buffer(r,n,k,8)
     double_step(;kw...)=mixed(;storage=twice,area_order=4,area_refine=true,kw...)
     @test_throws ArgumentError double_step(;area_refine=false)

@@ -207,4 +207,42 @@ end
         atan.((.1 .- e .- slopes.*k.hi)./width)).*w.step./(π*(k.hi-k.lo).*slopes)
     @test k.value.spectrum≈Diagonal(exact) atol=1.e-10
 end
+
+@testset "Одна радиальная мера для связанных энергий и двух линий" begin
+    initial,Z,κ=small_case()
+    w=initial.w
+    y=.04
+    ctx=(;initial...,w=(;w...,upper=w.lower .+ im*y,F=fill(.4,5),Fy=fill(.3-.1im,5)))
+    X=(;Z...,h=LT._field_full_sigma(Z))
+    indices=[3,4]
+    # Для квадратной единичной рамы при Σ(z)=const увеличение p на
+    # 2yI переносит запаздывающую резольвенту на верхнюю линию.
+    high=deepcopy(Z)
+    for k=1:2,j=1:5
+        high.p[:,:,j,k]+=2y*I
+    end
+    group=LT.linked_annular_group(ctx,X,1,indices;κ,order=12,rtol=0.,atol=1.e-9,
+        max_evaluations=16384)
+    @test group.accepted && group.indices==indices && all(>(0),group.weights)
+    @test sum(group.weights)≈.125
+    for (col,j) in enumerate(indices)
+        direct=LT.linked_annular_reference(ctx,Z,1,j;κ,matrices=true)
+        other=LT.linked_annular_reference(ctx,high,1,j;κ,matrices=true)
+        @test group.value.current[:,col]≈direct.value.current atol=1.e-9
+        @test group.value.profile[:,col]≈direct.value.profile atol=1.e-9
+        for key in (:G,:L,:P)
+            @test group.value[key][:,:,col]≈direct.integral[key] atol=1.e-9
+        end
+        @test group.value.upper[:,:,col]≈other.integral.G atol=1.e-9
+        @test norm(group.value.G[:,:,col]-group.value.upper[:,:,col])>1.e-4
+        c=-w.step*ctx.p.spin_degeneracy/(π*ctx.p.target_dimless)
+        @test group.value.T[:,col]≈c*imag.(ctx.w.Fy[j]*diag(other.integral.G)) atol=1.e-9
+        @test group.value.FA[:,col]≈c*imag.(ctx.w.F[j]*diag(direct.integral.G)) atol=1.e-9
+    end
+    failed=LT.linked_annular_group(ctx,X,1,indices;κ,max_evaluations=3)
+    @test !failed.accepted && isempty(failed.nodes) && isempty(failed.weights)
+    @test_throws ArgumentError LT.linked_annular_group(ctx,X,1,[3,3];κ)
+    @test_throws ArgumentError LT.linked_annular_group(initial,X,1,indices;κ)
+    @test_throws DimensionMismatch LT.linked_annular_group(ctx,Z,1,indices;κ)
+end
 end

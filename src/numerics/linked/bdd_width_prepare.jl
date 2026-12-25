@@ -40,12 +40,13 @@ end
 # История принадлежит только этой подготовке. На повторном входе
 # начальное состояние определяется свежими инжекциями, а не смесью.
 function _width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,steps,depth;
-                         observe=identity,progress=identity)
+                         observe=identity,progress=identity,prepare_metric=:width)
     state=_width_start(ctx,raw,sub,nodes,workers)
     plan=_width_prepare_plan(ctx.p,op,sub,nodes,kT,state.mu,stencil)
     buf=(;plan...,disp=(;plan.disp...,kind=limiter))
     trial=similar(state.width)
     history=depth==0 ? nothing : _width_history(state.width,state.U,depth)
+    joint=prepare_metric===:joint ? _width_joint_history(depth) : nothing
     log=NamedTuple[]
     for j in 1:steps
         out=_width_action!(ctx,op,buf,state,trial,workers;observe=x->progress((;j,part=x)))
@@ -53,16 +54,24 @@ function _width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,steps,d
         previous=(;state.mu,state.U)
         abs(sum(out.profile)-1)<=1e-10 || error("не воспроизведён тепловой корень Γ")
         out.check<=1e-10 || error("нарушена вещественная симметрия Γ")
+        control=nothing
+        diagnostics=(;)
+        if !isnothing(joint)
+            d=_width_defects(ctx,state,out,held)
+            control=(;joint,d,buf.energy,kT)
+            diagnostics=_width_joint_diagnostics(state.width,trial,ctx.p,buf.energy,kT,d)
+            all(isfinite,diagnostics) || error("нечисловая совместная невязка")
+        end
         if depth==0
             state=_width_relax!(state,trial,out,.5)
             coeff=(;c=[1.],extra=false,accepted=false)
             backtracks=0
         else
-            state,coeff,backtracks=_width_anderson!(history,state,trial,out,ctx.p,.5)
+            state,coeff,backtracks=_width_anderson!(history,state,trial,out,ctx.p,.5;control)
         end
         row=(;j,mu_in=previous.mu,mu=out.mu,Iold=sum(held),I=sum(out.profile),
             rP=out.G.r_P,residual=out.residual,psd=out.psd,check=out.check,
-            limited=out.limited,coeff...)
+            limited=out.limited,coeff...,diagnostics...)
         push!(log,row)
         observe((;row,out,previous,state,backtracks))
     end

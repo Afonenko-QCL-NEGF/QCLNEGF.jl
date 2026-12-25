@@ -115,7 +115,7 @@ end
         subdivisions=1,mode=:neutral,interpolation=:linear,restart=nothing,
         area_order=0,area_rule=:gauss,area_stencil=5,storage=nothing,
         width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,
-        prepare_steps=0,prepare_history=0,verify_transfer=false,radial_order=0)
+        prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0)
 
 Исследовательская подстановка в нулевом поле. Из проверенной нижней
 линии БДД строится одна непрерывная ширина и обе причинные линии.
@@ -165,7 +165,14 @@ T,D,I,FA имеют размер координата × кольцо в еди�
 `prepare_steps` подстановок на действительной оси с общей вещественной Γ.
 Среднее входа и выхода с долей 1/2 для Γ и U можно ускорить скользящей
 историей Андерсона `0 < prepare_history <= prepare_steps`. При нуле
-истории остаётся простое усреднение. Экстраполяция принимается только
+истории остаётся простое усреднение. По умолчанию метрика Андерсона
+определяется по Γ. При `prepare_metric=:joint` и ненулевой истории
+добавляются невязки обеих тепловых инжекций при корне каждой подстановки,
+потенциала, полного числа при входном μ и профиля относительно входного
+уравнения Пуассона. Каждый ненулевой блок нормирован по наибольшей норме
+в окне истории. В журнале `wn_thermal`, `wp_thermal` относятся ко всей полосе,
+`dU` в E₀ и `profile_L1` в N₀. Эти оценки не заменяют проверки худшей
+позиции и L¹(T+D−I) в полном шаге. Экстраполяция принимается только
 при положительной определённости всех блоков Γ. Если хотя бы один
 конечный блок не проходит проверку Холецкого, Solver до четырёх раз
 делит пополам отклонение от простого усреднения. Для Γ и U действуют
@@ -212,7 +219,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         workers=Threads.nthreads(:default),subdivisions=1,mode=:neutral,
         interpolation=:linear,restart=nothing,area_order=0,area_rule=:gauss,area_stencil=5,
         storage=nothing,width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,
-        prepare_steps=0,prepare_history=0,verify_transfer=false,radial_order=0)
+        prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0)
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
         (mode===:neutral || (mode===:free && !isnothing(restart))) &&
         interpolation in (:linear,:hermite5) && all(x->x isa Real && !(x isa Bool) && isfinite(x) && x>0,
@@ -227,6 +234,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
     area_refine isa Bool && (!area_refine || (area_order!==0 && width_mix==1.)) ||
         throw(ArgumentError("уточнение требует квадратуры без смешивания"))
     prepare_steps isa Int && prepare_history isa Int && 0<=prepare_history<=prepare_steps &&
+        (prepare_metric===:width || (prepare_metric===:joint && prepare_history>0)) &&
         (prepare_steps==0 || (mode===:neutral && area_order!==0 && area_rule===:midpoint &&
           !area_refine && width_mix==1. && restart isa NamedTuple && hasproperty(restart,:get))) ||
         throw(ArgumentError("подготовка Γ требует повторной равномерной меры без смешивания"))
@@ -242,7 +250,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
     if area_order!==0
         ctx=_bdd_radial_context(ctx,op,radial_order,restart)
         result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
-            workers,area_rule,area_stencil,width_mix;limiter,area_refine,prepare_steps,prepare_history)
+            workers,area_rule,area_stencil,width_mix;limiter,area_refine,prepare_steps,prepare_history,prepare_metric)
     else
         seed = (;lower=lower.used,h,U=thermal.potential,thermal.mu)
         rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation,limiter)

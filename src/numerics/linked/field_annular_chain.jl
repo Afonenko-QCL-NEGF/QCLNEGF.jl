@@ -1,6 +1,6 @@
 # Один вход БДД. Исходные r,n,p постоянны внутри каждой ячейки.
 # Индекс по энергии отсчитывается от первой физической ячейки без запаса.
-function _annular_cell(ctx,X,k,j,κ,axis)
+function _annular_cell(ctx,X,k,j,κ,axis;upper=false)
     (;chain,w,p) = ctx
     (;periods,diagonal,links,x,frame,left,right,hop) = chain
     axis in (:energy,:k2) || throw(ArgumentError("неизвестная ось"))
@@ -15,6 +15,7 @@ function _annular_cell(ctx,X,k,j,κ,axis)
     (;slope,faces) = grid.radial
     energy = real(w.lower[w.centre[j]])
     voltage = w.voltage
+    height = upper ? w.upper[w.centre[j]]-energy : 0.
     w.step>0 && isfinite(energy) && voltage==w.stride*w.step &&
         all(>(0),(p.target_dimless,p.current_scale,p.energy_scale_eV,p.spin_degeneracy)) ||
         throw(ArgumentError("неверные сдвиг или масштабы"))
@@ -30,10 +31,11 @@ function _annular_cell(ctx,X,k,j,κ,axis)
     rates = NTuple{2,Matrix{ComplexF64}}[]
     for l in -(periods÷2):periods÷2
         e = j+l*w.stride
-        A = Matrix{ComplexF64}((top+l*voltage)*I-H)
+        A = Matrix{ComplexF64}((top+height+l*voltage)*I-H)
         if 1<=e<=n
             N,P = X.n[:,:,e,k],X.p[:,:,e,k]
-            A .-= frame*(X.r[:,:,e,k]-.5im*(N+P))*frame'
+            Σ = upper ? X.h[:,:,e,k] : X.r[:,:,e,k]-.5im*(N+P)
+            A .-= frame*Σ*frame'
         else
             N,P = zeros(ComplexF64,r,r),zeros(ComplexF64,r,r)
         end
@@ -82,7 +84,7 @@ function _annular_side(cell,t,side,A)
     return (;tail,feeds)
 end
 
-function _annular_sample(cell,t;check=false)
+function _annular_sample(cell,t;check=false,fields=false,retarded=false)
     (;blocks,rates,d,frame) = cell
     i = length(blocks)÷2+1
     A = similar(blocks[i])
@@ -91,6 +93,7 @@ function _annular_sample(cell,t;check=false)
     A[1,1] -= a.tail
     A[end,end] -= b.tail
     G = inv(A)
+    retarded && return G
     W = G*frame
     edges = G[:,[1,end]]
     L,P = ntuple(2) do c
@@ -99,6 +102,7 @@ function _annular_sample(cell,t;check=false)
     end
     flow(side,j) = imag(conj(side.tail)*real(L[j,j])+side.feeds[1]*G[j,j])
     seams = (-flow(a,1),flow(b,length(d)))
+    fields && return (;G,L,P,seams)
     energy = cell.axis===:k2 ? cell.energy : cell.top-t
     if hasproperty(cell,:total)
         # Спектр одной инжекции равен L_c+P_c. Для мощности в вершине
