@@ -65,4 +65,61 @@ end
     end
 end
 
+function dense(model)
+    n = length(model.mass)
+    a = zeros(n,n)
+    for j in 1:n, i in max(1,j-model.band):min(n,j+model.band)
+        a[i,j] = LT._field_coefficient(model.A,i,j,model.band)
+    end
+    return a
+end
+
+@testset "Перестановка, ранг и прямое число" begin
+    for (s,phonon) in ((2,true),(-2,true),(2,false))
+        ctx,X = fixture(s;phonon)
+        a = direct(ctx,X)
+        model = LT._field_shared_matrix(ctx,a.st;band_budget=2^20)
+        @test isperm(model.layout.order)
+        @test model.layout.groups==(phonon ? 1 : 2)
+        x = [.8,-.4,.21,.4,-.6,.35,.2,.3,.85,.77]
+        dn = LT._field_shared_direction(ctx,X,x)
+        d = LT._field_shared_action(ctx,a.st,dn)
+        batch = LT._field_shared_product(model,x)
+        @test batch.A≈d.A rtol=2e-12
+        @test batch.direct≈d.direct rtol=2e-12
+        @test maximum(abs,batch.sums)<1e-12
+        matrix = dense(model)
+        sv = svd(matrix)
+        @test count(<(1e-11*sv.S[1]),sv.S)==model.layout.groups
+        @test abs(dot(model.mass,sv.V[:,end]))>1e-7
+        bordered = [matrix model.border_column; transpose(model.mass) 0.]
+        @test rank(bordered)==12-model.layout.groups
+        if phonon
+            B = LT._field_factor(ctx,model)
+            rhs = vcat(model.rhs,1-sum(a.I))
+            answer = bordered\rhs
+            v,stat = LT._field_solve(B,model.rhs,last(rhs))
+            @test answer[1:end-1]≈v rtol=1e-10
+            @test abs(stat.scale)<1e-10
+            @test abs(stat.mass)<1e-10 && stat.error<1e-10
+            out = LT._field_shared_solve(ctx,model,last(rhs))
+            @test out.step.x[model.layout.order]≈v
+            @test out.unit.direct≈1
+            @test out.unit.response>0 && out.unit.gain>0
+            @test max(out.unit.original,out.step.original)<1e-12
+            @test max(abs(out.unit.lambda),abs(out.step.lambda))<1e-10
+        else
+            @test_throws ArgumentError LT._field_shared_solve(ctx,model,1-sum(a.I))
+        end
+        @test_throws ArgumentError LT._field_shared_matrix(ctx,a.st;band_budget=1)
+    end
+    for s in (29,-29)
+        q = LT._field_shared_layout(1045,7,s,[0,19])
+        @test q.band<=3*37*7-1
+        @test q.groups==1
+        @test isperm(q.order) && q.order[q.position]==1:7315
+        @test q.original+q.lu<220*2^20
+    end
+end
+
 end

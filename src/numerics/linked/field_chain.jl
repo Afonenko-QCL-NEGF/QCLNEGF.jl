@@ -317,11 +317,12 @@ function _field_chain_ranges!(out,chain,basis,z,S,U,step,stride,pad,workers,sour
     cells = [_field_reduce(chain,basis,k,U,step*stride,top) for k in 1:nk]
     contacts = Array{ComplexF64}(undef,2,r+2,span,nk)
     nkin = isnothing(transfer) ? length(out.kinetics) : 2
-    shared_contacts && !isnothing(transfer) &&
-        throw(ArgumentError("полосовая производная не поддерживает общие границы"))
+    shared_contacts && !isnothing(transfer) && iszero(stride) &&
+        throw(ArgumentError("перенос по классам требует ненулевого сдвига"))
     for cached in (false,true)
         shared = cached && shared_contacts && stride!=0 ?
-            _field_shared_contacts(chain,contacts,m,stride,pad,sources,nkin,slots) : nothing
+            _field_shared_contacts(chain,contacts,m,stride,pad,sources,nkin,slots,
+                isnothing(transfer) ? nothing : transfer.fraction) : nothing
         width = cached ? m : span
         N._production_worker_ranges!(nk*width,slots;nested=true) do slot,lo,hi
             for k in cld(lo,width):cld(hi,width)

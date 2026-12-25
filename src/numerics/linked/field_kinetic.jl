@@ -140,20 +140,23 @@ function _field_mass(ctx,t)
     return vec(mass)
 end
 
-@views function _field_kinetic_matrix(ctx,state,t;packed=nothing,weight=1.,add=false)
+@views function _field_kinetic_matrix(ctx,state,t;packed=nothing,weight=1.,add=false,layout=nothing)
     (;p,w,scatter,op,workers) = ctx
     (;used,fresh,data) = state
     nk,n = p.nk,length(w.centre)
     V = _field_direction_columns(ctx,t)
     W = _field_vertex_weights(scatter,op)
     radius = size(t.fraction,1)
-    band = min(n*nk-1,(maximum(scatter.shifts)+radius*abs(w.stride)+1)*nk-1)
+    band = isnothing(layout) ? min(n*nk-1,(maximum(scatter.shifts)+radius*abs(w.stride)+1)*nk-1) : layout.band
+    !isnothing(layout) && isnothing(packed) &&
+        throw(ArgumentError("для перестановки нужна исходная полоса"))
     A = isnothing(packed) ? zeros(3band+1,n*nk) : packed
     _field_check_band(A,n*nk,band)
     den = zeros(n*nk)
     # Отрицательная производная Tr[(Fⁿ−Sⁿ)Gᵖ−(Fᵖ−Sᵖ)Gⁿ].
     N._production_worker_ranges!(n*nk,min(workers,n*nk);nested=true) do _,lo,hi
-        row = isnothing(packed) ? A : zeros(2band+1)
+        buffer = isnothing(packed) ? A : zeros(2band+1)
+        row = isnothing(layout) ? buffer : _FieldSharedRow(buffer,layout.position)
         X = Vector{ComplexF64}(undef,size(W,1))
         Z = similar(X)
         rhs = similar(X)
@@ -167,7 +170,7 @@ end
             total .= gn.+gp
             scale = p.spin_degeneracy*p.wk[k]*w.step*p.current_scale/(2π)
             den[i] = scale*real(dot(gamma,total))
-            isnothing(packed) || fill!(row,0.)
+            isnothing(packed) || fill!(buffer,0.)
             _field_add!(row,i,i,band,den[i])
             extra .= fresh.n[:,:,q,k].+fresh.p[:,:,q,k].-gamma
             shift = ntuple(a->scale*real(dot(extra,view(t.V,:,:,a,e,k))),3)
@@ -190,7 +193,10 @@ end
                     end
                 end
             end
-            isnothing(packed) || _field_save_row!(A,row,i,weight,add)
+            if !isnothing(packed)
+                target = isnothing(layout) ? i : layout.position[i]
+                _field_save_row!(A,buffer,target,weight,add)
+            end
         end
     end
     return (;A,den,mass=_field_mass(ctx,t),band)
@@ -224,10 +230,16 @@ function _field_factor(ctx,model;storage=nothing)
         B[2band+1+i-j,j] = _field_coefficient(A,i,j,band)/w[i]
     end
     B[2band+1,empty_rows] .= 1.
-    c = similar(den)
-    for (q,e) in enumerate(ctx.w.centre), k in 1:ctx.p.nk
-        i = k+(q-1)*ctx.p.nk
-        c[i] = ctx.w.f[e]*ctx.w.fb[e]*den[i]
+    c = if hasproperty(model,:border_column)
+        length(model.border_column)==n || throw(DimensionMismatch("столбец окаймления"))
+        model.border_column
+    else
+        column = similar(den)
+        for (q,e) in enumerate(ctx.w.centre), k in 1:ctx.p.nk
+            i = k+(q-1)*ctx.p.nk
+            column[i] = ctx.w.f[e]*ctx.w.fb[e]*den[i]
+        end
+        column
     end
     pivot = argmax(abs.(c).*mass)
     c[pivot]>0 && mass[pivot]>0 || throw(ArgumentError("нет заполненных состояний"))
