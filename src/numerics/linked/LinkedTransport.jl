@@ -119,6 +119,7 @@ include("spectral_resolution.jl")
 include("field_spectral_charge.jl")
 include("field_cell_charge.jl")
 include("field_ring_average.jl")
+include("field_shared_response.jl")
 export linked_radial_sources, linked_radial_step
 include("field_radial_sources.jl")
 export linked_radial_lines, linked_radial_weights, linked_radial_vertex, linked_radial_product
