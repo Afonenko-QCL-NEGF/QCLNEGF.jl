@@ -4,6 +4,49 @@ import QCLNEGF.LinkedTransport as LT
 include("../support/bdd_joint.jl")
 include("../support/bdd_area.jl")
 
+@testset "Внутренний потенциал при фиксированной Γ" begin
+    target=[.0625,-.0625]
+    initial=zeros(2)
+    function linear(U,λ)
+        next=target+λ*(U-target)
+        r=norm(next-U,Inf)
+        return (;mu=U[1],profile=[.5,.5],next,G=(;r_P=r,mean=sum(U)/2,delta_U=r))
+    end
+    # Независимое решение U=λU+(1−λ)target, у прямого хода растёт ошибка.
+    λ=-1.05
+    direct=foldl((x,_)->linear(x,λ).next,1:20;init=initial)
+    @test norm(direct-target)>norm(initial-target)
+    root=LT._area_potential_root(U->linear(U,λ),initial)
+    @test root.roots==3
+    @test root.potential_factors≈[1.,1/(1-λ)] rtol=1e-14
+    @test root.U≈target atol=1e-14
+    @test root.mu==root.U[1] && sum(root.profile)==1.
+    # Спокойная сходимость сохраняет каждый вход полного хода.
+    path=Vector{Float64}[]
+    q=LT._area_potential_root(initial) do U
+        push!(path,U)
+        linear(U,-.25)
+    end
+    @test !hasproperty(q,:potential_factors)
+    @test q.roots==length(path)
+    @test all(path[i+1]==linear(path[i],-.25).next for i in 1:length(path)-1)
+    @test norm(q.U-target,Inf)<=1e-10
+    @test initial==zeros(2)
+    for bad in (:r_P,:mean,:delta_U)
+        calls=Ref(0)
+        function blocked(U)
+            calls[]+=1
+            x=linear(U,λ)
+            G=merge(x.G,NamedTuple{(bad,)}((1.01e-10,)))
+            return (;x...,G)
+        end
+        @test_throws ErrorException LT._area_potential_root(blocked,initial)
+        @test calls[]==20
+    end
+    drift(U)=(;mu=0.,profile=[.5,.5],next=U+target,G=(;r_P=1.,mean=0.,delta_U=.0625))
+    @test_throws ErrorException LT._area_potential_root(drift,initial)
+end
+
 # Эталон на трёх периодах без исключения соседей. Скачок G проверяет
 # независимо и профиль, и треугольник, полученный в подготовке из GΓG†.
 function reference(ctx,sub,nodes,U,store)

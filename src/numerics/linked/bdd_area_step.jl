@@ -73,6 +73,9 @@ function _area_return!(store,ctx,op,sub,kT,root,nodes,workers;strip=0)
         window=peak(:window),root.roots)
     currents=_bdd_area_currents(total)
     result=(;used=(;root.U),fresh=(;U,root.mu),used_mu=root.mu,rule=sub,metrics=m,data,nodes,currents)
+    if hasproperty(root,:potential_factors)
+        result=(;result...,root.potential_factors)
+    end
     isempty(transfer) && return result
     length(transfer)==length(nodes) || error("неполная проверка поля")
     return (;result...,transfer=(;stride=0,correction=false,passed=all(t->t.passed,transfer),rows=transfer))

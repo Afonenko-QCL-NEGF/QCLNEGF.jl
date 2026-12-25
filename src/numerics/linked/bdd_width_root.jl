@@ -110,12 +110,18 @@ function _width_root!(store,ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,step
             j>steps ? :limit : :continue
         row=(;j,mu_in=previous.mu,state.mu,m.I,m.rP,m.wn,m.wp,m.width,m.psd,m.kms,m.jump,
             m.roots,m.L1,area=norm(out.data.T-out.data.FA,1),move...,status)
+        if hasproperty(out,:potential_factors)
+            row=(;row...,out.potential_factors)
+        end
         push!(log,row)
         output=(;profile=vec(sum(out.data.I;dims=2)),out.fresh.U)
         get(store,:prepare,identity)((;row,out=output,previous,state))
         if status!==:continue
             if hasproperty(store,:observe)
                 root=(;state.mu,state.U,output.profile,m.roots)
+                if hasproperty(out,:potential_factors)
+                    root=(;root...,out.potential_factors)
+                end
                 out=_area_return!(store,ctx,op,sub,kT,root,nodes,workers)
             end
             return (;out...,preparation=(;state,log))

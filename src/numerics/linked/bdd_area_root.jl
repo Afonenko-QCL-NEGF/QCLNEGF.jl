@@ -95,20 +95,52 @@ function _area_diagonals!(A,energy,ctx,sub,kT,U,mu,store,nodes,j,workers)
     return nothing
 end
 
+# Для колеблющейся моды F с производной λ секущая по D=F(U)−U даёт
+# долю 1/(1−λ). Смешиваем только потенциал. Допуск проверяется всегда
+# по полному остатку до смешивания, при заново решённом прямом числе.
+function _area_potential_root(evaluate,U)
+    last_U=last_D=nothing
+    active=false
+    factors=Float64[]
+    for roots in 1:20
+        (;mu,profile,next,G)=evaluate(U)
+        if G.r_P<=1e-10 && abs(G.mean)<=1e-10 && G.delta_U<=1e-10
+            result=(;U,mu,profile,roots)
+            return all(isone,factors) ? result : (;result...,potential_factors=factors)
+        end
+        roots==20 && break
+        D=next-U
+        factor=1.
+        if !isnothing(last_D)
+            # На полном ходу при λ ≤ −1/2 для шести порядков точности
+            # потребуется как минимум весь бюджет из 20 подстановок.
+            active |= dot(D,last_D) < -0.5dot(last_D,last_D)
+            if active
+                y=D-last_D
+                d=dot(y,y)
+                if d>0
+                    factor=clamp(-dot(U-last_U,y)/d,.05,1.)
+                end
+            end
+        end
+        push!(factors,factor)
+        last_U,last_D=U,D
+        U=isone(factor) ? next : U+factor*D
+    end
+    error("при заданной Γ не сошёлся потенциал на общей квадратуре")
+end
+
 function _area_neutral(ctx,sub,kT,store,raw,nodes,workers)
-    U=_area_initial_potential(ctx,sub,kT,store,raw,nodes,workers)
+    initial=_area_initial_potential(ctx,sub,kT,store,raw,nodes,workers)
     energy=zeros(sub.length*length(nodes))
     A=zeros(ctx.p.nz,length(energy))
-    for roots in 1:20
+    return _area_potential_root(initial) do U
         fill!(A,0.)
         for j in eachindex(nodes)
             _area_diagonals!(A,energy,ctx,sub,kT,U,raw.mu,store,nodes,j,workers)
         end
         (;mu,profile)=_field_frozen_mu(A,energy,kT)
         next,G=_field_poisson(ctx.el,U,ctx.p.target_dimless,profile)
-        G.r_P<=1e-10 && abs(G.mean)<=1e-10 && G.delta_U<=1e-10 &&
-            return (;U,mu,profile,roots)
-        U=next
+        return (;mu,profile,next,G)
     end
-    error("при заданной Γ не сошёлся потенциал на общей квадратуре")
 end
