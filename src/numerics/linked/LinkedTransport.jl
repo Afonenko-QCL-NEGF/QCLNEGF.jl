@@ -92,6 +92,7 @@ include("bdd_area_transfer.jl")
 include("bdd_area_step.jl")
 export linked_bdd_causal_mass
 include("bdd_mass_contour.jl")
+include("field_band_reference.jl")
 include("bdd_causal_mass.jl")
 include("field_frozen_mu.jl")
 include("field_coordinate.jl")
