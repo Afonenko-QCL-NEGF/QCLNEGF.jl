@@ -55,20 +55,39 @@ const potential = [-.02,.08,.01]
     @test_throws DimensionMismatch LT._field_band_model(c,1,U,.13,1,-.08,W[1:1,:,:])
 end
 
+function residue(level)
+    # Действительный полюс справа. Слева отражаем энергию уровня.
+    # σ(z)=2log((z+1)/(z−1))/log(3), вычет равен 1/(1−σ′).
+    lo,hi = 1.,4.
+    for _ in 1:56
+        z = (lo+hi)/2
+        if z-level<2log((z+1)/(z-1))/log(3.)
+            lo = z
+        else
+            hi = z
+        end
+    end
+    return 1/(1+4/((hi^2-1)*log(3.)))
+end
+
 @testset "Независимые дуга и лучи при известном внешнем весе" begin
-    # На уровне E=0 свёртка σ(z)=2log((z+1)/(z−1))/log(3).
-    # Полюса ровно в ±2, их вычеты дают обе внешние массы.
     c = (;frame=reshape([1.,0.],2,1),x=[.25,.75],links=[0.],hop=0.,
         diagonal=reshape([0.,.25],2,1),periods=3,left=0.,right=0.)
     W = fill(complex(4π/log(3.)),1,1,4)
-    model = LT._field_band_model(c,1,zeros(2),.5,1,-1.,W)
-    residue = 1/(1+4/(3log(3.)))
-    a = LT._field_band_integrate(model,6;tile=1)
-    b = LT._field_band_integrate(model,14)
-    @test abs(real(b.left[1])-residue)<abs(real(a.left[1])-residue)
-    @test b.left[1] ≈ residue atol=1.e-9
-    @test b.right[1] ≈ residue atol=1.e-9
-    @test b.inner[1] ≈ 1-2residue atol=1.e-9
-    @test b.inner+b.left+b.right ≈ I atol=1.e-9
+    @test residue(0.) ≈ 1/(1+4/(3log(3.))) atol=1.e-15
+    for s in (-1,0,1)
+        # Внутри центрального периода уровень смещается на v(1/2−x₁).
+        level = .125s
+        l,r = residue(-level),residue(level)
+        model = LT._field_band_model(c,1,zeros(2),.5,s,-1.,W)
+        a = LT._field_band_integrate(model,6;tile=1)
+        b = LT._field_band_integrate(model,14)
+        @test abs(real(b.left[1])-l)<abs(real(a.left[1])-l)
+        @test b.left[1] ≈ l atol=1.e-9
+        @test b.right[1] ≈ r atol=1.e-9
+        @test b.inner[1] ≈ 1-l-r atol=1.e-9
+        @test b.inner+b.left+b.right ≈ I atol=1.e-9
+        @test iszero(s) || abs(real(b.left[1])-residue(0.))>.01
+    end
 end
 end
