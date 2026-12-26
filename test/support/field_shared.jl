@@ -33,3 +33,12 @@ function direct(ctx,X)
     rhs,_ = LT._field_drive(ctx,st)
     return (;st,rhs,I)
 end
+
+function dense(model)
+    n = length(model.mass)
+    a = zeros(n,n)
+    for j in 1:n, i in max(1,j-model.band):min(n,j+model.band)
+        a[i,j] = LT._field_coefficient(model.A,i,j,model.band)
+    end
+    return a
+end

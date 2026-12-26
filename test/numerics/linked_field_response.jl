@@ -31,15 +31,6 @@ include("../support/field_shared.jl")
     end
 end
 
-function dense(model)
-    n = length(model.mass)
-    a = zeros(n,n)
-    for j in 1:n, i in max(1,j-model.band):min(n,j+model.band)
-        a[i,j] = LT._field_coefficient(model.A,i,j,model.band)
-    end
-    return a
-end
-
 @testset "Перестановка, ранг и прямое число" begin
     for (s,phonon) in ((2,true),(-2,true),(2,false))
         ctx,X = fixture(s;phonon)
