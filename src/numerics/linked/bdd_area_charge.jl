@@ -1,3 +1,17 @@
+# Прямой интеграл одного источника по центральной полосе. Каналы
+# 3 и 4 взвешены на энергии источника до прохода через контакты.
+function _field_source_sheet(p,w,lo,channel)
+    d=lo.kinetics[channel].density
+    value=0.
+    for k in 1:p.nk
+        a=p.spin_degeneracy*p.wk[k]*w.step/(2π*p.target_dimless)
+        for e in w.centre, i in 1:p.nz
+            value+=a*d[i,e,k]
+        end
+    end
+    return value
+end
+
 # Один шаг полевой подготовки. Резольвента одна для обеих инжекций
 # и для пробного источника f(E)p, включая обе соседние части цепи.
 function _area_charge_sample(store,ctx,op,part,root,kT,j,workers;directions=false)
@@ -12,17 +26,7 @@ function _area_charge_sample(store,ctx,op,part,root,kT,j,workers;directions=fals
             sources,fit=true,shared_contacts=_field_shared(ctx))
     end
     # В канале 4 f взята при энергии источника до сдвига контакта.
-    function sheet(channel)
-        d=lo.kinetics[channel].density
-        value=0.
-        for k in 1:p.nk
-            a=p.spin_degeneracy*p.wk[k]*w.step/(2π*p.target_dimless)
-            for e in w.centre, i in 1:p.nz
-                value+=a*d[i,e,k]
-            end
-        end
-        return value
-    end
+    sheet(channel) = _field_source_sheet(p,w,lo,channel)
     pair=(;kinetics=(lo.kinetics[1],lo.kinetics[2]))
     fresh=_field_energy_inject(op,w,part,root.mu,kT,pair,workers;paired=_field_paired(ctx))
     measured=(;direct=sheet(1),thermal=sheet(4),
