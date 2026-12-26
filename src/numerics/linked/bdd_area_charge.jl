@@ -1,6 +1,6 @@
 # Один шаг полевой подготовки. Резольвента одна для обеих инжекций
 # и для пробного источника f(E)p, включая обе соседние части цепи.
-function _area_charge_sample(store,ctx,op,part,root,kT,j,workers)
+function _area_charge_sample(store,ctx,op,part,root,kT,j,workers;directions=false)
     (;basis,p)=ctx
     w=_field_split_weights(part,root.mu,kT,ctx.drive_shift)
     X=_area_read_state(store,j,ctx,part)
@@ -25,8 +25,12 @@ function _area_charge_sample(store,ctx,op,part,root,kT,j,workers)
     end
     pair=(;kinetics=(lo.kinetics[1],lo.kinetics[2]))
     fresh=_field_energy_inject(op,w,part,root.mu,kT,pair,workers;paired=_field_paired(ctx))
-    return (;direct=sheet(1),thermal=sheet(4),
+    measured=(;direct=sheet(1),thermal=sheet(4),
         raw_n=_field_norm_ratio(X.n,fresh.n,p.wk),raw_p=_field_norm_ratio(X.p,fresh.p,p.wk))
+    directions || return measured
+    # Третий источник тоже взвешен до прохода через контакты.
+    return (;measured...,vacancy=sheet(3),
+        raw_width=_field_norm_ratio(X.n+X.p,fresh.n+fresh.p,p.wk))
 end
 
 function _area_charge_fraction(direct,thermal)

@@ -126,6 +126,7 @@ include("field_shared_family.jl")
 include("field_shared_limits.jl")
 include("bdd_area_shared.jl")
 include("bdd_area_kinetic.jl")
+include("bdd_area_constrained.jl")
 export linked_radial_sources, linked_radial_step
 include("field_radial_sources.jl")
 export linked_radial_lines, linked_radial_weights, linked_radial_vertex, linked_radial_product
