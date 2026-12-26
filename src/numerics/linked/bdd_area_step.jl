@@ -42,7 +42,7 @@ function _area_one!(store,ctx,op,sub,kT,root,nodes,j,workers)
     return (;item...,transfer=_area_transfer(store,ctx,op,part,kT,root,j,workers,result))
 end
 
-function _area_return!(store,ctx,op,sub,kT,root,nodes,workers;strip=0)
+function _area_return!(store,ctx,op,sub,kT,root,nodes,workers;strip=0,kinetic=nothing)
     data=NamedTuple{(:T,:D,:I,:FA)}(ntuple(_->zeros(ctx.p.nz,ctx.p.nk),4))
     metrics=NamedTuple[]
     total=nothing
@@ -54,6 +54,7 @@ function _area_return!(store,ctx,op,sub,kT,root,nodes,workers;strip=0)
             data[key] .+= u.weight.*result.data[key]
         end
         push!(metrics,result.metrics)
+        isnothing(kinetic) || _area_kinetic_check(result.metrics,kinetic,j)
         hasproperty(result,:transfer) && push!(transfer,result.transfer)
         total=_bdd_add_currents!(total,result.currents,u.weight)
         if hasproperty(store,:observe)
@@ -94,7 +95,9 @@ end
 include("bdd_width_root.jl")
 include("bdd_area_charge.jl")
 
-function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;limiter=:dyadic,area_refine=false,compare_refinement=false,prepare_steps=0,prepare_history=0,prepare_metric=:width,prepare_charge=false)
+function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;
+        limiter=:dyadic,area_refine=false,compare_refinement=false,prepare_steps=0,prepare_history=0,
+        prepare_metric=:width,prepare_charge=false,kinetic_budget=nothing)
     width_mix isa Float64 && 0<width_mix<=1 &&
         (width_mix==1 || (mode===:neutral && hasproperty(raw,:get))) ||
         throw(ArgumentError("смешивание Γ требует повторной тепловой квадратуры"))
@@ -129,10 +132,13 @@ function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gau
     root=mode===:neutral ? _area_neutral(ctx,sub,kT,store,raw,nodes,workers) :
         (;raw.U,raw.mu,roots=0)
     charge=prepare_charge ? _area_charge!(store,ctx,op,sub,kT,root,nodes,workers) : nothing
-    result=_area_return!(store,ctx,op,sub,kT,root,nodes,workers)
-    if prepare_charge
+    kinetic=isnothing(kinetic_budget) ? nothing :
+        _area_kinetic!(store,ctx,op,sub,kT,root,nodes,workers,kinetic_budget)
+    result=_area_return!(store,ctx,op,sub,kT,root,nodes,workers;kinetic)
+    if prepare_charge || !isnothing(kinetic)
         abs(result.metrics.I-1.)<=1e-10 || error("не воспроизведено прямое число полевой подготовки")
-        transfer=(;result.transfer...,correction=true,charge)
+        preparation=prepare_charge ? (;charge) : (;kinetic)
+        transfer=(;result.transfer...,correction=true,preparation...)
         return (;result...,transfer)
     end
     prepare_steps>0 && return (;result...,preparation)

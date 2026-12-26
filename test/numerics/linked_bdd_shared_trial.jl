@@ -46,10 +46,51 @@ function check_area(sign)
     @test LT._area_shared_trial(args...,plan;fraction=.5).after.metrics.I≈.9915
     @test all(q->abs(q.number_error)<1e-12,trial.rows)
     @test abs(trial.after.metrics.H-trial.after.metrics.I)>1e-8
+    saved = Dict{Tuple{Symbol,Int},Array{ComplexF64,4}}()
+    capture = (;get=(name,j,ring)->copy(get(saved,(name,j),X[name])),
+        put=(name,j,ring,a)->(saved[(name,j)] = copy(a)))
+    args = (capture,ctx,op,sub,kT,root,nodes,1)
+    @test_throws ArgumentError LT._area_kinetic!(args...,1)
+    @test isempty(saved)
+    kinetic = LT._area_kinetic!(args...,2^20)
+    @test kinetic.before≈-.017
+    @test kinetic.target≈kinetic.direct atol=1e-12
+    @test kinetic.wn≈plan.before.metrics.wn
+    @test kinetic.wp≈plan.before.metrics.wp
+    @test kinetic.rhs≈plan.before.metrics.rhs
+    @test length(kinetic.positions)==length(nodes)
+    for (j,m) in enumerate(kinetic.positions)
+        @test m.j==j
+        @test m.delta_width<1e-14
+        @test m.lambda<=1e-10
+        @test m.original<=1e-6
+        @test m.x≈trial.bound.result[j].x
+        d = reshape(m.x,ctx.p.nk,:)' .* (X.n[1,2,:,:]+X.p[1,2,:,:])
+        @test saved[(:n,j)][1,2,:,:]≈X.n[1,2,:,:]+d
+        @test saved[(:p,j)][1,2,:,:]≈X.p[1,2,:,:]-d
+        @test_throws ErrorException LT._area_kinetic_check((;I=m.before+m.direct+.001,psd=0.),kinetic,j)
+    end
+    measured = LT._area_return!(args...;kinetic)
+    @test measured.metrics.I≈1 atol=1e-12
+    @test measured.fresh.U≈trial.after.U
+    @test measured.metrics.wn≈trial.after.metrics.wn
+    @test measured.metrics.wp≈trial.after.metrics.wp
+    @test measured.metrics.width≈trial.after.metrics.width
+    @test measured.currents.current≈trial.after.currents.current
 end
 
 @testset "Полевой предиктор, профиль и повторный Пуассон" begin
     check_area(2)
     check_area(-2)
+    control = LT._area_kinetic_control
+    @test isnothing(control(true,100,true,true,:shared_paired,false))
+    @test isnothing(control(false,nothing,false,false,:window,false))
+    for bad in ((true,100,true,false,:shared_paired,false),
+        (true,100,true,true,:shared_paired,true),(true,100,false,true,:shared_paired,false),
+        (true,100,true,true,:shared,false),(true,nothing,true,true,:shared_paired,false),
+        (false,100,true,true,:shared_paired,false),(true,0,true,true,:shared_paired,false),
+        (true,true,true,true,:shared_paired,false))
+        @test_throws ArgumentError control(bad...)
+    end
 end
 end
