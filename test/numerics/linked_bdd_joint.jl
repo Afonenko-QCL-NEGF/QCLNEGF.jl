@@ -74,6 +74,11 @@ end
         @test axis.n==q*plan.rule.length && axis.step*q==plan.rule.step
         @test axis.shift==q*plan.shift && axis.voltage==plan.voltage
         @test axis.wk==p.wk && axis.offsets==q.*first(out.rows).axis.offsets
+        energy = axis.energy_groups
+        @test energy.n==axis.n && energy.stride==axis.shift && energy.shifts==axis.offsets
+        @test energy.active==first(out.rows).axis.energy_groups.active
+        @test energy.groups==energy.period==abs(axis.shift)
+        @test energy.labels==collect(1:energy.groups)
         @test axis.y*axis.step==plan.rule.y*plan.rule.step
         @test a.cutoff*q==first(out.rows).cutoff
         @test sum(a.weights)≈1 && all(>(0),a.weights)

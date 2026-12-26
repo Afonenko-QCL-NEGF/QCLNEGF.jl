@@ -108,8 +108,10 @@ function _contour_plan(op,rule,z,μ,kT;workrows=length(z))
         plus[j,g] = .5+t[g]*(f[pad+j+shifts[g]]-.5)
         minus[j,g] = .5-t[g]*(f[pad+j-shifts[g]]-.5)
     end
-    return (;C,pairs,shifts,plus,minus,t,Q=complex.(op.frame),P=complex.(op.probes),
+    plan = (;C,pairs,shifts,plus,minus,t,Q=complex.(op.frame),P=complex.(op.probes),
         work=Array{ComplexF64}(undef,workrows,nk,length(pairs)))
+    hasproperty(op,:observe_scatter) && op.observe_scatter(plan)
+    return plan
 end
 
 @views function _contour_lift!(plan,G,workers)

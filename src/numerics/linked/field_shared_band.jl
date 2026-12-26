@@ -57,12 +57,81 @@ function _field_shared_layout(n,nk,stride,shifts)
     return (;order,position=invperm(order),band,groups=length(stops),components,lanes,original,lu)
 end
 
+# Строка входного кольца k и группы g имеет индекс g+(k-1)*ng.
+# Даже очень слабый ненулевой блок даёт структурную связь. Сила обмена
+# в данном состоянии и ранг производной проверяются отдельно.
+function _field_active_blocks(scatter)
+    (;C,shifts) = scatter
+    ng = length(shifts)
+    ndims(C)==3 && ng>0 && size(C,1)==ng*size(C,2) && size(C,2)>0 && size(C,3)>0 ||
+        throw(DimensionMismatch("оси групп свёртки"))
+    all(isfinite,C) || throw(ArgumentError("нечисловая вершина свёртки"))
+    return Bool[any(!iszero,view(C,g:ng:size(C,1),:,:)) for g in 1:ng]
+end
+
 function _field_shared_layout(ctx)
     (;scatter,w,p) = ctx
-    ng = length(scatter.shifts)
-    active = Int[scatter.shifts[i] for i in 1:ng if
-        any(!iszero,view(scatter.C,i:ng:size(scatter.C,1),:,:))]
+    active = scatter.shifts[_field_active_blocks(scatter)]
     return _field_shared_layout(length(w.centre),p.nk,w.stride,active)
+end
+
+# Граф на центрах одной позиции, без запасов и циклического замыкания.
+# В отличие от порядка для LU, эта диагностика определена также в нуле.
+function _field_energy_groups(n::Int,stride::Int,shifts,active)
+    n>0 && -n<stride<n || throw(ArgumentError("нет перекрытия поля"))
+    active isa AbstractVector{Bool} && length(shifts)==length(active)>0 &&
+        all(h->h isa Int && h>=0,shifts) ||
+        throw(ArgumentError("неверные сдвиги групп свёртки"))
+    offsets = sort!(unique!(filter(h->0<h<n,[shifts[active];abs(stride)])))
+    # Рёбра минимального шага d уже соединяют все вершины одного остатка.
+    # Для шага h проверяем по одному существующему ребру на остаток.
+    # При n-h<d часть остатков не имеет такого ребра даже при НОД=1.
+    period = isempty(offsets) ? n : first(offsets)
+    roots = collect(1:period)
+    function representative(i)
+        while roots[i]!=i
+            roots[i] = roots[roots[i]]
+            i = roots[i]
+        end
+        return i
+    end
+    for h in offsets, i in 1:min(period,n-h)
+        a = representative(i)
+        b = representative(mod1(i+h,period))
+        roots[max(a,b)] = min(a,b)
+    end
+    labels = zeros(Int,period)
+    groups = 0
+    for i in 1:period
+        root = representative(i)
+        if iszero(labels[root])
+            groups += 1
+            labels[root] = groups
+        end
+        labels[i] = labels[root]
+    end
+    return (;n,stride,shifts=copy(shifts),active=copy(active),offsets,period,labels,groups)
+end
+
+# При свёртке после суммирования по кольцам смотрим тот же сокращённый
+# блок, что использует оператор. От μ и фазы позиции C не зависит.
+function _field_scatter_support(op,scatter)
+    plan = get(op,:reduced,false) ? _single_plan(scatter,op) : scatter
+    return _field_active_blocks(plan)
+end
+
+function _field_watch_scatter(op)
+    shifts,active = Int[],Bool[]
+    function observe_scatter(plan)
+        if isempty(shifts)
+            append!(shifts,plan.shifts)
+            append!(active,_field_scatter_support(op,plan))
+        else
+            shifts==plan.shifts || throw(ArgumentError("изменены сдвиги между позициями"))
+        end
+        return nothing
+    end
+    return (;op...,observe_scatter),(;shifts,active)
 end
 
 function _field_shared_columns(ctx,used,injection=used)

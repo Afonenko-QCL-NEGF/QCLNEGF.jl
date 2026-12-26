@@ -158,6 +158,12 @@ KMS измеряет отклонение от равновесия и в пол
 При `verify_transfer=true` на каждой позиции независимо выполняется
 полевой проход с теми же источниками, без подбора заряда.
 
+`energy_groups` описывает разрешённые переходы на одной позиции
+энергетической квадратуры. Вершина j от 1 до `n` принадлежит группе
+`labels[mod1(j,period)]`. Сдвиги заданы в шагах текущего окна,
+`stride` равен нулю без поля. Связность не определяет величину обмена,
+ранг или связь разных позиций и колец. На выбор шага она не влияет.
+
 По умолчанию `drive_boundary=:window` оставляет своё окно периодов у каждой
 энергии. При `:shared` все энергии, связанные сдвигом, имеют общие концы.
 За каждым краем полной сетки своего класса добавляются `chain.periods÷2`
@@ -355,6 +361,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
             throw(ArgumentError("вариант границ требует ненулевого сдвига"))
         ctx=(;ctx...,drive_shift,drive_boundary)
     end
+    op,support=_field_watch_scatter(op)
     if area_order!==0
         ctx=_bdd_radial_context(ctx,op,radial_order,restart)
         result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
@@ -373,6 +380,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
             result=(;result...,drive_boundary,fresh=(;result.fresh...,drive_boundary))
         end
     end
-    result=_bdd_radial_result(ctx,_bdd_mark_limiter(result,limiter))
+    energy_groups=_field_energy_groups(result.rule.length,drive_shift,support.shifts,support.active)
+    result=_bdd_radial_result(ctx,_bdd_mark_limiter((;result...,energy_groups),limiter))
     return thermal_scattering===:direct ? result : (;result...,thermal_scattering)
 end

@@ -72,6 +72,8 @@ function _bdd_joint_axes(ctx,plan,q)
         err<=128eps(Float64)*max(1.,maximum(abs,z)) ||
             throw(ArgumentError("не согласованы концы сдвинутого перехода"))
     end
-    return (;q,n=length(w.centre),rule.phase,rule.first,rule.pad,rule.y,step,shift,
-        w.voltage,offsets=copy(scatter.shifts),shifts=copy(op.shifts),wk=copy(op.wk))
+    n = length(w.centre)
+    energy_groups = _field_energy_groups(n,shift,scatter.shifts,_field_scatter_support(op,scatter))
+    return (;q,n,rule.phase,rule.first,rule.pad,rule.y,step,shift,
+        w.voltage,offsets=copy(scatter.shifts),shifts=copy(op.shifts),wk=copy(op.wk),energy_groups)
 end

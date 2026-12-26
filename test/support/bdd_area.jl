@@ -19,6 +19,9 @@ function area_step_tests(p,chain,args,check,lower)
     @test_throws ArgumentError advance(;limiter=:continuous,interpolation=:linear)
     @test_throws ArgumentError advance(;thermal_scattering=:bad)
     seed=advance()
+    @test seed.energy_groups.stride==0 && seed.energy_groups.n==seed.rule.length
+    @test last(seed.energy_groups.shifts)==seed.rule.pad
+    @test !hasproperty(seed.fresh,:energy_groups)
     @test !hasproperty(seed,:limiter) && !hasproperty(seed.fresh,:limiter)
     smooth=advance(;limiter=:continuous)
     @test smooth.limiter===smooth.fresh.limiter===:continuous
@@ -29,6 +32,7 @@ function area_step_tests(p,chain,args,check,lower)
     @test resumed.fresh.limiter===:continuous && resumed.metrics.roots==0
     @test resumed.used.n==smooth.fresh.n && resumed.used.p==smooth.fresh.p
     fast=advance(;thermal_scattering=:real)
+    @test seed.energy_groups==fast.energy_groups==resumed.energy_groups
     @test fast.thermal_scattering===:real
     @test fast.fresh.n≈seed.fresh.n rtol=1e-11
     @test fast.fresh.p≈seed.fresh.p rtol=1e-11
@@ -84,6 +88,7 @@ function area_step_tests(p,chain,args,check,lower)
     @test_throws ArgumentError test(;limiter=:continuous)
     next=test()
     for out in (seed,fast,neutral,next)
+        @test out.energy_groups==seed.energy_groups
         @test maximum(abs,out.currents.equation)<1e-6
         @test all(LT._field_balances(out.currents.balance))
         @test out.currents.maximum_current<=.05
@@ -132,6 +137,11 @@ function area_step_tests(p,chain,args,check,lower)
         for sign in (-1,1)
             first_step=drive(;stride=sign)
             shift=sign*grid.stride
+            groups=first_step.energy_groups
+            @test groups.stride==shift && groups.n==first_step.rule.length
+            @test groups.active==mid.energy_groups.active && groups.shifts==mid.energy_groups.shifts
+            @test groups.groups==groups.period==grid.stride
+            @test groups.labels==collect(1:grid.stride)
             @test first_step.drive_shift==first_step.fresh.drive_shift==shift
             @test first_step.voltage==first_step.rule.step*shift
             @test first_step.transfer.stride==shift && first_step.transfer.passed
@@ -153,6 +163,7 @@ function area_step_tests(p,chain,args,check,lower)
             @test second_step.transfer.passed && second_step.used.U==first_step.fresh.U
             @test afterdata[:n]==fielddata[:fresh_n] && afterdata[:p]==fielddata[:fresh_p]
             replay=drive(;stride=sign,restart=prior,storage=afterbuf,verify_transfer=false)
+            @test replay.energy_groups==second_step.energy_groups==first_step.energy_groups
             @test replay.metrics==second_step.metrics && replay.currents==second_step.currents
             fixed=drive(;stride=sign,prepare_charge=true)
             @test fixed.transfer.correction && fixed.transfer.passed
