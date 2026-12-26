@@ -65,7 +65,7 @@ function _field_shared_layout(ctx)
     return _field_shared_layout(length(w.centre),p.nk,w.stride,active)
 end
 
-function _field_shared_columns(ctx,used)
+function _field_shared_columns(ctx,used,injection=used)
     (;p,basis,chain,w,workers) = ctx
     r,nk,m = p.r,p.nk,length(w.lower)
     depth = fld(length(w.centre)-1,abs(w.stride))
@@ -73,19 +73,21 @@ function _field_shared_columns(ctx,used)
         fraction=zeros(depth,2,m,nk))
     S = _field_full_sigma(used)
     _field_chain_ranges!(nothing,chain,basis,w.lower,S,used.U,w.step,w.stride,
-        first(w.centre)-1,workers,_field_sources(used,w),t;shared_contacts=true)
+        first(w.centre)-1,workers,_field_sources(injection,w),t;shared_contacts=true)
     return t
 end
 
 # A записан сразу в порядке классов. Слагаемые от радиусов
 # складываются после переноса к полному индексу источника.
-function _field_shared_matrix(ctx,state;radial=get(ctx,:radial,nothing),band_budget)
+function _field_shared_matrix(ctx,state;radial=get(ctx,:radial,nothing),band_budget,equilibrate=false)
     get(ctx,:drive_boundary,:window)===:shared_paired ||
         throw(ArgumentError("производная требует парных переходов на общей цепи"))
     layout = _field_shared_layout(ctx)
     (;order,band) = layout
     layout.original+layout.lu<=band_budget ||
         throw(ArgumentError("превышен бюджет исходной полосы и LU"))
+    units = equilibrate ? _field_shared_scaling(ctx,state) : nothing
+    kinetic,injection = _field_shared_transform(state,units)
     count = length(order)
     packed = _FieldBand(count,band)
     weights = isnothing(radial) ? (1.,) : radial.weights
@@ -97,13 +99,13 @@ function _field_shared_matrix(ctx,state;radial=get(ctx,:radial,nothing),band_bud
     den = zeros(count)
     for i in eachindex(weights)
         part = (;ctx...,chain=blocks[i])
-        t = _field_shared_columns(part,state.used)
-        y = _field_kinetic_matrix(part,state,t;packed,weight=weights[i],add=(i!=1),layout)
+        t = _field_shared_columns(part,state.used,injection)
+        y = _field_kinetic_matrix(part,kinetic,t;packed,weight=weights[i],add=(i!=1),layout,units)
         mass .+= weights[i].*y.mass
         den .= y.den
     end
-    border = _field_shared_border(ctx,state)
-    return (;A=packed,band,layout,den=den[order],mass=mass[order],
+    border = _field_shared_border(ctx,kinetic)
+    return (;A=packed,band,layout,units,den=den[order],mass=mass[order],
         border_column=border.c[order],rhs=border.rhs[order])
 end
 
@@ -113,13 +115,19 @@ function _field_shared_product(model,x)
     (;A,layout,band,mass) = model
     n = length(layout.order)
     length(x)==n || throw(DimensionMismatch("оси кинетической производной"))
-    z = x[layout.order]
+    scaled = _field_shared_scaled(model)
+    z = (scaled ? x./model.units.right : x)[layout.order]
+    rows = _field_shared_rows(model)
     y = zeros(n)
     sums = zeros(n)
     for j in 1:n, i in max(1,j-band):min(n,j+band)
         v = _field_coefficient(A,i,j,band)
         y[i] += v*z[j]
-        sums[j] += v
+        sums[j] += scaled ? v/rows[i] : v
+    end
+    if scaled
+        y ./= rows
+        sums ./= model.units.right[layout.order]
     end
     return (;A=y[layout.position],direct=dot(mass,z),sums=sums[layout.position])
 end
@@ -137,14 +145,18 @@ function _field_shared_solve(ctx,model,target)
     (;mass,rhs,border_column) = model
     function trial(b,t)
         z,stats = _field_solve(B,b,t)
-        x = z[position]
+        x = _field_shared_scaled(model) ? model.units.right.*z[position] : z[position]
         y = _field_shared_product(model,x)
-        delta = y.A-b[position]
+        scale = _field_shared_scaled(model) ? model.units.left : 1.
+        delta = y.A-b[position]./scale
         return (;x,lambda=stats.scale,direct=y.direct,charge_error=dot(mass,z)-t,
-            original=norm(delta),bordered=norm(delta+stats.scale.*border_column[position]),
+            original=norm(delta),bordered=norm(delta+stats.scale.*border_column[position]./scale),
             response=norm(x),gain=iszero(norm(x)) ? 0. : abs(y.direct)/norm(x),sum_defect=maximum(abs,y.sums))
     end
     unit = trial(zero(rhs),1.)
     step = trial(rhs,target)
-    return (;step,unit,border=sum(border_column),rhs=sum(rhs),rhs_norm=norm(rhs))
+    rows = _field_shared_rows(model)
+    u = isnothing(rows) ? rhs : rhs./rows
+    c = isnothing(rows) ? border_column : border_column./rows
+    return (;step,unit,border=sum(c),rhs=sum(u),rhs_norm=norm(u))
 end

@@ -140,7 +140,7 @@ function _field_mass(ctx,t)
     return vec(mass)
 end
 
-@views function _field_kinetic_matrix(ctx,state,t;packed=nothing,weight=1.,add=false,layout=nothing)
+@views function _field_kinetic_matrix(ctx,state,t;packed=nothing,weight=1.,add=false,layout=nothing,units=nothing)
     (;p,w,scatter,op,workers) = ctx
     (;used,fresh,data) = state
     nk,n = p.nk,length(w.centre)
@@ -169,10 +169,16 @@ end
             gamma .= used.n[:,:,q,k].+used.p[:,:,q,k]
             total .= gn.+gp
             scale = p.spin_degeneracy*p.wk[k]*w.step*p.current_scale/(2π)
+            extra .= fresh.n[:,:,q,k].+fresh.p[:,:,q,k].-gamma
+            if !isnothing(units)
+                # L и P уже умножены на R. Здесь ещё остаются прямой
+                # столбец Γ и член с изменением функционала следа.
+                gamma .*= units.right[i]
+                extra .*= units.left[i]
+            end
             den[i] = scale*real(dot(gamma,total))
             isnothing(packed) || fill!(buffer,0.)
             _field_add!(row,i,i,band,den[i])
-            extra .= fresh.n[:,:,q,k].+fresh.p[:,:,q,k].-gamma
             shift = ntuple(a->scale*real(dot(extra,view(t.V,:,:,a,e,k))),3)
             _field_distribute!(row,i,band,t,e,k,w,shift,nk)
             _field_project!(X,scatter,total,work)

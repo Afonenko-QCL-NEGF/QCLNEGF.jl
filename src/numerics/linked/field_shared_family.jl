@@ -19,12 +19,13 @@ end
 
 # Норма δn по исходным весам равна сумме Dᵢ xᵢ². При δp=−δn
 # добавление второй нормы удваивает функционал, сохраняя минимум.
-function _field_shared_metric(ctx,X)
+function _field_shared_metric(ctx,X,units=nothing)
     nk,n = ctx.p.nk,length(ctx.w.centre)
     D = zeros(nk,n)
     for k in 1:nk, j in 1:n
         a,b = view(X.n,:,:,j,k),view(X.p,:,:,j,k)
-        D[k,j] = ctx.p.wk[k]*sum(abs2(a[i]+b[i]) for i in eachindex(a,b))
+        c = isnothing(units) ? 1. : units.right[k+(j-1)*nk]
+        D[k,j] = ctx.p.wk[k]*sum(abs2(c*(a[i]+b[i])) for i in eachindex(a,b))
     end
     return vec(D)
 end
@@ -49,6 +50,8 @@ function _field_shared_pair(ctx,model,rows)
     # Полные невязки измеряем без вычитания cλ. Проверка нужна
     # и для однородного направления, и для частного решения.
     rx,rz = -rhs,zero(rhs)
+    units = get(model,:units,nothing)
+    order = model.layout.order
     defect = 0.
     for j in 1:n
         column = 0.
@@ -56,15 +59,25 @@ function _field_shared_pair(ctx,model,rows)
             v = _field_coefficient(A,i,j,band)
             rx[i] += v*x[j]
             rz[i] += v*z[j]
-            column += v
+            column += isnothing(units) ? v : v/units.left[order[rows[i]]]
+        end
+        if !isnothing(units)
+            id = order[rows[j]]
+            column /= units.right[id]
         end
         defect = max(defect,abs(column))
+    end
+    if !isnothing(units)
+        factors = units.left[order[rows]]
+        rx ./= factors
+        rz ./= factors
     end
     return (;x,z,rx,rz,a,b,defect,charge_x=dot(x,mass),charge_z=dot(z,mass))
 end
 
 function _field_shared_family(ctx,state,model)
-    metric = _field_shared_metric(ctx,state.used)
+    units = get(model,:units,nothing)
+    metric = _field_shared_metric(ctx,state.used,units)
     order = model.layout.order
     length(order)==length(metric) || throw(DimensionMismatch("метрика заполнения"))
     pieces = map(model.layout.components) do rows
@@ -75,9 +88,11 @@ function _field_shared_family(ctx,state,model)
         isfinite(cost) && cost>0 && isfinite(inv(cost)) ||
             throw(ArgumentError("нулевой вес отклика на единичный заряд"))
         shift = -dot(D,q.x.*q.z)/cost
-        return (;indices,q...,D,cost,shift,rhs=norm(view(model.rhs,rows)))
+        b = view(model.rhs,rows)
+        rhs = isnothing(units) ? norm(b) : norm(b./units.left[indices])
+        return (;indices,q...,D,cost,shift,rhs)
     end
-    return (;size=length(order),pieces)
+    return (;size=length(order),pieces,units)
 end
 
 # Каждый блок имеет семейство x(t)=x₀+t z, mᵀx(t)=t.
@@ -94,6 +109,7 @@ function _field_shared_minimum(families,weights,target)
     multiplier = (target-base)/scale
     result = map(families) do f
         x = zeros(f.size)
+        units = get(f,:units,nothing)
         groups = map(f.pieces) do p
             t = p.shift+multiplier/p.cost
             y = p.x+t*p.z
@@ -103,19 +119,23 @@ function _field_shared_minimum(families,weights,target)
             direct = p.charge_x+t*p.charge_z
             norm2 = dot(p.D,abs2.(y))
             gradient = dot(p.D,y.*p.z)
+            z = isnothing(units) ? p.z : units.right[p.indices].*p.z
             # Именно суммарный отклик, а не величина выбранного сдвига,
             # проверяется после решения. Не скрываем ошибку пустых хвостов.
             ok = max(abs(p.charge_x),abs(p.charge_z-1),abs(direct-t),abs(lambda),
                 abs(p.a),abs(p.b))<=1e-10 && max(norm(p.rx),norm(p.rz),original,p.defect)<=1e-6
             return (;t,direct,norm2,gradient,original,lambda,ok,p.defect,p.rhs,
                 lambda_x=p.a,lambda_z=p.b,raw_x=norm(p.rx),raw_z=norm(p.rz),
-                gain=inv(norm(p.z)))
+                gain=inv(norm(z)))
         end
-        return (;x,groups,direct=sum(g.direct for g in groups),norm2=sum(g.norm2 for g in groups))
+        # Храним координаты y для проекции в метрике C²D. Вне этой
+        # проекции x всегда означает исходную долю заполнения.
+        return (;x=_field_shared_physical(units,x),coordinate=x,groups,
+            direct=sum(g.direct for g in groups),norm2=sum(g.norm2 for g in groups))
     end
     direct = sum(θ*s.direct for (s,θ) in zip(result,weights))
     norm2 = sum(θ*s.norm2 for (s,θ) in zip(result,weights))
-    ok = isfinite(norm2) && abs(direct-target)<=1e-10 &&
+    ok = isfinite(norm2) && abs(direct-target)<=1e-10 && all(s->all(isfinite,s.x),result) &&
         all(s->all(g->g.ok,s.groups),result)
     return (;result,multiplier,direct,target,norm2,ok)
 end

@@ -26,10 +26,10 @@ end
 
 # Исходная полоса и LU принадлежат только одной позиции. Между
 # позициями сохраняются векторы семейства и измеренные наблюдаемые.
-function _area_shared_prepare(store,ctx,band_budget)
+function _area_shared_prepare(store,ctx,band_budget;equilibrate=false)
     X = _area_read_state(store,ctx.j,ctx,ctx.part)
     (;point,obs) = _area_shared_measure(ctx,X)
-    model = _field_shared_matrix(ctx,point;band_budget)
+    model = _field_shared_matrix(ctx,point;band_budget,equilibrate)
     family = _field_shared_family(ctx,point,model)
     box = _field_shared_limits(ctx,X,model)
     (;original,lu,band,groups) = model.layout
@@ -60,11 +60,11 @@ function _area_shared_total(ctx,root,observations,weights)
     return (;data,profile,U,metrics,currents=_bdd_area_currents(total))
 end
 
-function _area_shared_plan(store,ctx,op,sub,kT,root,nodes,workers;band_budget)
+function _area_shared_plan(store,ctx,op,sub,kT,root,nodes,workers;band_budget,equilibrate=false)
     weights = [u.weight for u in nodes]
     rows = map(eachindex(nodes)) do j
         c = _area_shared_context(ctx,op,sub,root,kT,j,nodes[j],workers)
-        _area_shared_prepare(store,c,band_budget)
+        _area_shared_prepare(store,c,band_budget;equilibrate)
     end
     before = _area_shared_total(ctx,root,[r.obs for r in rows],weights)
     answer = _field_shared_minimum([r.family for r in rows],weights,1-before.metrics.I)

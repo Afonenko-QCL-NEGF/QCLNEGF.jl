@@ -14,17 +14,20 @@ function _field_shared_interval(n,p)
 end
 
 function _field_shared_limits(ctx,X,model)
-    metric = _field_shared_metric(ctx,X)
+    units = get(model,:units,nothing)
+    metric = _field_shared_metric(ctx,X,units)
     nk = ctx.p.nk
     lo,hi = similar(metric),similar(metric)
     frozen = 0
     for i in eachindex(lo,hi)
         j,k = cld(i,nk),mod1(i,nk)
-        a,b,ok = _field_shared_interval(view(X.n,:,:,j,k),view(X.p,:,:,j,k))
-        lo[i],hi[i] = a,b
+        n,p = view(X.n,:,:,j,k),view(X.p,:,:,j,k)
+        c = isnothing(units) ? 1. : units.right[i]
+        a,b,ok = isone(c) ? _field_shared_interval(n,p) : _field_shared_interval(c.*n,c.*p)
+        lo[i],hi[i] = a/c,b/c
         frozen += !ok
     end
-    return (;lo,hi,metric,mass=model.mass[model.layout.position],frozen)
+    return (;lo,hi,metric,mass=model.mass[model.layout.position],frozen,units)
 end
 
 # Когда простое уменьшение шага упирается в пустой хвост, отдельно
@@ -87,7 +90,7 @@ function _field_shared_bounded(boxes,weights,answer;fraction=1.)
         0<fraction<=1 && isfinite(answer.target) ||
         throw(ArgumentError("мера или доля шага с ограничениями"))
     target = fraction*answer.target
-    parts = map((b,r)->_field_shared_clip(b,r.x,fraction),boxes,answer.result)
+    parts = map((b,r)->_field_shared_clip(b,get(r,:coordinate,r.x),fraction),boxes,answer.result)
     total(f) = sum(θ*f(s) for (s,θ) in zip(parts,weights))
     lower = total(s->s.minimum_charge)
     upper = total(s->s.maximum_charge)
@@ -101,10 +104,11 @@ function _field_shared_bounded(boxes,weights,answer;fraction=1.)
         x = [_field_shared_clipped(s,i,alpha) for i in eachindex(s.v)]
         distance = dot(s.box.metric,abs2.(x.-s.v))
         active = count(i->x[i]==s.box.lo[i] || x[i]==s.box.hi[i],eachindex(x))
-        return (;x,distance,active,direct=dot(s.box.mass,x))
+        return (;x=_field_shared_physical(get(s.box,:units,nothing),x),coordinate=x,
+            distance,active,direct=dot(s.box.mass,x))
     end
     direct = sum(θ*s.direct for (s,θ) in zip(result,weights))
     distance = sum(θ*s.distance for (s,θ) in zip(result,weights))
-    ok = isfinite(distance) && abs(direct-target)<=1e-10
+    ok = isfinite(distance) && abs(direct-target)<=1e-10 && all(s->all(isfinite,s.x),result)
     return (;ok,lower,upper,free,target,fraction,result,direct,distance,alpha)
 end
