@@ -130,6 +130,7 @@ include("bdd_area_constrained.jl")
 include("field_constrained.jl")
 include("bdd_source_history.jl")
 include("bdd_source_iteration.jl")
+include("bdd_source_prepare.jl")
 export linked_radial_sources, linked_radial_step
 include("field_radial_sources.jl")
 export linked_radial_lines, linked_radial_weights, linked_radial_vertex, linked_radial_product

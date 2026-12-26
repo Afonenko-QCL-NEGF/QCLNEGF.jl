@@ -5,6 +5,13 @@ include("../support/field_shared.jl")
 include("../support/bdd_joint.jl")
 
 @testset "История источников на общей мере" begin
+    @test isnothing(LT._source_controls(0,0,0,false))
+    @test isnothing(LT._source_controls(12,3,24,true))
+    @test isnothing(LT._source_controls(2,0,2,true))
+    for bad in ((-1,0,1,true),(1,0,1,false),(0,0,1,true),(1,2,2,true),
+            (2,1,3,true),(2,0,1,true),(true,0,1,true),(2,0,2.,true))
+        @test_throws ArgumentError LT._source_controls(bad...)
+    end
     z = ComplexF64[1 .1im;-.1im .7]
     weights = [.23,.77]*[.25 .75]
     w = [.25,.75]
@@ -87,6 +94,16 @@ function one_map(sign,number)
     @test direct.currents.current≈run.log.currents.current
     @test memory.blocks.fresh_n==run.fresh.n && memory.blocks.fresh_p==run.fresh.p
     @test LT._source_start(LT._source_raw(run.fresh),ctx.p,sub,nodes)==run.fresh
+    prep = LT._source_prepare(ctx,op,sub,kT,raw,nodes,1,7,:continuous,1,0,1)
+    @test prep.input==seed
+    @test only(prep.report.log)==LT._source_entry(run.log)
+    @test prep.report.reason===:steps
+    @test prep.report.initial_U==seed.U && prep.report.initial_mu==seed.mu
+    trial = LT._source_probe!(memory,ctx,op,sub,kT,prep.input,nodes,1,7,:continuous)
+    @test isnothing(LT._source_compare(prep,trial,root))
+    @test_throws ErrorException LT._source_compare(prep,trial,(;root...,mu=0.))
+    changed = (;trial...,info=(;trial.info...,alpha=trial.info.alpha+.01))
+    @test_throws ErrorException LT._source_compare(prep,changed,root)
 end
 
 @testset "Прямой возврат совместного шага" begin

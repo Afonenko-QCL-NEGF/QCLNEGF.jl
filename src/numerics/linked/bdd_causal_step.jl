@@ -122,7 +122,7 @@ end
         width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,compare_refinement=false,
         prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0,
         prepare_charge=false,drive_boundary=:window,prepare_kinetic=false,kinetic_budget=nothing,
-        prepare_constrained=false)
+        prepare_constrained=false,source_steps=0,source_history=0,source_budget=source_steps)
 
 Исследовательская подстановка на единой мере энергии. Из проверенной нижней
 линии БДД строится одна непрерывная ширина и обе причинные линии.
@@ -192,6 +192,14 @@ KMS измеряет отклонение от равновесия и в пол
 переноса через контакты. Сохраняются исходные отклики и полный след
 в `transfer.constrained`. Подготовки заряда, кинетики и совместного
 шага взаимоисключающие. Для движения без поправок все три отключите.
+
+При `source_steps>0` задаётся предельное число подготовительных шагов
+обеих инжекций и U. Нулевая глубина `source_history` отключает прогноз.
+При глубине от двух проба с историей принимается только при снижении
+максимальной невязки. Отклонённая проба входит в `source_budget`.
+Каждый вызов начинает с пустой истории и свежей пары родителя. В
+`source_preparation` возвращаются вход последней пробы до переноса и
+журнал. Повтор для записи результата и свободные шаги считаются отдельно.
 
 При `area_order=0` используются центры. Для квадратуры Гаусса порядка
 2, 4, 6 или 8 на каждой половине интервала задайте `area_order`,
@@ -295,7 +303,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         storage=nothing,width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,compare_refinement=false,
         prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0,
         prepare_charge=false,drive_boundary=:window,prepare_kinetic=false,kinetic_budget=nothing,
-        prepare_constrained=false)
+        prepare_constrained=false,source_steps=0,source_history=0,source_budget=source_steps)
     driven = mode===:driven
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
         (mode===:neutral || ((mode===:free || driven) && !isnothing(restart))) &&
@@ -312,6 +320,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
     _area_kinetic_control(prepare_kinetic,kinetic_budget,driven,verify_transfer,drive_boundary,prepare_charge)
     _area_constraint_control(prepare_constrained,driven,verify_transfer,drive_boundary,
         prepare_charge,prepare_kinetic,limiter)
+    _source_controls(source_steps,source_history,source_budget,prepare_constrained)
     _bdd_check_limiter(interpolation,restart,limiter)
     (thermal_scattering===:direct || (mode===:neutral && thermal_scattering===:real)) ||
         throw(ArgumentError("общая свёртка доступна только при тепловой подготовке"))
@@ -350,7 +359,8 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         ctx=_bdd_radial_context(ctx,op,radial_order,restart)
         result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
             workers,area_rule,area_stencil,width_mix;limiter,area_refine,compare_refinement,
-            prepare_steps,prepare_history,prepare_metric,prepare_charge,kinetic_budget,prepare_constrained)
+            prepare_steps,prepare_history,prepare_metric,prepare_charge,kinetic_budget,prepare_constrained,
+            source_steps,source_history,source_budget)
     else
         seed = (;lower=lower.used,h,U=thermal.potential,thermal.mu)
         rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation,limiter)

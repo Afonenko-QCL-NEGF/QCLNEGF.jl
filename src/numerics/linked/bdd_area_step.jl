@@ -97,12 +97,18 @@ include("bdd_area_charge.jl")
 
 function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;
         limiter=:dyadic,area_refine=false,compare_refinement=false,prepare_steps=0,prepare_history=0,
-        prepare_metric=:width,prepare_charge=false,kinetic_budget=nothing,prepare_constrained=false)
+        prepare_metric=:width,prepare_charge=false,kinetic_budget=nothing,prepare_constrained=false,
+        source_steps=0,source_history=0,source_budget=source_steps)
     width_mix isa Float64 && 0<width_mix<=1 &&
         (width_mix==1 || (mode===:neutral && hasproperty(raw,:get))) ||
         throw(ArgumentError("смешивание Γ требует повторной тепловой квадратуры"))
     sub=_bdd_area_rule(ctx,base,raw,m)
     nodes=linked_bdd_causal_nodes(order;area_rule=rule)
+    if source_steps>0
+        prepared=_source_prepare(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,
+            source_steps,source_history,source_budget)
+        raw=_source_raw(prepared.input)
+    end
     if prepare_metric===:root
         return _width_root!(store,ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,prepare_steps)
     end
@@ -135,7 +141,10 @@ function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gau
         probe=_area_constrained!(store,ctx,op,sub,kT,root,nodes,workers)
         result=_area_return!(store,ctx,op,sub,kT,root,nodes,workers)
         constrained=_area_constraint_report(probe,result)
-        return (;result...,transfer=(;result.transfer...,correction=true,constrained))
+        fixed=(;result...,transfer=(;result.transfer...,correction=true,constrained))
+        source_steps==0 && return fixed
+        _source_compare(prepared,probe,root)
+        return (;fixed...,source_preparation=prepared)
     end
     charge=prepare_charge ? _area_charge!(store,ctx,op,sub,kT,root,nodes,workers) : nothing
     kinetic=isnothing(kinetic_budget) ? nothing :
