@@ -1,13 +1,24 @@
 # Для проверки независимых хвостов при нулевом поле интегрируем
 # симметрическую часть резольвенты по двум вертикальным лучам.
 # Внутренняя полоса вычисляется отдельно через конечную верхнюю дугу.
-function _area_mass_path(n,first,step,bound,nin,nout)
+function _area_mass_path(n,first,step,bound,nin,nout;cluster_edges=false)
     x=ComplexF64[]
     weights=ComplexF64[]
     group=Int[]
     function leg(a,b,region,q)
         dz=(b-a)/2
         for (u,w) in zip(q.nodes,q.weights)
+            # У кусочно-постоянного спектра на краю полосы логарифм.
+            # Сгущаем узлы только на отрезке, примыкающем к оси.
+            if cluster_edges && (isreal(a) || isreal(b))
+                t = (1+(isreal(a) ? u : -u))/2
+                start = isreal(a) ? a : b
+                delta = isreal(a) ? b-a : a-b
+                push!(x,start+t^3*delta)
+                push!(weights,3t^2*w*dz*step/(2π))
+                push!(group,region)
+                continue
+            end
             push!(x,a+(u+1)*dz)
             push!(weights,w*dz*step/(2π))
             push!(group,region)
