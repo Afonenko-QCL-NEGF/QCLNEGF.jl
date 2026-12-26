@@ -44,7 +44,8 @@ function _area_blend!(a,b,raw,j,k,ctx,sub,workers,α)
     return nothing
 end
 
-function _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil,width_mix=1.;limiter=:dyadic)
+function _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil,width_mix=1.;
+        limiter=:dyadic,sides=nothing)
     # При равном шаге все позиции образуют одну решётку. Пересчёт
     # единицы энергии в ядре Коши меняет длину и высоту верхней линии.
     q=length(nodes)
@@ -63,7 +64,13 @@ function _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil,width_mix=1.
             store.put(:n,j,k,a)
             store.put(:p,j,k,b)
         end
-        (;R,H)=_area_lattice_lines(W,g,kernel,fft,workers;limiter)
+        if isnothing(sides)
+            (;R,H)=_area_lattice_lines(W,g,kernel,fft,workers;limiter)
+        else
+            (;D,F)=_area_derivatives(W,g;limiter)
+            _bdd_contour_matrix!(sides,W,D,F,k)
+            R,H=_area_transform(W,D,F,g,kernel,fft,workers)
+        end
         for j in eachindex(nodes)
             store.put(:r,j,k,R[:,:,j:q:end])
             store.put(:h,j,k,H[:,:,j:q:end])

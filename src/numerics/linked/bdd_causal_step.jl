@@ -122,11 +122,12 @@ end
         width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,compare_refinement=false,
         prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0,
         prepare_charge=false,drive_boundary=:window,prepare_kinetic=false,kinetic_budget=nothing,
-        prepare_constrained=false,source_steps=0,source_history=0,source_budget=source_steps)
+        prepare_constrained=false,source_steps=0,source_history=0,source_budget=source_steps,
+        contour_charge=false)
 
 Исследовательская подстановка на единой мере энергии. Из проверенной нижней
 линии БДД строится одна непрерывная ширина и обе причинные линии.
-При подготовке `:neutral` для заданной ширины совместно определяются
+По умолчанию при `:neutral` для заданной ширины совместно определяются
 μ и периодический U по прямому числу. Обе кинетики дают новый заряд и
 обе инжекции всех каналов. При колебаниях U на общей квадратуре
 ограниченная секущая уменьшает шаг. Тогда в `potential_factors`
@@ -263,6 +264,23 @@ KMS измеряет отклонение от равновесия и в пол
 В `guard_reference` и `guard_proposal` записаны относительные невязки Γ, n, p,
 максимум изменения U, |Iold−1| до нового корня, L¹ профиля и |rP|.
 Рост любой величины возвращает прямую смесь. Без сравнения оба массива пусты.
+
+При `contour_charge=true` в нуле профиль Пуассона складывается из T, D
+и двух вертикальных сторон. Включайте эту меру на повторном
+`mode=:neutral` с `prepare_metric=:contour`, положительной историей,
+`area_rule=:midpoint`, `thermal_scattering=:direct`, без `area_refine`
+и `width_mix`. На каждой подстановке по входным Γ и U решается общий μ.
+В `row.contour` записаны T, остаток B·A на оси, стороны и прямое число
+на том же входе при найденном μ. В `row.Iold` и `row.I` записаны
+контурные числа до и после выбора μ. Веса Андерсона определяются
+как в `:joint`. После обновления Γ и U заново вычисляются обе кинетики.
+На этом проходе и при `mode=:free` нет подбора μ. Оставляйте
+`contour_charge=true` в вызове и в рестарте из `fresh`. В `contour`
+возвращаются фактические `Q,profile,left,right`, оценка ошибки сторон
+`side_bound`, невязки Пуассона и `direct_U` для сравнения. Новый
+`fresh.U` вычисляется по контурному профилю. Прежние `data` и `metrics`
+сохраняют прямые измерения. Этот вариант не применим в поле.
+
 При `prepare_metric=:root` нужны история 3 и прямое рассеяние. Каждая
 проба Γ выполняет полный тепловой корень при собственных μ,U. Андерсон
 применяется только к Γ. Требуется уменьшение максимума относительных
@@ -309,7 +327,8 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         storage=nothing,width_mix=1.0,thermal_scattering=:direct,limiter=:dyadic,area_refine=false,compare_refinement=false,
         prepare_steps=0,prepare_history=0,prepare_metric=:width,verify_transfer=false,radial_order=0,
         prepare_charge=false,drive_boundary=:window,prepare_kinetic=false,kinetic_budget=nothing,
-        prepare_constrained=false,source_steps=0,source_history=0,source_budget=source_steps)
+        prepare_constrained=false,source_steps=0,source_history=0,source_budget=source_steps,
+        contour_charge=false)
     driven = mode===:driven
     workers isa Int && workers>0 && subdivisions isa Int && subdivisions in (1,2,4) &&
         (mode===:neutral || ((mode===:free || driven) && !isnothing(restart))) &&
@@ -327,6 +346,8 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
     _area_constraint_control(prepare_constrained,driven,verify_transfer,drive_boundary,
         prepare_charge,prepare_kinetic,limiter)
     _source_controls(source_steps,source_history,source_budget,prepare_constrained)
+    _bdd_contour_control(contour_charge,prepare_metric,mode,area_rule,area_order,restart,
+        thermal_scattering,area_refine,width_mix)
     _bdd_check_limiter(interpolation,restart,limiter)
     (thermal_scattering===:direct || (mode===:neutral && thermal_scattering===:real)) ||
         throw(ArgumentError("общая свёртка доступна только при тепловой подготовке"))
@@ -338,7 +359,8 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         throw(ArgumentError("сравнение fA требует удвоенной меры"))
     prepare_steps isa Int && prepare_history isa Int && 0<=prepare_history<=prepare_steps &&
         (prepare_metric===:width || (prepare_metric===:root && prepare_history==3 && thermal_scattering===:direct) ||
-            ((prepare_metric===:joint || prepare_metric===:guarded) && prepare_history>0)) &&
+            ((prepare_metric===:joint || prepare_metric===:guarded || prepare_metric===:contour) &&
+                prepare_history>0)) &&
         (prepare_steps==0 || (mode===:neutral && area_order!==0 && area_rule===:midpoint &&
           !area_refine && width_mix==1. && restart isa NamedTuple && hasproperty(restart,:get))) ||
         throw(ArgumentError("подготовка Γ требует повторной равномерной меры без смешивания"))
@@ -367,7 +389,7 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         result=_bdd_area_step!(storage,ctx,op,base,kT,restart,subdivisions,area_order,mode,
             workers,area_rule,area_stencil,width_mix;limiter,area_refine,compare_refinement,
             prepare_steps,prepare_history,prepare_metric,prepare_charge,kinetic_budget,prepare_constrained,
-            source_steps,source_history,source_budget)
+            source_steps,source_history,source_budget,contour_charge)
     else
         seed = (;lower=lower.used,h,U=thermal.potential,thermal.mu)
         rule,state = _bdd_causal_input(ctx,kT,base,seed,subdivisions,workers,restart;interpolation,limiter)

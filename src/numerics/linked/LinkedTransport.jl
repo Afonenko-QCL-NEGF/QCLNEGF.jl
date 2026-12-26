@@ -75,6 +75,8 @@ include("field_area_lattice.jl")
 include("bdd_area_lines.jl")
 include("bdd_area_refine.jl")
 include("bdd_area_root.jl")
+include("bdd_contour_charge.jl")
+include("bdd_width_contour.jl")
 include("bdd_width_dispersion.jl")
 export linked_bdd_width_storage, linked_bdd_width_lines
 include("bdd_width_columns.jl")

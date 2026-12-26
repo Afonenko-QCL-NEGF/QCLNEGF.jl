@@ -39,7 +39,7 @@ end
 
 function _width_checked_action!(ctx,op,buf,state,trial,workers;observe=identity)
     out=_width_action!(ctx,op,buf,state,trial,workers;observe)
-    held=buf.M*_contour_fermi.((buf.energy.-state.mu)./buf.kT)
+    held=hasproperty(out,:held) ? out.held : buf.M*_contour_fermi.((buf.energy.-state.mu)./buf.kT)
     abs(sum(out.profile)-1)<=1e-10 || error("не воспроизведён тепловой корень Γ")
     out.check<=1e-10 || error("нарушена вещественная симметрия Γ")
     return out,held
@@ -56,12 +56,21 @@ end
 # начальное состояние определяется свежими инжекциями, а не смесью.
 function _width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,steps,depth;
                          observe=identity,progress=identity,prepare_metric=:width)
-    state=_width_start(ctx,raw,sub,nodes,workers)
+    contour=prepare_metric===:contour
+    if contour
+        p=ctx.p
+        W=Array{Float64}(undef,sub.length*length(nodes),p.r*(p.r+1)÷2,p.nk)
+        _width_root_load!(W,raw,ctx,sub,nodes,workers,raw.mu,kT)
+        state=(;width=W,U=copy(raw.U),raw.mu)
+    else
+        state=_width_start(ctx,raw,sub,nodes,workers)
+    end
     plan=_width_prepare_plan(ctx.p,op,sub,nodes,kT,state.mu,stencil)
     buf=(;plan...,disp=(;plan.disp...,kind=limiter))
+    contour && (buf=(;buf...,contour=_width_contour_plan(buf,ctx.p)))
     trial=similar(state.width)
     history=depth==0 ? nothing : _width_history(state.width,state.U,depth)
-    joint=prepare_metric===:joint ? _width_joint_history(depth) : nothing
+    joint=(contour || prepare_metric===:joint) ? _width_joint_history(depth) : nothing
     probe(x,y)=_width_guard_scores(ctx,op,buf,x,y,workers)
     guard=prepare_metric===:guarded ? probe : nothing
     log=NamedTuple[]
@@ -86,6 +95,7 @@ function _width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,steps,d
         row=(;j,mu_in=previous.mu,mu=out.mu,Iold=sum(held),I=sum(out.profile),
             rP=out.G.r_P,residual=out.residual,psd=out.psd,check=out.check,
             limited=out.limited,coeff...,diagnostics...)
+        contour && (row=(;row...,out.contour))
         push!(log,row)
         observe((;row,out,previous,state,backtracks))
     end

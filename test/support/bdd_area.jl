@@ -303,6 +303,70 @@ function area_step_tests(p,chain,args,check,lower)
     @test check_free.used_mu==together.used_mu && check_free.metrics.roots==0
     @test actual[:n]==f[:fresh_n] && actual[:p]==f[:fresh_p] && a==previous
     @test test(;restart=start,options...,storage=rerun).metrics==check_free.metrics
+    @testset "Поиск μ по контуру и сохранение обеих свободных инжекций" begin
+        contour_store,cm=area_buffer(r,n,k,4)
+        history=NamedTuple[]
+        function prepare(;kw...)
+            work=(;contour_store...,prepare=x->push!(history,deepcopy(x)))
+            mixed(;storage=work,contour_charge=true,prepare_steps=2,
+                prepare_history=2,prepare_metric=:contour,kw...)
+        end
+        @test_throws ArgumentError prepare(;contour_charge=false)
+        @test_throws ArgumentError prepare(;contour_charge=1)
+        @test_throws ArgumentError prepare(;prepare_metric=:joint)
+        @test_throws ArgumentError prepare(;prepare_history=0)
+        @test_throws ArgumentError prepare(;thermal_scattering=:real)
+        @test_throws ArgumentError prepare(;area_rule=:gauss)
+        @test_throws ArgumentError prepare(;area_refine=true)
+        @test_throws ArgumentError prepare(;width_mix=.5)
+        @test_throws ArgumentError test(;restart=input,options...,contour_charge=true)
+        @test_throws ArgumentError prepare(;restart=(;input...,mu=input.mu+args.thermal_energy))
+        @test isempty(history)
+        result=prepare()
+        @test result.contour_charge===result.fresh.contour_charge===true
+        @test length(history)==2 && [x.row for x in history]==result.preparation.log
+        @test result.metrics.roots==0 && result.metrics.kms<=1.e-10
+        @test result.used.U==last(history).state.U && result.used_mu==last(history).state.mu
+        for event in history
+            row=event.row
+            c=row.contour
+            @test c.side_order==8 && isfinite(c.side_bound)
+            @test abs(c.T+c.B+c.left+c.right-row.I)<1.e-10
+            @test abs(row.I-1)<=1.e-10 && row.I≈sum(event.out.profile)
+            @test isfinite(c.direct_I) && c.direct_L1>=0
+        end
+        function check_contour(out)
+            c=out.contour
+            @test size(c.left)==size(c.right)==(p.nz,p.nk)
+            @test c.profile==vec(sum(out.data.T+out.data.D+c.left+c.right;dims=2))
+            @test c.Q==sum(c.profile)
+            @test c.direct_rP==out.metrics.rP && c.direct_dU==out.metrics.dU
+            @test c.direct_mean==out.metrics.mean && c.side_order==8
+            direct=vec(sum(out.data.I;dims=2))
+            expected,G=LT._field_poisson(args.electrostatics,out.used.U,p.target_dimless,c.profile)
+            original,_=LT._field_poisson(args.electrostatics,out.used.U,p.target_dimless,direct)
+            @test c.direct_U==original && out.fresh.U==expected
+            @test c.rP==G.r_P && c.mean==G.mean && c.dU==G.delta_U
+        end
+        check_contour(result)
+        parent=(;result.fresh...,contour_store.get,order=2,options...)
+        @test_throws ArgumentError test(;restart=parent,options...,storage=rerun)
+        # Небольшая нетепловая доля не меняет Γ. Свободный шаг обязан
+        # сохранить её и отразить в D. Подстановка fΓ здесь была бы ошибкой.
+        cm[:fresh_p].+=.01cm[:fresh_n]
+        cm[:fresh_n].*=.99
+        unmodified=(;U=parent.U,mu=parent.mu,parent.get,order=2,options...)
+        base=test(;restart=unmodified,options...,storage=rerun)
+        co,readback=area_buffer(r,n,k,4)
+        free=test(;restart=parent,options...,storage=co,contour_charge=true)
+        check_contour(free)
+        @test free.used_mu==result.used_mu && free.used.U==result.fresh.U
+        @test free.metrics.roots==0 && free.metrics.kms>1.e-10
+        @test readback[:n]==cm[:fresh_n] && readback[:p]==cm[:fresh_p]
+        @test free.metrics==base.metrics && free.data==base.data && free.currents==base.currents
+        @test free.contour.direct_U==base.fresh.U && readback==actual
+        @test a==previous
+    end
     @test_throws ArgumentError mixed(;prepare_steps=3,prepare_history=2,prepare_metric=:root)
     @test_throws ArgumentError mixed(;prepare_steps=3,prepare_history=3,prepare_metric=:root,
         thermal_scattering=:real)

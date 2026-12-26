@@ -98,7 +98,7 @@ include("bdd_area_charge.jl")
 function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;
         limiter=:dyadic,area_refine=false,compare_refinement=false,prepare_steps=0,prepare_history=0,
         prepare_metric=:width,prepare_charge=false,kinetic_budget=nothing,prepare_constrained=false,
-        source_steps=0,source_history=0,source_budget=source_steps)
+        source_steps=0,source_history=0,source_budget=source_steps,contour_charge=false)
     width_mix isa Float64 && 0<width_mix<=1 &&
         (width_mix==1 || (mode===:neutral && hasproperty(raw,:get))) ||
         throw(ArgumentError("смешивание Γ требует повторной тепловой квадратуры"))
@@ -116,6 +116,17 @@ function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gau
         preparation=_width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,
             prepare_steps,prepare_history;prepare_metric,observe=get(store,:prepare,identity))
         raw=_width_seed(preparation.state,ctx.p,sub,kT,nodes,stencil,limiter)
+    end
+    if contour_charge
+        # После подготовки не подменять μ корнем грубой прямой оси.
+        # Прямые инжекции и обе кинетики считаются и на последнем входе
+        # подготовки, и на каждой последующей свободной подстановке.
+        sides=_bdd_contour_sides(ctx.p,sub,length(nodes),kT)
+        _area_repeat!(store,ctx,sub,raw,nodes,workers,rule,stencil;limiter,sides)
+        root=(;raw.U,raw.mu,roots=0)
+        direct=_area_return!(store,ctx,op,sub,kT,root,nodes,workers)
+        result=_bdd_contour_return(ctx,sub,kT,direct,sides,workers)
+        return prepare_steps>0 ? (;result...,preparation) : result
     end
     if area_refine
         mode===:neutral && rule===:midpoint && width_mix==1. && order==2raw.order ||

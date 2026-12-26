@@ -101,7 +101,7 @@ function _width_limit!(Z,W,D,F,kind)
     return limited
 end
 
-function _width_dispersion!(R,W,plan,r,workers)
+function _width_dispersion!(R,W,plan,r,workers;contour=nothing)
     (;K,n,diff,forward,backward)=plan
     nk=size(W,3)
     size(W)==size(R)==(n,r*(r+1)÷2,nk) || throw(DimensionMismatch("полоса Γ"))
@@ -111,21 +111,33 @@ function _width_dispersion!(R,W,plan,r,workers)
         X=zeros(2n)
         Y=zeros(ComplexF64,n+1)
         Z=similar(Y)
+        acc=isnothing(contour) ? () : (similar(Y),similar(Y))
         coeff=zeros(r,r)
         for k in lo:hi
             block=view(W,:,:,k)
             _width_derivatives!(D,F,block,diff)
             limited[k]=_width_limit!(coeff,block,D,F,plan.kind)
-            for a in axes(W,2)
+            isnothing(contour) || _bdd_contour_triangle!(contour.sides,block,D,F,k)
+            a=0
+            for col in 1:r,row in 1:col
+                a+=1
                 fill!(Z,0.)
+                for C in acc
+                    fill!(C,0.)
+                end
                 fill!(view(X,n+1:2n),0.)
                 for (j,T) in enumerate((block,D,F))
                     @views X[1:n].=T[:,a]
                     mul!(Y,forward,X)
                     @views Z.+=Y.*K[:,j]
+                    for (l,C) in enumerate(acc)
+                        @views C.+=Y.*contour.fft[:,j,l]
+                    end
                 end
                 mul!(X,backward,Z)
                 @views R[:,a,k].=X[1:n]
+                isnothing(contour) || _width_contour_column!(contour.upper,k,row,col,
+                    X,backward,acc,contour.q)
             end
         end
     end

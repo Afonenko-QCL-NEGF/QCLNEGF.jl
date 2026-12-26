@@ -107,14 +107,17 @@ function _width_action!(ctx,op,buf,state,trial,workers;observe=identity)
     R=trial
     Base.mightalias(R,state.width) && throw(ArgumentError("совпали буферы Γ"))
     fill!(M,0.)
-    limit=_width_dispersion!(R,state.width,disp,p.r,workers)
+    contour=get(buf,:contour,nothing)
+    limit=_width_dispersion!(R,state.width,disp,p.r,workers;contour)
     observe((;stage=:dispersion,limited=sum(limit)))
+    hi=isnothing(contour) ? nothing : _width_contour_sample(ctx,buf,state,workers)
     check=0.
     for j in 1:q
         check=max(check,_width_source_pass!(ctx,buf,state,R,j,workers))
         observe((;stage=:dyson,j,check))
     end
-    (;mu,profile)=_field_frozen_mu(M,energy,kT)
+    root=isnothing(hi) ? _field_frozen_mu(M,energy,kT) : _width_contour_root(p,buf,hi,state.mu)
+    (;mu,profile)=root
     U,G=_field_poisson(el,state.U,p.target_dimless,profile)
     psd=Inf
     for j in 1:q
@@ -124,7 +127,8 @@ function _width_action!(ctx,op,buf,state,trial,workers;observe=identity)
         observe((;stage=:scatter,j,psd,check))
     end
     residual=_width_norm(R,state.width,p)
-    return (;mu,U,profile,G,residual,psd,check,limited=sum(limit))
+    out=(;mu,U,profile,G,residual,psd,check,limited=sum(limit))
+    return isnothing(hi) ? out : (;out...,root.held,root.contour)
 end
 
 # Смешивать можно только при подготовке. Сумма инжекций Γ положительна,
