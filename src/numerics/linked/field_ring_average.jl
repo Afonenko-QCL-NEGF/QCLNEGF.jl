@@ -45,7 +45,7 @@ function _field_add_ring!(acc,part,weight)
     return acc
 end
 
-function _field_ring_pair(ctx,rule,X;observe=nothing,fit=false)
+function _field_ring_pair(ctx,rule,X;observe=nothing,fit=false,upper=X.h,complete_upper=false)
     (;basis,w,workers) = ctx
     S = _field_full_sigma(X)
     sources = _field_sources(X,w)
@@ -54,7 +54,8 @@ function _field_ring_pair(ctx,rule,X;observe=nothing,fit=false)
         c = rule.blocks[index]
         # Не захватывать переменные аккумулятора из внешнего блока.
         lnode = _field_chain(c,basis,w.lower,S,X.U,w.step,w.stride,workers;sources,fit,shared_contacts)
-        hnode = _field_chain(c,basis,w.upper,X.h,X.U,w.step,w.stride,workers;shared_contacts)
+        hnode = _field_chain(c,basis,w.upper,upper,X.U,w.step,w.stride,workers;
+            shared_contacts,complete_upper)
         isnothing(observe) || observe(index,lnode,hnode)
         return lnode,hnode
     end

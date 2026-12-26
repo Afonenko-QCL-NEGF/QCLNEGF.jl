@@ -41,10 +41,11 @@ end
 """
     linked_bdd_replay(p, chain, thermal, lower; thermal_energy, phonon_energy,
         electrostatics, stride, mode=:step, state=nothing, radial_order=0,
-        drive_boundary=:window_paired, ...)
+        drive_boundary=:window_paired, cell_continuation=:native, ...)
 
 Воспроизведение сохранённого состояния без подготовки и переноса заряда.
-Для `:step`, `:dyson` и `:integrate` требуется вход `state` с r, n, p, h, U.
+При `cell_continuation=:native` для `:step`, `:dyson` и `:integrate`
+требуется вход `state` с r, n, p, h, U.
 `:poisson` решает уравнение для явного `profile` в долях донорного листа.
 `:feedback` проверяет нулевую опору и пять подстановок, ничего не передавая
 в поле. Наблюдатели `spectrum` и `observe_step` читают текущие матрицы
@@ -61,6 +62,29 @@ end
 подстановки остаются парные коллизии и соответствующая им дисперсия.
 По умолчанию сохраняется `:window_paired` с отдельными окнами.
 
+Для прямого `:step` без замены оператора, кеша и `measure` можно задать
+`cell_continuation=:full`. Первый вход `state=(;n,p,U)` содержит эрмитовы
+инжекции в E₀ типа `Array{ComplexF64,4}` (ранг × ранг × энергия × кольцо)
+и потенциал в E₀ типа `Vector{Float64}`. Обе линии пересобираются по
+Σ(z)=∫Γ(t)dt/[2π(z−t)], где Γ=n+p постоянна на ячейке и равна нулю
+за краем. На нижней линии источники и дисперсия остаются в рабочем окне.
+На верхней линии `cell.upper` в E₀ хранит также D внешних значений
+с каждой стороны, D=`cell.depth`. Для `:full` это запас под фононные
+сдвиги плюс |сдвиг периода|·(число периодов ÷ 2). Контроли `:pad` и
+`:cut` берут только фононный запас и D=0 соответственно. За границей
+массива у контролей подставляется ноль. `cell.green` в 1/E₀ содержит G
+на верхней линии с фононным запасом при любом из трёх вариантов.
+
+Во всех трёх вариантах `profile` и `fresh.U` определены по прямому
+числу. Для контурной плотности `charge.profile` решение Пуассона
+сохранено в `complement`. Сырые `fresh.r`, `fresh.h` остаются в результате.
+В `cell.h` отдельно вычислена верхняя линия от свежих инжекций на
+центрах. В `cell.h_relative` дана относительная разность с `fresh.h` по
+норме с весами колец, в `cell.h_maximum` — наибольшая разность по модулю
+в E₀. Для следующего шага передайте `state=result.restart` целиком на
+том же физическом входе и в том же режиме. Массивы рестарта совпадают
+с `fresh.n`, `fresh.p` и `fresh.U`. Их изменение нарушает контрольную сумму.
+
 Для `:step` по умолчанию выполняется прямое вычисление. При явном
 `cache=LinkedBDDReplayCache(...)` нужны `tolerances` в виде непустого
 именованного кортежа численных допусков. Они определяют применимость
@@ -72,7 +96,8 @@ function linked_bdd_replay(p::LinkedProblem,chain,thermal,lower;
         workers=Threads.nthreads(:default),mode=:step,state=nothing,profile=nothing,
         operator=nothing,observe=identity,observe_step=identity,spectrum=nothing,
         measure=nothing,cache=nothing,tolerances=(;),observe_cache=identity,radial_order=0,
-        drive_boundary=:window_paired)
+        drive_boundary=:window_paired,cell_continuation=:native)
+    cells = _bdd_cell_control(cell_continuation,mode,state,cache,operator,measure)
     shared_contacts = drive_boundary===:shared_paired
     (drive_boundary===:window_paired || (shared_contacts && isnothing(cache) &&
         isnothing(operator) && mode in (:step,:dyson,:integrate))) ||
@@ -121,9 +146,12 @@ function linked_bdd_replay(p::LinkedProblem,chain,thermal,lower;
     end
     radial = _field_ring_plan(ctx,electrostatics.grids,radial_order)
     if mode===:step
-        result = _bdd_replay_step(ctx,state,electrostatics,operator,measure;radial)
+        result = cells ? _bdd_cell_replay(ctx,electrostatics,kT,Ω,grid,radial,
+            drive_boundary,cell_continuation,state) :
+            _bdd_replay_step(ctx,state,electrostatics,operator,measure;radial)
         observe_cache((;method=:direct,reason=:disabled,hit=false,key="",required_bytes=0,
             max_bytes=0,block_size=64))
+        cells && return result
         return marked(isnothing(radial) ? result : (;result...,radial_order))
     end
     _field_check_input(ctx,state)

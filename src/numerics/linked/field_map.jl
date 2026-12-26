@@ -246,13 +246,14 @@ function _field_free_checks(ctx,used,fresh,data,test)
         spectral_error_by_ring=_field_spectrum(ctx.p,w,test.green))
 end
 
-function _field_map_lines(ctx,X;fit=false,monitor=false)
+function _field_map_lines(ctx,X;fit=false,monitor=false,upper=X.h,complete_upper=false)
     (;p,chain,basis,w,workers) = ctx
     S = _field_full_sigma(X)
     shared_contacts = _field_shared(ctx)
     lo = _field_chain(chain,basis,w.lower,S,X.U,w.step,w.stride,workers;
         sources=_field_sources(X,w),fit,monitor,shared_contacts)
-    hi = _field_chain(chain,basis,w.upper,X.h,X.U,w.step,w.stride,workers;monitor,shared_contacts)
+    hi = _field_chain(chain,basis,w.upper,upper,X.U,w.step,w.stride,workers;
+        monitor,shared_contacts,complete_upper)
     return (;lo,hi)
 end
 

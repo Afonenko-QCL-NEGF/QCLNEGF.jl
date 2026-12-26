@@ -3,6 +3,7 @@ include("../support/common.jl")
 import QCLNEGF.LinkedTransport as LT
 include("../support/field_la_reference.jl")
 include("../support/bdd_replay_cache.jl")
+include("../support/bdd_cell_replay.jl")
 include("../support/bdd_area.jl")
 
 function equilibrium_case()
@@ -175,6 +176,7 @@ end
         ctx = LT._field_context(p,centred,check,op,direct.rule,thermal_energy,0,
             direct.lower.used,h,2)
         X = LT._field_initial(direct.lower.used,h,check.potential,ctx.w)
+        bdd_cell_replay_tests(p,chain,args,check,direct.lower,X,direct.rule,direct.shift)
         base = LT._field_map(ctx,X,electrostatics)
         @testset "Фактический вход до подготовки" begin
             e=only(starts)

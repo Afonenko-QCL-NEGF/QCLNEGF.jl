@@ -415,10 +415,18 @@ function _field_chain_values!(ws,c,cache,chain,z,S,k,pad,stride,rows,out,src,tra
     return nothing
 end
 
+# Для полной верхней линии длина массива Σ совпадает с длиной кэша
+# торцов. Его индекс l=e+offset покрывает и оба последних обращения.
+function _field_upper_span(m,stride,periods)
+    return Base.checked_add(m,Base.checked_mul(abs(stride),periods-1))
+end
+
 function _field_chain(chain,basis,z,S,U,step,stride,workers;
-        sources=nothing,fit=false,projected_only=false,monitor=false,shared_contacts=false)
+        sources=nothing,fit=false,projected_only=false,monitor=false,shared_contacts=false,
+        complete_upper=false)
     r,nz,nk,m,n = basis.r,size(chain.frame,1),size(chain.diagonal,2),length(z),size(S,3)
-    iseven(m-n) && m>=n>0 && length(U)==nz && size(S)==(r,r,n,nk) ||
+    complete_upper isa Bool || throw(ArgumentError("неверный режим верхней линии"))
+    iseven(m-n) && m>0 && n>0 && (complete_upper || m>=n) && length(U)==nz && size(S)==(r,r,n,nk) ||
         throw(DimensionMismatch("несогласованные матрицы периода БДД"))
     tol = 128eps(Float64)*max(1.,maximum(abs,z))
     stride isa Int && -m<=stride<=m && isfinite(step) && step>0 &&
@@ -427,6 +435,14 @@ function _field_chain(chain,basis,z,S,U,step,stride,workers;
         throw(ArgumentError("неверная сдвинутая сетка БДД"))
     shared_contacts isa Bool && !(shared_contacts && stride!=0 && monitor) ||
         throw(ArgumentError("неверный режим общих границ БДД"))
+    if complete_upper
+        n==_field_upper_span(m,stride,chain.periods) ||
+            throw(DimensionMismatch("полная верхняя линия должна покрывать кэш торцов"))
+        y = imag(first(z))
+        y>0 && all(t->imag(t)==y,z) && isnothing(sources) && !fit && !monitor &&
+            all(isfinite,S) || throw(ArgumentError("требуется верхняя линия без источников"))
+    end
+    # Отрицательный pad допустим только без источников, когда l=e-pad.
     pad = (m-n)÷2
     nkin = isnothing(sources) ? 0 : fit ? 4 : 2
     if nkin>0
