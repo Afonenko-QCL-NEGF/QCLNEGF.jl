@@ -2,6 +2,13 @@
 # дисперсиями. На той же сетке измеряем I(Y) и два отклика. В нуле
 # оба столбца равны f(1-f)Γ. При конечном поле используем тот столбец,
 # который можно вычесть из соответствующей инжекции без потери знака.
+function _area_constraint_control(enabled,driven,verify,boundary,charge,kinetic,limiter)
+    enabled isa Bool && (!enabled || (driven && verify && boundary===:shared_paired &&
+        !charge && !kinetic && limiter===:continuous)) ||
+        throw(ArgumentError("совместный шаг требует общей цепи, парных переходов и непрерывной интерполяции"))
+    return nothing
+end
+
 function _area_charge_columns(rows,weights)
     length(rows)==length(weights)>0 && all(>(0),weights) && abs(sum(weights)-1.)<=64eps() ||
         throw(ArgumentError("неверная мера ограничения прямого числа"))
@@ -95,4 +102,18 @@ function _area_constrained!(store,ctx,op,sub,kT,root,nodes,workers)
         raw_width=maximum(s->s.raw_width,samples),width_change=maximum(s->s.width,rows),
         input_n=maximum(s->s.rn,rows),input_p=maximum(s->s.rp,rows))
     return (;after,info,samples)
+end
+
+# Пробу сравниваем с обычным этапом формирования выходных данных.
+# Этот этап заново решает обе кинетики и Пуассон от записанных X.
+function _area_constraint_report(probe,result)
+    (;after,info,samples) = probe
+    m = after.metrics
+    all(k->abs(result.metrics[k]-m[k])<=1.e-10,(:I,:H,:L1,:wn,:wp,:width,:rP,:dU,:psd)) &&
+        abs(result.metrics.I-1.)<=1.e-10 && result.metrics.psd>=-1.e-10 &&
+        norm(vec(sum(result.data.I;dims=2))-after.profile,1)<=1.e-10 &&
+        maximum(abs,result.fresh.U-after.U)<=1.e-10 &&
+        maximum(abs,result.currents.current-after.currents.current)<=1.e-8 ||
+        error("не воспроизведён совместный шаг с прямым числом")
+    return (;info...,m.rhs,m.signed,m.max_trace,positions=samples)
 end

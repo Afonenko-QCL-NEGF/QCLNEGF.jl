@@ -73,8 +73,28 @@ function constrained_case(sign,number)
     @test repeat.metrics.wp≈after.metrics.wp
     @test repeat.fresh.U≈after.U
     @test repeat.currents.current≈after.currents.current
+    report = LT._area_constraint_report(probe,repeat)
+    @test report.positions==probe.samples && report.key==info.key
+    @test report.signed≈report.lambda*report.scale atol=1.e-13
+    @test report.input_n==info.input_n && report.input_p==info.input_p
+    changed = (;repeat...,metrics=(;repeat.metrics...,I=repeat.metrics.I+1.e-6))
+    @test_throws ErrorException LT._area_constraint_report(probe,changed)
+    changed = (;repeat...,fresh=(;repeat.fresh...,U=repeat.fresh.U.+1.e-6))
+    @test_throws ErrorException LT._area_constraint_report(probe,changed)
+    changed = (;repeat...,currents=(;repeat.currents...,current=repeat.currents.current.+1.e-4))
+    @test_throws ErrorException LT._area_constraint_report(probe,changed)
     @test_throws ArgumentError LT._area_constrained!(store,(;ctx...,drive_boundary=:window),
         op,sub,kT,root,nodes,1)
+end
+
+@testset "Режим совместного шага" begin
+    check = LT._area_constraint_control
+    args = (true,true,true,:shared_paired,false,false,:continuous)
+    @test isnothing(check(args...))
+    @test isnothing(check(false,false,false,:window,false,false,:dyadic))
+    for (i,bad) in enumerate((1,false,false,:shared,true,true,:dyadic))
+        @test_throws ArgumentError check(Base.setindex(args,bad,i)...)
+    end
 end
 
 @testset "Полный след до и после ограничения" begin

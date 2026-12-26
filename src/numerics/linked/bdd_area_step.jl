@@ -97,7 +97,7 @@ include("bdd_area_charge.jl")
 
 function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gauss,stencil=5,width_mix=1.;
         limiter=:dyadic,area_refine=false,compare_refinement=false,prepare_steps=0,prepare_history=0,
-        prepare_metric=:width,prepare_charge=false,kinetic_budget=nothing)
+        prepare_metric=:width,prepare_charge=false,kinetic_budget=nothing,prepare_constrained=false)
     width_mix isa Float64 && 0<width_mix<=1 &&
         (width_mix==1 || (mode===:neutral && hasproperty(raw,:get))) ||
         throw(ArgumentError("смешивание Γ требует повторной тепловой квадратуры"))
@@ -131,6 +131,12 @@ function _bdd_area_step!(store,ctx,op,base,kT,raw,m,order,mode,workers,rule=:gau
     end
     root=mode===:neutral ? _area_neutral(ctx,sub,kT,store,raw,nodes,workers) :
         (;raw.U,raw.mu,roots=0)
+    if prepare_constrained
+        probe=_area_constrained!(store,ctx,op,sub,kT,root,nodes,workers)
+        result=_area_return!(store,ctx,op,sub,kT,root,nodes,workers)
+        constrained=_area_constraint_report(probe,result)
+        return (;result...,transfer=(;result.transfer...,correction=true,constrained))
+    end
     charge=prepare_charge ? _area_charge!(store,ctx,op,sub,kT,root,nodes,workers) : nothing
     kinetic=isnothing(kinetic_budget) ? nothing :
         _area_kinetic!(store,ctx,op,sub,kT,root,nodes,workers,kinetic_budget)
