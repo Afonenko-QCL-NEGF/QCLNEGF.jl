@@ -201,6 +201,8 @@ include("modular_offgrid_line.jl")
 include("modular_offgrid_scatter.jl")
 include("modular_offgrid.jl")
 include("modular_offgrid_control.jl")
+include("modular_subcells.jl")
+export linked_modular_subcell_control
 include("modular_fill_start.jl")
 include("modular_fill_group.jl")
 include("modular_anderson_plan.jl")
