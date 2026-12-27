@@ -128,7 +128,7 @@ end
 """
     linked_modular_step(problem, used; audit=true, check_pairs=false,
         quadrature=:centres,cell_level=4,guard_order=8,accelerator=:none,cell_rule=:fejer2,
-        radial_rule=:original,radial_order=8,radial_nodes=256,radial_rank=256)
+        radial_rule=:original,radial_order=8,radial_nodes=256,radial_rank=256,radial_inertia=false)
 
 Одна прямая подстановка. Обе инжекции из `used` участвуют независимо.
 Возвращаются измеренные G,L,P, прямые токи и профиль, новая пара источников
@@ -144,9 +144,9 @@ end
 function linked_modular_step(q,used;audit::Bool=true,check_pairs::Bool=false,
         quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,accelerator::Symbol=:none,
         cell_rule::Symbol=:fejer2,radial_rule::Symbol=:original,
-        radial_order::Int=8,radial_nodes::Int=256,radial_rank::Int=256)
+        radial_order::Int=8,radial_nodes::Int=256,radial_rank::Int=256,radial_inertia::Bool=false)
     plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule)
-    radial = _modular_radial_selection(q,radial_rule,radial_order,radial_nodes,radial_rank,plan,accelerator)
+    radial = _modular_radial_selection(q,radial_rule,radial_order,radial_nodes,radial_rank,plan,accelerator,radial_inertia)
     !isnothing(radial) && return _modular_radial_quadrature(q,used,radial;check_pairs)
     if !isnothing(plan)
         _modular_validate_state(q,used)
