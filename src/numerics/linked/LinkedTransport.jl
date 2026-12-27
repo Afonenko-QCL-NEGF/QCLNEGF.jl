@@ -214,5 +214,6 @@ include("modular_diagonal_newton.jl")
 include("modular_offset.jl")
 include("modular_cell_phase.jl")
 include("modular_cell_probe.jl")
+include("modular_cell_guard.jl")
 
 end
