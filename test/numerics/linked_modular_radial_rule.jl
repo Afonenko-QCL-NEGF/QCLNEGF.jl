@@ -76,14 +76,34 @@ end
 end
 
 @testset "Разбиение, вещественный внешний полюс и бюджет" begin
+    panel_summary(r) = (;r.mode,r.reason,nodes=length(r.nodes),panels=length(r.panels),
+        rational=count(p->!isempty(p.poles),r.panels),r.check)
+    # 9540. Отбор повторяют после каждого разбиения. Для восьми широких
+    # линий контроль хвостов приводит к панелям, где все полюса уже вне
+    # местного эллипса. Составной GL обязан разрешить каждую линию.
     poles = [.1,.15,.2,.25,.75,.8,.85,.9] .+ .04im
     r = LT._modular_radial_rule(0,1,poles;order=8,complete=true)
+    @info "Широкие линии после разбиения" rule=panel_summary(r)
     check_measure(r,0.,1.,8)
-    @test r.mode===:rational && length(r.panels)>1 && length(r.nodes)<=256
+    @test (r.mode,r.reason)==(:gauss,:no_poles)
+    @test length(r.panels)>1 && length(r.nodes)<=256
+    @test all(abs(z-p.lo)+abs(z-p.hi)>1.45*(p.hi-p.lo) for z in poles,p in r.panels)
     for z in poles
         @test sum(r.weights./abs2.(z .- r.nodes))≈real(mean_k(z,z,0.,1.)) rtol=2.e-9
     end
+    # Внешний вещественный полюс заставляет разделить [0,1] пополам.
+    # Узкая линия на стыке должна войти в знаменатели с обеих сторон.
     c = 1.01
+    peak = .5+.001im
+    mixed = LT._modular_radial_rule(0,1,[peak,c];order=8,complete=true)
+    @info "Узкая линия на стыке" rule=panel_summary(mixed)
+    check_measure(mixed,0.,1.,8)
+    @test (mixed.mode,mixed.reason)==(:rational,:ok)
+    @test length(mixed.panels)>1 && length(mixed.nodes)<=256
+    @test any(p->p.hi==.5 && p.poles==[peak],mixed.panels)
+    @test any(p->p.lo==.5 && p.poles==[peak],mixed.panels)
+    @test sum(mixed.weights./abs2.(peak .- mixed.nodes))≈real(mean_k(peak,peak,0.,1.)) rtol=2.e-9
+    @test sum(mixed.weights./(c .- mixed.nodes).^2)≈inv(c*(c-1)) rtol=2.e-9
     external = LT._modular_radial_rule(0,1,[c];order=8,complete=true)
     check_measure(external,0.,1.,8)
     @test (external.mode,external.reason)==(:gauss,:no_poles) && length(external.panels)>1
