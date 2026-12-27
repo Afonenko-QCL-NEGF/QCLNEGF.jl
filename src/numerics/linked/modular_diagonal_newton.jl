@@ -280,8 +280,12 @@ function _modular_diagonal_newton(q,x;budget::Int=1042,outer::Int=24,krylov::Int
                     continue
                 end
                 test = _modular_newton_merit(next)
-                improved = test<previous && (test<=(1-1.e-4*a)*previous || test<=1.e-11)
-                push!(attempts,(;alpha=a,accepted=improved,valid=true,correction...,
+                # После ограничения знака может исчезнуть вся заполненная
+                # линия. Даже уменьшив максимум невязок, такая проба
+                # уничтожает направление числа следующего шага (9405).
+                measurable = next.I>0 && isfinite(inv(next.I))
+                improved = measurable && test<previous && (test<=(1-1.e-4*a)*previous || test<=1.e-11)
+                push!(attempts,(;alpha=a,accepted=improved,valid=true,measurable,correction...,
                     calls=f_calls+jv[],merit=test,number_growth=abs(next.I-1.)-number,metrics=next))
                 if improved
                     x,F,m,merit,alpha = trial,Fnext,next,test,a

@@ -123,12 +123,15 @@ end
                 t.valid || continue
                 @test t.merit==LT._modular_newton_merit(t.metrics)
                 @test t.merit>=abs(1-t.metrics.I)
+                @test t.measurable==(t.metrics.I>0 && isfinite(inv(t.metrics.I)))
+                @test !t.accepted || t.measurable
                 t.accepted && @test t.merit<row.previous
             end
         end
         # Невязки относятся к возвращённому входу, не к F от него.
         _,m = LT._modular_damped(q,out.state,out.state.n)
         @test m==out.metrics
+        @test m.I>0 && isfinite(inv(m.I))
         @test out.merit==LT._modular_newton_merit(m)
         if iszero(out.accepted)
             @test out.state===x
