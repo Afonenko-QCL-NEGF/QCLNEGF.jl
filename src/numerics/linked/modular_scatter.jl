@@ -114,7 +114,7 @@ function _modular_budget(axes,mode,nshift,workers,max_bytes)
         (mode.lo || mode.impurity || mode.ifr ? 6z^2 : 0))
     need = kernels+scratch
     need<=max_bytes || throw(ArgumentError("для основных массивов ядер нужно $need байт при лимите $max_bytes"))
-    return nothing
+    return need
 end
 
 @inline function _modular_add!(dest,block,α)

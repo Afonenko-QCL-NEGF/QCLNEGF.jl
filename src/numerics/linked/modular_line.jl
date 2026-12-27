@@ -22,7 +22,14 @@ end
 и знаки связей. Лимит относится к сборке и одному вызову
 [`linked_modular_green`](@ref), без переданных входов и состояния среды.
 """
-function linked_modular_line(chain,en,step,shift; modes::Int=0,periods::Int=chain.periods,
+function linked_modular_line(chain,en,step,shift;kwargs...)
+    layout,options = _modular_line_layout(chain,en,step,shift;kwargs...)
+    build = layout.backend===:band ? linked_modular_band_space : linked_modular_space
+    spaces = [build(chain;option...) for option in options]
+    return (;layout...,spaces)
+end
+
+function _modular_line_layout(chain,en,step,shift; modes::Int=0,periods::Int=chain.periods,
         phases::Int=17,tails=nothing,nested::Int=5,backend::Symbol=:band,
         margin::Int=0,workers::Int=1,max_bytes::Int=1<<30)
     N = length(en)
@@ -51,13 +58,11 @@ function linked_modular_line(chain,en,step,shift; modes::Int=0,periods::Int=chai
         slots*(buffers + maximum(b.required_bytes for b in plans))
     required_bytes<=max_bytes ||
         throw(ArgumentError("срезы цепи требуют $required_bytes байт при бюджете $max_bytes"))
-    build = backend===:band ? linked_modular_band_space : linked_modular_space
-    spaces = [build(chain;options(c)...) for c in counts]
     z = [1<=i<=N ? Float64(en[i]) : Float64(first(en)+(i-1)*step) for i in 1-margin:N+margin]
     all(isfinite,z) && isfinite(step*shift) ||
         throw(ArgumentError("переполнение энергии в цепи"))
     return (;N,M,nz,nk,d,h,slots,z,step=Float64(step),shift,voltage=Float64(step*shift),
-        margin,counts,spaces,backend,required_bytes=Int(required_bytes),max_bytes)
+        margin,counts,backend,required_bytes=Int(required_bytes),max_bytes),options.(counts)
 end
 
 @views function _modular_class_sources(line,space,origin,k,sigma,n,p,pad)

@@ -197,5 +197,6 @@ include("modular_power.jl")
 include("modular_line.jl")
 include("modular_problem.jl")
 include("modular_step.jl")
+include("modular_iteration.jl")
 
 end

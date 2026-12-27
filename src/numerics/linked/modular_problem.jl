@@ -130,3 +130,45 @@ function linked_modular_seed(problem;width::Real,mu::Real=0.,potential=nothing)
     end
     return (;n,p,U,mu=Float64(mu))
 end
+
+export linked_modular_plan
+
+"""
+    linked_modular_plan(p,n,s,g,model; shift,periods,max_bytes, ...)
+
+Проверить размеры и оценить хранение численных массивов до сборки
+матричных элементов. Оценка не включает JIT, размеры входных файлов,
+диагностические журналы и отложенные освобождения Julia.
+"""
+function linked_modular_plan(p,n,s,g,model;shift::Int,periods::Int,
+        max_bytes::Int,workers::Int=1,backend::Symbol=:band,dispersion::Symbol=:causal,
+        phases::Int=17,tails=nothing,history::Int=0,roughness::Symbol=:exponential,
+        lo_longitudinal::Symbol=:continuum,la_options::NamedTuple=(;),
+        projection_tolerance::Real=1.e-3)
+    nz,ne,nk = length(g.x),length(g.ε),length(g.κ)
+    iszero(p.F_bias) && p.Tᴸ==p.Tᴸᴼ && workers>0 && max_bytes>0 &&
+        -ne<shift<ne && periods>=3 && isodd(periods) && 0<=history<=24 &&
+        dispersion in (:causal,:truncated) && roughness in (:gaussian,:exponential) &&
+        lo_longitudinal in (:axis,:continuum) && 0<=projection_tolerance<1 ||
+        throw(ArgumentError("неверный план модульной точки"))
+    options = _modular_choice(model,nk)
+    (;lo,la,impurity,alloy,ifr,covariance,lo_groups,other_groups) = options.options
+    kT = ustrip(u"J",CODATA.kᴮ*p.Tᴸ)/s.E₀_J
+    phonon = lo ? N.scaled_value(p.ħωᴸᴼ,s,:energy) : nothing
+    axes = _modular_axes(g.x,g.wˣ,g.κ,g.ε,g.wᵏ,kT,phonon)
+    choices = _modular_modes(axes,lo,la,impurity,alloy,ifr,covariance,lo_groups,other_groups)
+    channels = 1+Int(lo)+Int(impurity)+Int(alloy)+Int(ifr)
+    pad = dispersion===:causal ? Base.checked_mul(periods÷2,abs(shift)) : 0
+    sizeplan = _modular_storage(nz,ne,nk,pad,channels,history)
+    a = _la_parameters(p,s,axes.step,get(la_options,:cutoff,19u"meV"))
+    kernel = _modular_budget(axes,choices,a.shifts+1,workers,max_bytes)
+    dims = (;diagonal=reshape(1:Base.checked_mul(nz,nk),nz,nk),periods)
+    layout,_ = _modular_line_layout(dims,g.ε,axes.step,shift;modes=options.modes,periods,
+        phases,tails,workers,backend,max_bytes)
+    geometry = 16big(nz)^2*(2big(n.P_basis)+1)^2*12 + 64big(nz)*length(g.qᶻ)
+    bytes = sizeplan.bytes+layout.required_bytes+kernel+geometry+2^20
+    bytes<=max_bytes || throw(ArgumentError("для основных массивов точки нужно $bytes байт"))
+    return (;nz,nk,ne,shift,voltage=layout.voltage,step=axes.step,periods,modes=options.modes,
+        matrix=Int(sizeplan.matrix),chain_bytes=layout.required_bytes,classes=layout.d,
+        lengths=layout.counts,kernel_bytes=Int(kernel),history,pad,required_bytes=Int(bytes))
+end
