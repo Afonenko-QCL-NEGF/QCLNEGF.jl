@@ -220,5 +220,7 @@ include("modular_cell_coverage.jl")
 include("modular_cell_collect.jl")
 include("modular_cell_integral.jl")
 include("modular_cell_iteration.jl")
+include("modular_cell_diagonal_green.jl")
+include("modular_cell_diagonal_node.jl")
 
 end
