@@ -61,7 +61,7 @@ function _modular_band_population(space,chosen,key,j,cols,R)
     return (;local_block,density,flow)
 end
 
-function _modular_band_output(space,m,ops,H0,chosen,voltage,residual)
+function _modular_band_output(space,m,ops,H0,chosen,voltage,residual,positive=nothing)
     (;nz,offsets,geometry) = space
     j = m-first(offsets)+1
     coordinate = ops isa _ModularBandCoordinates
@@ -76,8 +76,11 @@ function _modular_band_output(space,m,ops,H0,chosen,voltage,residual)
         return (;data...,L=nothing,P=nothing,A=nothing,density=nothing,density_p=nothing,
             flow=nothing,flow_p=nothing,current=nothing,jump=nothing,balance=nothing)
     end
-    population(key) = coordinate ? _modular_coordinate_population(space,chosen,key,j) :
-        _modular_band_population(space,chosen,key,j,cols,R)
+    function population(key)
+        coordinate && return _modular_coordinate_population(space,chosen,key,j)
+        isnothing(positive) || return _modular_positive_population(positive,key,j)
+        return _modular_band_population(space,chosen,key,j,cols,R)
+    end
     occupied = population(:n)
     empty = population(:p)
     L,P = occupied.local_block,empty.local_block
@@ -118,6 +121,11 @@ end
 опоры R нет. Поле `residual` измеряет максимальную нормированную ошибку
 диагональных блоков тождества B G=I. При вырожденном промежуточном
 блоке требуется прямое обращение на том же окне.
+
+В раме Ванье для неотрицательных диагональных инжекций в физических
+координатах L и P складываются через амплитуды источников. Рекурсия
+вычисляет один и тот же шов для обоих направлений. Два независимых
+выражения баланса по выбранным блокам по-прежнему проверяют результат.
 """
 function linked_modular_band_resolvent(space,k,energy,U,voltage,sigma,n=nothing,p=nothing;
         frame=nothing,centres=nothing,balance::Bool=false)
@@ -145,6 +153,8 @@ function linked_modular_band_resolvent(space,k,energy,U,voltage,sigma,n=nothing,
     ops = _modular_band_operators(space,energy,H,sigma,n,p,frame,balance)
     chosen = _modular_band_selected(ops)
     residual = _modular_band_residual(ops,chosen)
-    output(m) = _modular_band_output(space,m,ops,H,chosen,voltage,residual)
+    positive = !iszero(space.plan.modes) && _modular_positive_sources(n,p,frame) ?
+        _modular_band_positive(space,ops,chosen,n,p,frame) : nothing
+    output(m) = _modular_band_output(space,m,ops,H,chosen,voltage,residual,positive)
     return isnothing(centres) ? output(0) : map(output,centres)
 end

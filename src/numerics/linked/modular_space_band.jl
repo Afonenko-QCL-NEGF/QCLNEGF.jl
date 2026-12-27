@@ -27,7 +27,7 @@ function linked_modular_band_plan(chain; modes::Int=0,periods::Int=chain.periods
     geometry = z*(nk+12)+z*width*(2big(tails)+1)
     bloch = iszero(modes) ? 0 : 3z*width*p.phases+20z^2
     step = 14packed+40b^2+10b*z+12(z+2)^2+6(z+2)^2*periods
-    required_bytes = sizeof(ComplexF64)*(geometry+max(bloch,step))
+    required_bytes = sizeof(ComplexF64)*(geometry+max(bloch,step))+_modular_positive_bytes(p,nz)
     return (;p...,span,block,count,required_bytes,fits=required_bytes<=max_bytes)
 end
 
@@ -150,6 +150,7 @@ end
 
 include("modular_space_band_inverse.jl")
 include("modular_space_band_coordinates.jl")
+include("modular_space_band_positive.jl")
 include("modular_space_band_step.jl")
 
 # Отдельный случай выбранного обращения для метрики без источников.
