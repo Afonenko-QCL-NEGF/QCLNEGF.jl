@@ -55,13 +55,28 @@ function _contour_regular(G,μ,omega,moment,z)
     r==c || throw(DimensionMismatch("ожидались квадратные матрицы G"))
     nw==length(omega)==length(moment) || throw(DimensionMismatch("частоты Мацубары"))
     A = [moment[j]/(2*(e-μ-im*omega[j])) for j in 1:nw, e in z]
-    B = [moment[j]/(2*(e-μ+im*omega[j])) for j in 1:nw, e in z]
+    real_line = all(isreal,z)
+    B = real_line ? nothing : [moment[j]/(2*(e-μ+im*omega[j])) for j in 1:nw, e in z]
     H = Array{ComplexF64}(undef,r,r,length(z),nk)
-    negative = Array{ComplexF64}(undef,r,r,nw)
+    negative = real_line ? nothing : Array{ComplexF64}(undef,r,r,nw)
     for k in 1:nk
         X = reshape(view(G,:,:,:,k),r*r,nw)
         Y = reshape(view(H,:,:,:,k),r*r,length(z))
         mul!(Y,X,A)
+        # На действительной оси B = conj(A), и вклад второй ветви
+        # в точности равен Y†. Складываем пару в таком виде, чтобы
+        # антиэрмитово округление не стало источником ширины в хвосте.
+        # Мнимые недиагональные элементы для комплексного H сохраняются.
+        if real_line
+            for e in eachindex(z),j in 1:r
+                H[j,j,e,k] = 2real(H[j,j,e,k])
+                for i in 1:j-1
+                    h = H[i,j,e,k]+conj(H[j,i,e,k])
+                    H[i,j,e,k],H[j,i,e,k] = h,conj(h)
+                end
+            end
+            continue
+        end
         # G(μ−iω) = G(μ+iω)†. Меняются местами только матричные индексы.
         for j in 1:nw
             copyto!(view(negative,:,:,j),adjoint(view(G,:,:,j,k)))

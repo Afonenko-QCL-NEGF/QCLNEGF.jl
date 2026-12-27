@@ -31,6 +31,17 @@ import QCLNEGF.LinkedTransport as LT
         delta = maximum(abs,wrong[:,:,:,k]-expected)
         @test (k==1 ? delta>1e-3 : delta<=tol)
     end
+    # На вещественной линии мнимая часть одной связи не равна ширине.
+    # Отражение должно исключать ложную ширину даже в пустом хвосте.
+    axis = [-23.,real(first(z)),12.]
+    h0 = LT._contour_regular(G,μ,ω,moment,axis)
+    @test h0[:,:,2,:] ≈ direct[:,:,1,:] rtol=128eps()
+    @test abs(imag(h0[1,2,2,1]))>1.e-3
+    for k in 1:2,e in eachindex(axis)
+        @test ishermitian(h0[:,:,e,k])
+        @test iszero(h0[:,:,e,k]-h0[:,:,e,k]')
+    end
+    @test h0==LT._contour_regular(G,μ,ω,moment,complex.(axis))
     @test_throws DimensionMismatch LT._contour_regular(G[:,1:1,:,:],μ,ω,moment,z)
     # Регулярный вклад в обе полевые линии до преобразования дисперсии.
     z0 = fill(0.13+0.07im,size(direct))
