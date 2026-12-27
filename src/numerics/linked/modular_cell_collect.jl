@@ -40,33 +40,33 @@ function _modular_cell_add!(total,data,weight)
     end
 end
 
-function _modular_cell_collect(q,x,rule,compact,control;first,check_pairs=false,short=nothing,
-        cache=nothing,envelope=nothing)
+function _modular_cell_sample(q,x,phase,compact,first,short,cache)
+    iszero(phase) && return first
+    if compact
+        return isnothing(cache) ? _modular_cell_diagonal(q,x,phase) :
+            _modular_cell_reuse!(cache,phase)
+    end
+    isnothing(short) || return _modular_cell_diagonal_green(q,short,phase)
+    return linked_modular_cell_phase(q,x,phase;balance=true)
+end
+
+function _modular_cell_accumulator(first,control)
     total = map(v->isnothing(v) ? nothing : zero(v),first)
     # До усреднения L и P сохраняем моменты каждой кинетики. При
     # компактной подготовке это только физическая диагональ.
     moments = hasproperty(control.high,:m1) ? _modular_cell_moment_arrays(first) : nothing
+    return (;total,moments,rows=NamedTuple[])
+end
+
+function _modular_cell_accumulate!(out,data,phase,weight,step)
+    _modular_cell_add!(out.total,data,weight)
+    isnothing(out.moments) || _modular_cell_moment_add!(out.moments,data,phase,weight,step)
+    return nothing
+end
+
+function _modular_cell_collected(q,rule,compact,control,out)
+    (;total,moments,rows) = out
     extra = isnothing(moments) ? NamedTuple() : (;moments)
-    rows = NamedTuple[]
-    for (phase,weight) in zip(rule.nodes,rule.weights)
-        if compact
-            data = iszero(phase) ? first : isnothing(cache) ? _modular_cell_diagonal(q,x,phase) :
-                _modular_cell_reuse!(cache,phase)
-        elseif !isnothing(short) && !iszero(phase)
-            # Ускоряем только дополнительные узлы. Центральная фаза
-            # сохраняет прямую полосную БДД для побитового контроля.
-            data = _modular_cell_diagonal_green(q,short,phase)
-            push!(rows,_modular_cell_diagonal_node(q,short,data,phase,weight,check_pairs))
-        else
-            data = iszero(phase) ? first : linked_modular_cell_phase(q,x,phase;balance=true)
-            push!(rows,_modular_cell_node(q,x,data,phase,weight,check_pairs))
-        end
-        # Кэш компактного прохода переиспользует массивы уже на следующей
-        # фазе. Берём экстремумы до усреднения, без множителя weight.
-        isnothing(envelope) || _modular_envelope_add!(envelope,data,q.op.step)
-        _modular_cell_add!(total,data,weight)
-        isnothing(moments) || _modular_cell_moment_add!(moments,data,phase,weight,q.op.step)
-    end
     (;guard,high) = control
     if compact
         mass = _modular_cell_compact_error(q,total,high,guard.scale)
@@ -84,6 +84,48 @@ function _modular_cell_collect(q,x,rule,compact,control;first,check_pairs=false,
     mass = _modular_cell_mass_error(q,total,high,guard.scale)
     energy = _modular_cell_energy(rows,q.op.channels)
     return (;data=total,mass,rule,energy,rows,roundoff,extra...)
+end
+
+# Один проход по основному правилу. У вложенного правила собственные
+# веса и накопители. Сохраняем обе суммы до перезаписи кэша следующей
+# фазой. На одном узле составляем только одну строку по всем каналам.
+function _modular_cell_sweep(q,x,rule,compact,control,nested;
+        first,check_pairs,short,cache,envelope)
+    main = _modular_cell_accumulator(first,control)
+    sub = isnothing(nested) ? nothing : _modular_cell_accumulator(first,control)
+    j = 1
+    for (i,(phase,weight)) in enumerate(zip(rule.nodes,rule.weights))
+        data = _modular_cell_sample(q,x,phase,compact,first,short,cache)
+        if !compact
+            row = !isnothing(short) && !iszero(phase) ?
+                _modular_cell_diagonal_node(q,short,data,phase,weight,check_pairs) :
+                _modular_cell_node(q,x,data,phase,weight,check_pairs)
+            push!(main.rows,row)
+        end
+        isnothing(envelope) || _modular_envelope_add!(envelope,data,q.op.step)
+        _modular_cell_accumulate!(main,data,phase,weight,q.op.step)
+        if !isnothing(nested) && j<=length(nested.low_index) && i==nested.low_index[j]
+            w = nested.low.weights[j]
+            if !compact
+                # Строка хранит невзвешенные наблюдаемые. Отделяем
+                # изменяемые векторы, чтобы два отчёта были независимы.
+                push!(sub.rows,(;row...,weight=w,profile=copy(row.profile),current=copy(row.current)))
+            end
+            _modular_cell_accumulate!(sub,data,phase,w,q.op.step)
+            j += 1
+        end
+    end
+    high = _modular_cell_collected(q,rule,compact,control,main)
+    isnothing(nested) && return high
+    j==length(nested.low_index)+1 || error("не все узлы вложенного правила учтены")
+    low = _modular_cell_collected(q,nested.low,compact,control,sub)
+    return (;low,high)
+end
+
+function _modular_cell_collect(q,x,rule,compact,control;first,check_pairs=false,short=nothing,
+        cache=nothing,envelope=nothing)
+    return _modular_cell_sweep(q,x,rule,compact,control,nothing;
+        first,check_pairs,short,cache,envelope)
 end
 
 function _modular_cell_distance(q,a,b)

@@ -62,6 +62,9 @@ end
 и уровне 5…8. Дополнительная память включает отбор по текущим дугам.
 Для этих панелей `cell_support=:audit` резервирует также экстремумы
 спектра на фактических узлах. Число обращений остаётся прежним.
+При `cell_support=:refine` сохраняются также невзвешенные
+диагонали и след на младшей опоре до повторного выбора панелей.
+Изменение опоры не увеличивает число вызовов функции Грина.
 """
 function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order::Int=8,
         cell_rule::Symbol=:fejer2,cell_moments::Bool=false,cell_support::Symbol=:none)
@@ -69,8 +72,8 @@ function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order:
     panels = cell_rule===:resonance
     !panels || (cell_moments && level>=5) ||
         throw(ArgumentError("панелям по резонансам нужны моменты и уровень от 5 до 8"))
-    cell_support===:none || (cell_support===:audit && panels) ||
-        throw(ArgumentError("контроль опоры :audit доступен только на панелях :resonance"))
+    cell_support===:none || (cell_support in (:audit,:refine) && panels) ||
+        throw(ArgumentError("контроль опоры :audit и :refine доступен только на панелях :resonance"))
     2<=level<=8 && 2<=guard_order<=64 ||
         throw(ArgumentError("уровень Фейера 2…8 и порядок контура 2…64"))
     contour = _modular_cell_guard_bytes(nz,ne,nk,pad,workers,2guard_order)
@@ -94,13 +97,23 @@ function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order:
         extra += c.extra_bytes
         options = (;options...,candidate_capacity=c.capacity,candidate_bytes=c.extra_bytes)
     end
-    if cell_support===:audit
+    if cell_support!==:none
         # Четыре массива на текущую опору и столько же на предыдущую,
         # пока очередной свободный шаг ещё не заменил предыдущий ответ.
         support = 8face+2^20
         support<=typemax(Int) || throw(ArgumentError("слишком большой план контроля опоры"))
         extra += support
         options = (;options...,cell_support,support_bytes=Int(support))
+    end
+    if cell_support===:refine
+        # Храним только L+P по диагоналям и следу каждой пробной фазы.
+        # Два последовательных результата и полный список меток до
+        # повторного выбора. Журнал и сохраняемые файлы планирует Runner.
+        pilot_nodes = (1<<(level-1))-1
+        pilot = 2face*pilot_nodes+256big(options.candidate_capacity)+2^21
+        pilot<=typemax(Int) || throw(ArgumentError("слишком большой план пробных фаз"))
+        extra += pilot
+        options = (;options...,pilot_nodes,pilot_bytes=Int(pilot))
     end
     extra<=typemax(Int) || throw(ArgumentError("слишком большой план фаз"))
     max_nodes = (1<<level)-1

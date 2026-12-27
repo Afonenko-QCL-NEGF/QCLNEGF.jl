@@ -8,7 +8,9 @@ function _modular_resonance_measure(q,control,plan)
     p.max_real<=plan.max_real || error("превышен бюджет фаз")
     panels = (;summary,p.bounds,p.orders,chosen=candidates[p.chosen],
         omitted=length(p.omitted),unresolved=length(p.unresolved),p.reason,distinct=p.count)
-    return (;p.low,p.high,p.shifted,panels,count=p.max_real)
+    chosen = (;p.low,p.high,p.shifted,panels,count=p.max_real)
+    return get(plan,:cell_support,:none)===:refine ?
+        (;chosen...,initial=p,candidates) : chosen
 end
 
 function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
@@ -18,14 +20,15 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
     # В каждом состоянии полностью обновляем две дуги и исходную фазу.
     # Не переносим ни ранее разрешённые ячейки, ни старый список пиков.
     moments = get(plan,:cell_moments,false)
-    audit = get(plan,:cell_support,:none)===:audit
+    audit = hasproperty(plan,:cell_support)
+    refine = get(plan,:cell_support,:none)===:refine
     control = _modular_cell_guard_pair(q,x,plan.guard_order;moments)
     resonance = plan.rule===:resonance
     selection = resonance ? _modular_resonance_measure(q,control,plan) : nothing
     # Кэш принадлежит только этой подстановке. Оставляем второй половине
     # плана обе массы, аккумуляторы, центр, журнал и временные разности.
     ordinary = plan.extra_bytes-get(plan,:moment_bytes,0)-get(plan,:candidate_bytes,0)-
-        get(plan,:support_bytes,0)
+        get(plan,:support_bytes,0)-get(plan,:pilot_bytes,0)
     cache = compact && _modular_cell_reuse_bytes(q)<=ordinary÷2 ?
         _modular_cell_reuse(q,x) : nothing
     first = if !compact
@@ -43,15 +46,24 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
     project(rule,envelope=nothing) = _modular_cell_collect(q,x,rule,compact,control;
         first,check_pairs,short,cache,envelope)
     centre = project(_modular_cell_fejer(1),combined)
-    low = resonance ? project(selection.low) : centre
+    updating = refine ? _modular_cell_refine(q,x,plan,control,selection,compact;first,short,cache) : nothing
+    low = resonance && !refine ? project(selection.low) : centre
     history = NamedTuple[]
     count = 1
     start = resonance ? plan.level : 2
     for level in start:plan.level
         if resonance
-            high = project(selection.high,main)
+            if refine
+                # И младшее, и старшее правила на окончательных панелях
+                # собираются за один проход по общим старшим узлам.
+                both = _modular_cell_nested(q,x,updating.final,compact,control;
+                    first,check_pairs,short,cache,envelope=main)
+                low,high = both.low,both.high
+            else
+                high = project(selection.high,main)
+            end
             audit && _modular_envelope_merge!(combined,main)
-            other = project(selection.shifted,combined)
+            other = project(refine ? updating.final.shifted : selection.shifted,combined)
             count = selection.count
         else
             high = project(_modular_cell_fejer(level,plan.rule))
@@ -81,10 +93,12 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
                 union_min=combined.minimum,union_max=combined.maximum)
             support = linked_modular_cell_envelope(control.low,control.high,
                 control.guard.scale,high.rule,other.rule,arrays)
+            distinct = refine ? updating.final.count : selection.panels.distinct
             support.high.nodes==length(high.rule.nodes) &&
-                support.combined.nodes==selection.panels.distinct ||
+                support.combined.nodes==distinct ||
                 error("контроль опоры использовал иной состав фаз")
             append!(failures,_modular_envelope_failures(support))
+            refine && append!(failures,_modular_cell_refine_failures(updating.refinement.decision.action))
         end
         entry = (;level,count,change,shifted,high.mass,failures,extra...)
         push!(history,entry)
@@ -96,7 +110,9 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
             resonance && (witness = (;witness...,selection.panels))
             if audit
                 witness = (;witness...,support)
-                return (;high,centre,control,witness,cache,support=arrays)
+                refine && (witness = (;witness...,updating.refinement))
+                result = (;high,centre,control,witness,cache,support=arrays)
+                return refine ? (;result...,updating.pilot) : result
             end
             return (;high,centre,control,witness,cache)
         end
@@ -139,6 +155,7 @@ function _modular_cell_finish(q,x,plan,check_pairs;accelerator=:none)
         cells = (;cells...,moments=full)
     end
     hasproperty(integral,:support) && (cells = (;cells...,integral.support))
+    hasproperty(integral,:pilot) && (cells = (;cells...,integral.pilot))
     return (;result...,cells)
 end
 
@@ -179,6 +196,17 @@ end
 по фазам до взвешивания, по каждой диагонали и по следу в последней
 строке. В `cells.info.support` записаны проверки моментов двух дуг.
 Отсутствие сигнала не доказывает полноту спектра.
+
+С `cell_support=:refine` младшее правило исходного разбиения служит
+пробой до интегрирования. По двум дугам и значениям L+P на пробных
+фазах оценивается допустимый вклад узла. Solver может один раз изменить
+геометрию панелей при прежнем числе обращений. В `info.panels` остаётся
+первоначальная сетка, в `info.refinement.decision` записана окончательная.
+Два вложенных интеграла считаются вместе на окончательной опоре.
+В `support.combined` входят её узлы, центр и независимое разбиение.
+Пробная таблица и исходные кандидаты хранятся отдельно в `cells.pilot`.
+При сомнении сохраняется старая опора с отказом `pilot_resolution`.
+Ни одна первоначальная причина отказа панелей не снимается.
 """
 function linked_modular_cell_integral(q,x;level::Int=4,guard_order::Int=8,
         check_pairs::Bool=false,accelerator::Symbol=:none,cell_rule::Symbol=:fejer2,
