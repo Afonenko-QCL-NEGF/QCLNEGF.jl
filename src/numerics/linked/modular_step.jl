@@ -137,8 +137,14 @@ end
 обмена энергией через пары переходов.
 """
 function linked_modular_step(q,used;audit::Bool=true,check_pairs::Bool=false)
-    (;op,line,units,el,workers) = q
     data = _modular_response(q,used;balance=audit)
+    return _modular_complete_step(q,used,data;audit,check_pairs)
+end
+
+# Один и тот же порядок измерения и пересборки для центров и средних по
+# ячейкам. У каждой энергии обе кинетики поступают в одно и то же ядро.
+function _modular_complete_step(q,used,data;audit::Bool=true,check_pairs::Bool=false)
+    (;op,line,units,el,workers) = q
     terms = linked_modular_scatter(op,data.L,data.P;workers)
     profile = _modular_charge(q,data.L)
     U,gauss = _field_poisson(el,used.U,units.target_dimless,profile)
