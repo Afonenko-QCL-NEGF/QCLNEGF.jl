@@ -263,6 +263,16 @@ KMS измеряет отклонение от равновесия и в пол
 В событии `backtracks` равен числу делений, включая неудачные пробы.
 В журнал попадают фактические веса `row.c`. Поле `row.accepted` сообщает,
 сохранена ли экстраполяция после проверки.
+
+Варианты `:joint_floor` и `:contour_floor` сохраняют правила `:joint`
+и `:contour`, ограничивая вес малых невязок. Для поправки U, профиля
+и числа до подбора μ знаменатель не меньше квадрата масштаба из
+`linked_bdd_width_limits(kT,nz)`. Нормировки Γ, n, p остаются прежними.
+На каждом шаге `row.floor.denominators` содержит шесть знаменателей
+в порядке Γ, n, p, U, профиль, число. Нулевой кинетический блок получает
+ноль и пропускается. Три флага `row.floor.limited` отмечают увеличение
+знаменателя U, профиля и числа. Поле `row.limited` относится к сплайну Γ.
+
 При `prepare_metric=:guarded` с ненулевой историей веса определяются по Γ.
 После проверки положительности Solver выполняет две дополнительные тепловые
 подстановки с одним входным μ, от прямой смеси и от экстраполяции.
@@ -272,13 +282,14 @@ KMS измеряет отклонение от равновесия и в пол
 
 При `contour_charge=true` в нуле профиль Пуассона складывается из T, D
 и двух вертикальных сторон. Включайте эту меру на повторном
-`mode=:neutral` с `prepare_metric=:contour`, положительной историей,
+`mode=:neutral` с `prepare_metric=:contour` или `:contour_floor`, положительной историей,
 `area_rule=:midpoint`, `thermal_scattering=:direct`, без `area_refine`
 и `width_mix`. На каждой подстановке по входным Γ и U решается общий μ.
 В `row.contour` записаны T, остаток B·A на оси, стороны и прямое число
 на том же входе при найденном μ. В `row.Iold` и `row.I` записаны
 контурные числа до и после выбора μ. Веса Андерсона определяются
-как в `:joint`. После обновления Γ и U заново вычисляются обе кинетики.
+как в `:joint` или `:joint_floor` соответственно. После обновления Γ и U
+заново вычисляются обе кинетики.
 На этом проходе и при `mode=:free` нет подбора μ. Оставляйте
 `contour_charge=true` в вызове и в рестарте из `fresh`. В `contour`
 возвращаются фактические `Q,profile,left,right`, оценка ошибки сторон
@@ -362,9 +373,10 @@ function linked_bdd_causal_step(p::LinkedProblem,chain,thermal,lower;
         throw(ArgumentError("уточнение требует квадратуры без смешивания"))
     compare_refinement isa Bool && (!compare_refinement || area_refine) ||
         throw(ArgumentError("сравнение fA требует удвоенной меры"))
+    metric=_width_prepare_metric(prepare_metric)
     prepare_steps isa Int && prepare_history isa Int && 0<=prepare_history<=prepare_steps &&
-        (prepare_metric===:width || (prepare_metric===:root && prepare_history==3 && thermal_scattering===:direct) ||
-            ((prepare_metric===:joint || prepare_metric===:guarded || prepare_metric===:contour) &&
+        (metric===:width || (metric===:root && prepare_history==3 && thermal_scattering===:direct) ||
+            ((metric===:joint || metric===:guarded || metric===:contour) &&
                 prepare_history>0)) &&
         (prepare_steps==0 || (mode===:neutral && area_order!==0 && area_rule===:midpoint &&
           !area_refine && width_mix==1. && restart isa NamedTuple && hasproperty(restart,:get))) ||

@@ -2,6 +2,7 @@
 # На входе подготовки эта разность равна B·A. На свободном шаге обе
 # кинетики вычисляются без такого отождествления.
 function _bdd_contour_control(enabled,metric,mode,rule,order,restart,thermal,refine,mix)
+    metric=_width_prepare_metric(metric)
     enabled isa Bool || throw(ArgumentError("неверный выбор меры контурного заряда"))
     prior=restart isa NamedTuple ? get(restart,:contour_charge,false) : false
     prior isa Bool || throw(ArgumentError("неверная мера заряда при рестарте"))

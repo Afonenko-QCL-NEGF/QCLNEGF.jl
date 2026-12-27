@@ -107,15 +107,15 @@ end
 
 # Никакого повторного поиска по фиктивной паре в направлении коррекции.
 # Заморожены одновременно Σ, U и все меры реальной подстановки.
-function _modular_radial_prepare(q,x,mode,plan)
+function _modular_radial_prepare(q,x,mode,plan;capture=nothing)
     (;sigma,data,rules,info) = _modular_radial_quadrature(q,x,plan;preparing=true)
     if mode===:thermal
-        fresh,m = _modular_thermal(q,x;response=data)
+        fresh,m = _modular_thermal(q,x;response=data,capture)
     elseif mode in (:charge,:transfer)
         direction(n,p) = _modular_radial_response(q,(;n,p,x.U,x.mu),sigma,rules;balance=false)
-        fresh,m = _modular_charge_trial(q,x;extend=mode===:transfer,response=data,direction)
+        fresh,m = _modular_charge_trial(q,x;extend=mode===:transfer,response=data,direction,capture)
     else
-        fresh,m = _modular_damped_response(q,x,data)
+        fresh,m = _modular_damped_response(q,x,data;capture)
     end
     return fresh,m,info
 end

@@ -26,19 +26,21 @@ function _modular_prepare_scatter(q,L,P)
     return linked_modular_scatter(q.op,L,P;workers=q.workers,channels=false)
 end
 
-function _modular_damped(q,x,::AbstractArray{T,4}) where {T}
-    hasproperty(q,:block) && return _modular_damped_pair(q,x)
+function _modular_damped(q,x,::AbstractArray{T,4};capture=nothing) where {T}
+    hasproperty(q,:block) && return _modular_damped_pair(q,x;capture)
     step = linked_modular_step(q,x;audit=false)
+    isnothing(capture) || copyto!(capture,step.profile)
     return step.fresh,step.metrics
 end
 
-function _modular_damped_pair(q,x)
+function _modular_damped_pair(q,x;capture=nothing)
     data = _modular_prepare_green(q,_modular_prepare_sigma(q,x),x.n,x.p,x.U)
-    return _modular_damped_response(q,x,data)
+    return _modular_damped_response(q,x,data;capture)
 end
 
-function _modular_damped_response(q,x,data)
+function _modular_damped_response(q,x,data;capture=nothing)
     profile = _modular_charge(q,data.L)
+    isnothing(capture) || copyto!(capture,profile)
     U,g = _field_poisson(q.el,x.U,q.units.target_dimless,profile)
     src = _modular_prepare_scatter(q,data.L,data.P)
     fresh = (;src.n,src.p,U,x.mu)
@@ -59,7 +61,7 @@ end
 # На тепловой подготовке отклик на μ измеряется при фиксированной Γ.
 # L+P после двух независимых обращений положительна даже там, где
 # сложение G и −G† приводит к потере значащих цифр.
-function _modular_thermal(q,x;response=nothing)
+function _modular_thermal(q,x;response=nothing,capture=nothing)
     iszero(q.line.shift) || throw(ArgumentError("тепловой корень допустим только при нуле"))
     (;op,units,el) = q
     (;L,P) = isnothing(response) ?
@@ -72,22 +74,24 @@ function _modular_thermal(q,x;response=nothing)
         end
     end
     mu,_ = _thermal_number(op.en,spectrum,op.kT,units.target_dimless)
+    before = isnothing(capture) ? nothing : sum(_modular_charge(q,L))
     _modular_reoccupy!(op,L,P,mu)
     profile = _modular_charge(q,L)
+    isnothing(capture) || copyto!(capture,profile)
     abs(sum(profile)-1.)<=1e-10 || error("не воспроизведено тепловое число")
     U,g = _field_poisson(el,x.U,units.target_dimless,profile)
     src = _modular_prepare_scatter(q,L,P)
     fresh = (;src.n,src.p,U,mu)
     err = _modular_pair_errors(op,x,fresh)
     m = (;I=sum(profile),err...,rP=g.r_P,dU=g.delta_U,mean=g.mean,dmu=abs(mu-x.mu))
-    return fresh,m
+    return fresh,isnothing(capture) ? m : (;m...,before)
 end
 
 # Полевое приготовление работает без подбора μ. Для коррекции числа
 # переносим долю одной кинетики в другую с сохранением ширины на каждом
 # узле. Убывающий хвост для дефицита определяется Ферми-функцией из нуля.
 # Ответ на это направление вычисляется на той же замороженной Γ.
-function _modular_charge_trial(q,x;extend=false,response=nothing,direction=nothing)
+function _modular_charge_trial(q,x;extend=false,response=nothing,direction=nothing,capture=nothing)
     (;op,line,units,el) = q
     iszero(line.shift) && throw(ArgumentError("полевой перенос задан при нуле"))
     isnothing(response)==isnothing(direction) ||
@@ -128,6 +132,7 @@ function _modular_charge_trial(q,x;extend=false,response=nothing,direction=nothi
         end
     end
     profile = _modular_charge(q,data.L)
+    isnothing(capture) || copyto!(capture,profile)
     abs(sum(profile)-1.)<=1e-10 || error("не воспроизведена проба коррекции числа")
     U,g = _field_poisson(el,x.U,units.target_dimless,profile)
     src = _modular_prepare_scatter(q,data.L,data.P)
@@ -146,7 +151,7 @@ end
 _modular_clipper(::AbstractArray{T,4}) where {T} = _field_clip!
 _modular_unmix(a,::AbstractArray{T,4}) where {T} = a
 
-function _modular_trial(q,x,y,history,blend,thermal)
+function _modular_trial(q,x,y,history,blend,thermal;anderson=:fixed,defects=nothing)
     depth = q.storage.history
     if depth<2
         mix(a,b) = (1-blend).*a.+blend.*b
@@ -154,8 +159,12 @@ function _modular_trial(q,x,y,history,blend,thermal)
         info = (;peak=1.,coeff=[1.],clipped=0,amount=0.)
     else
         X,Y = _modular_mix_state(x),_modular_mix_state(y)
-        isnothing(history) && (history=_field_history(X))
-        trial,info = _field_trial!(history,X,Y,q.workers;depth,blend,clip! = _modular_clipper(x.n))
+        if anderson===:fixed
+            isnothing(history) && (history=_field_history(X))
+            trial,info = _field_trial!(history,X,Y,q.workers;depth,blend,clip! = _modular_clipper(x.n))
+        else
+            trial,history,info = _modular_anderson!(q,X,Y,history,blend,anderson,defects,_modular_clipper(x.n))
+        end
         z = (;n=_modular_unmix(trial.n,x.n),p=_modular_unmix(trial.p,x.p),trial.U,y.mu)
     end
     thermal && _modular_reoccupy!(q.op,z.n,z.p,z.mu)
@@ -201,7 +210,7 @@ end
 
 """
     linked_modular_iterate(q,start; prepare=:none,steps=0,free=1,blend=0.5,
-        check_pairs=false,observe=identity,save_step=nothing,accelerator=:none,
+        check_pairs=false,observe=identity,save_step=nothing,accelerator=:none,anderson=:fixed,
         quadrature=:centres,cell_level=4,guard_order=8,cell_rule=:fejer2,cell_moments=false,
         radial_rule=:original,radial_order=8,radial_nodes=256,radial_rank=256,radial_inertia=false)
 
@@ -224,7 +233,11 @@ end
 и каждый внешний шаг Ньютона с общим номером по расходу F и Jv.
 Все полевые стратегии сохраняют μ. При заданной глубине истории
 от двух шагов до Ньютона применяется метод Андерсона с регистрацией
-коррекции знака.
+коррекции знака. По умолчанию `anderson=:fixed` сохраняет исходные
+масштабы. При `:joint` вклады Γ, n, p, U, профиля и числа до коррекции
+нормируются в текущем окне. При `:joint_floor` последние три знаменателя
+ограничены снизу квадратами 10⁻¹⁰ kT, 10⁻¹⁰/√nz и 10⁻¹¹. Оба режима
+требуют истории от двух шагов. Критерии свободной проверки не меняются.
 `:none` требует нуля подготовительных шагов. `save_step(i,result)` получает
 каждый свободный шаг до перехода к следующему. Данные не должны изменяться
 обработчиком. Число шагов и все поправки видны в истории.
@@ -254,7 +267,8 @@ end
 """
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
         blend::Float64=.5,check_pairs::Bool=false,observe=identity,save_step=nothing,
-        accelerator::Symbol=:none,quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,
+        accelerator::Symbol=:none,anderson::Symbol=:fixed,
+        quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,
         cell_rule::Symbol=:fejer2,cell_moments::Bool=false,radial_rule::Symbol=:original,
         radial_order::Int=8,radial_nodes::Int=256,radial_rank::Int=256,radial_inertia::Bool=false)
     prepare in (:none,:thermal,:damped,:charge,:transfer,:transfer_newton) &&
@@ -269,6 +283,7 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     use_newton = prepare===:transfer_newton
     plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule,cell_moments)
     radial = _modular_radial_selection(q,radial_rule,radial_order,radial_nodes,radial_rank,plan,accelerator,radial_inertia)
+    _modular_history_admission(q,steps,anderson,plan,radial)
     !isnothing(radial) && use_newton && throw(ArgumentError("радиальный шаг несовместим с Ньютоном"))
     isnothing(plan) || (!use_newton && accelerator in (:none,:diagonal)) ||
         throw(ArgumentError("адаптивная мера требует полной или диагональной подготовки без Ньютона"))
@@ -280,11 +295,11 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
         all(a->all(>=(0),a) && any(>(0),a),(initial.n,initial.p)) ||
             throw(ArgumentError("transfer_newton требует две непустые неотрицательные инжекции"))
         warm = min(steps,_MODULAR_TRANSFER_WARMUP)
-        state,records = _modular_prepare(prep,initial,:transfer,warm,blend,observe)
+        state,records = _modular_prepare(prep,initial,:transfer,warm,blend,observe;anderson)
         state,newton = _modular_after_transfer(prep,state,records,steps,observe)
         calls = length(records)+newton.calls
     else
-        state,records = _modular_prepare(prep,initial,prepare,steps,blend,observe,plan,radial)
+        state,records = _modular_prepare(prep,initial,prepare,steps,blend,observe,plan,radial;anderson)
         calls = length(records)
     end
     x = iszero(steps) ? start : compact ? _modular_expand(state) : state
@@ -312,21 +327,23 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     return use_newton ? (;stats...,newton) : stats
 end
 
-function _modular_prepare(q,x,prepare,steps,blend,observe,plan=nothing,radial=nothing)
+function _modular_prepare(q,x,prepare,steps,blend,observe,plan=nothing,radial=nothing;anderson=:fixed)
     records,history = NamedTuple[],nothing
+    capture = anderson===:fixed ? nothing : zeros(q.op.nz)
     for i in 1:steps
         if !isnothing(radial)
-            y,m,radial_info = _modular_radial_prepare(q,x,prepare,radial)
+            y,m,radial_info = _modular_radial_prepare(q,x,prepare,radial;capture)
         elseif !isnothing(plan)
-            y,m,cell = _modular_cell_prepare(q,x,prepare,plan)
+            y,m,cell = _modular_cell_prepare(q,x,prepare,plan;capture)
         elseif prepare===:thermal
-            y,m = _modular_thermal(q,x)
+            y,m = _modular_thermal(q,x;capture)
         elseif prepare in (:charge,:transfer)
-            y,m = _modular_charge_trial(q,x;extend=prepare===:transfer)
+            y,m = _modular_charge_trial(q,x;extend=prepare===:transfer,capture)
         else
-            y,m = _modular_damped(q,x,x.n)
+            y,m = _modular_damped(q,x,x.n;capture)
         end
-        x,history,info = _modular_trial(q,x,y,history,blend,prepare===:thermal)
+        defects = isnothing(capture) ? nothing : _modular_history_defects(q,x,y,capture,m)
+        x,history,info = _modular_trial(q,x,y,history,blend,prepare===:thermal;anderson,defects)
         row = (;step=i,mode=prepare,metrics=m,mu=x.mu,mixing=info)
         isnothing(plan) || (row=(;row...,cell))
         isnothing(radial) || (row=(;row...,radial=radial_info))

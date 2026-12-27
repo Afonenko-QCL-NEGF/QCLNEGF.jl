@@ -18,16 +18,16 @@ function _modular_cell_direction(q,x,n,p,rule;cache=nothing)
     return out
 end
 
-function _modular_cell_prepare(q,x,mode,plan)
+function _modular_cell_prepare(q,x,mode,plan;capture=nothing)
     (;high,witness,cache) = _modular_cell_quadrature(q,x,plan)
     response = high.data
     if mode===:thermal
-        fresh,m = _modular_thermal(q,x;response)
+        fresh,m = _modular_thermal(q,x;response=response,capture)
     elseif mode in (:charge,:transfer)
         direction(n,p) = _modular_cell_direction(q,x,n,p,high.rule;cache)
-        fresh,m = _modular_charge_trial(q,x;extend=mode===:transfer,response,direction)
+        fresh,m = _modular_charge_trial(q,x;extend=mode===:transfer,response,direction,capture)
     else
-        fresh,m = _modular_damped_response(q,x,response)
+        fresh,m = _modular_damped_response(q,x,response;capture)
     end
     return fresh,m,witness
 end

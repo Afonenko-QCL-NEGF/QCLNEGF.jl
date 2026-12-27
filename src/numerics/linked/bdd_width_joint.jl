@@ -1,3 +1,28 @@
+export linked_bdd_width_limits
+
+"""
+    linked_bdd_width_limits(kT,nz::Int)
+
+Нижние пределы норм в совместной истории Γ для `:joint_floor` и
+`:contour_floor`. Температурная энергия `kT` и поправка `dU` заданы
+в E₀, профиль из `nz` физических ячеек и число уже делены на N₀.
+В матрицу Грама входят квадраты возвращаемых масштабов.
+"""
+function linked_bdd_width_limits(kT,nz::Int)
+    kT isa Real && !(kT isa Bool) && 0<kT<Inf && nz>0 ||
+        throw(ArgumentError("неверные kT или число ячеек профиля"))
+    dU=Float64(kT)*1.e-10
+    0<dU^2<Inf || throw(ArgumentError("непредставимый масштаб поправки U"))
+    return (;dU,profile=1.e-10/sqrt(nz),number=1.e-11)
+end
+
+# Ограничение норм не меняет меру заряда и условия повторного входа.
+function _width_prepare_metric(metric)
+    metric===:joint_floor && return :joint
+    metric===:contour_floor && return :contour
+    return metric
+end
+
 # При фиксированном корне каждого теплового отображения rₙ=f rΓ,
 # rₚ=(1−f)rΓ. На свободном шаге это сокращение не применяется.
 # Фаза уже входит в первую ось. Общий шаг h/q сокращается в каждой
@@ -42,8 +67,13 @@ function _width_joint_history(depth)
     return (;kinetic=zeros(depth,depth,3),defects=NamedTuple[])
 end
 
-# Каждая группа имеет единичный максимальный квадрат нормы в текущем
-# окне. Точно нулевые блоки не влияют на выбор общих коэффициентов.
+# Окно общее со штатной историей. Каждой строке журнала принадлежат
+# свои знаменатели и флаги, в том числе при отказе от экстраполяции.
+_width_joint_floor(joint) =
+    (;joint...,floor=(;denominators=zeros(6),limited=fill(false,3)))
+
+# Максимум квадрата нормы берём заново после сдвига окна. Только
+# последние три блока могут получить нижнюю границу знаменателя.
 function _width_joint_gram!(joint,rows,m,d,energy,kT,p)
     (;kinetic,defects)=joint
     if length(defects)==size(kinetic,1)
@@ -51,6 +81,7 @@ function _width_joint_gram!(joint,rows,m,d,energy,kT,p)
         kinetic[1:end-1,1:end-1,:].=kinetic[2:end,2:end,:]
     end
     push!(defects,d)
+    length(defects)==m || error("не совпадают окна кинетик и заряда")
     f=_width_factors(energy,d.mu,kT)
     for i in 1:m
         g=i==m ? f : _width_factors(energy,defects[i].mu,kT)
@@ -59,16 +90,27 @@ function _width_joint_gram!(joint,rows,m,d,energy,kT,p)
             kinetic[i,m,l]=kinetic[m,i,l]=values[l]
         end
     end
+    report=get(joint,:floor,nothing)
+    limits=isnothing(report) ? nothing : linked_bdd_width_limits(kT,length(d.profile))
     G=zeros(m,m)
-    function add!(block)
+    function add!(block,index)
         s=maximum(diag(block))
+        if !isnothing(report)
+            0<=s<Inf || error("неверный квадрат нормы в совместной истории")
+            if index>3
+                lower=limits[index-3]^2
+                report.limited[index-3]=s<lower
+                s=max(s,lower)
+            end
+            report.denominators[index]=s
+        end
         s>0 && (G .+= block./s)
     end
     for l in 1:3
-        add!(view(kinetic,1:m,1:m,l))
+        add!(view(kinetic,1:m,1:m,l),l)
     end
-    for key in (:dU,:profile,:number)
-        add!([dot(x[key],y[key]) for x in defects,y in defects])
+    for (i,key) in enumerate((:dU,:profile,:number))
+        add!([dot(x[key],y[key]) for x in defects,y in defects],i+3)
     end
     return G
 end

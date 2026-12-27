@@ -111,8 +111,8 @@ end
 # У :damped прямой шаг сначала складывает каждый механизм отдельно,
 # у :thermal, :charge и :transfer — все слагаемые прямо в общий выход.
 # Сохраняем порядок даже при чередовании режимов на одном объекте.
-_modular_damped(q::_ModularWFastProblem,x,::AbstractArray{T,4}) where {T} =
-    _modular_damped_pair(_ModularWFastProblem(q,true),x)
+_modular_damped(q::_ModularWFastProblem,x,::AbstractArray{T,4};capture=nothing) where {T} =
+    _modular_damped_pair(_ModularWFastProblem(q,true),x;capture)
 
 _modular_prepare_scatter(q::_ModularWFastProblem,L::AbstractArray{T,4},P) where {T} =
     linked_modular_scatter(q.op,L,P;workers=q.workers,channels=q.separate)

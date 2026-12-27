@@ -56,7 +56,11 @@ end
 # начальное состояние определяется свежими инжекциями, а не смесью.
 function _width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,steps,depth;
                          observe=identity,progress=identity,prepare_metric=:width)
-    contour=prepare_metric===:contour
+    metric=_width_prepare_metric(prepare_metric)
+    use_floor=metric!==prepare_metric
+    use_floor && !(0<depth<=steps) &&
+        throw(ArgumentError("для ограничения весов нужна ненулевая история"))
+    contour=metric===:contour
     if contour
         p=ctx.p
         W=Array{Float64}(undef,sub.length*length(nodes),p.r*(p.r+1)÷2,p.nk)
@@ -70,9 +74,9 @@ function _width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,steps,d
     contour && (buf=(;buf...,contour=_width_contour_plan(buf,ctx.p)))
     trial=similar(state.width)
     history=depth==0 ? nothing : _width_history(state.width,state.U,depth)
-    joint=(contour || prepare_metric===:joint) ? _width_joint_history(depth) : nothing
+    joint=(contour || metric===:joint) ? _width_joint_history(depth) : nothing
     probe(x,y)=_width_guard_scores(ctx,op,buf,x,y,workers)
-    guard=prepare_metric===:guarded ? probe : nothing
+    guard=metric===:guarded ? probe : nothing
     log=NamedTuple[]
     for j in 1:steps
         out,held=_width_checked_action!(ctx,op,buf,state,trial,workers;observe=x->progress((;j,part=x)))
@@ -81,7 +85,10 @@ function _width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,steps,d
         diagnostics=(;)
         if !isnothing(joint) || !isnothing(guard)
             d=_width_defects(ctx,state,out,held)
-            isnothing(joint) || (control=(;joint,d,buf.energy,kT))
+            if !isnothing(joint)
+                current=use_floor ? _width_joint_floor(joint) : joint
+                control=(;joint=current,d,buf.energy,kT)
+            end
             diagnostics=_width_joint_diagnostics(state.width,trial,ctx.p,buf.energy,kT,d)
             all(isfinite,diagnostics) || error("нечисловая совместная невязка")
         end
@@ -95,6 +102,7 @@ function _width_prepare!(ctx,op,sub,kT,raw,nodes,workers,stencil,limiter,steps,d
         row=(;j,mu_in=previous.mu,mu=out.mu,Iold=sum(held),I=sum(out.profile),
             rP=out.G.r_P,residual=out.residual,psd=out.psd,check=out.check,
             limited=out.limited,coeff...,diagnostics...)
+        use_floor && (row=(;row...,floor=control.joint.floor))
         contour && (row=(;row...,out.contour))
         push!(log,row)
         observe((;row,out,previous,state,backtracks))

@@ -71,4 +71,4 @@ function _modular_clipper(x::_ModularDiagonalArray)
 end
 _modular_unmix(a,x::_ModularDiagonalArray) = reshape(a,size(x))
 
-_modular_damped(q,x,::_ModularDiagonalArray) = _modular_damped_pair(q,x)
+_modular_damped(q,x,::_ModularDiagonalArray;capture=nothing) = _modular_damped_pair(q,x;capture)
