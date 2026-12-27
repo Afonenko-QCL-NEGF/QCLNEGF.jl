@@ -17,12 +17,39 @@ function _modular_prepare_sigma(q,x,::AbstractArray{T,4}) where {T}
     _modular_validate_state(q,x)
     return linked_modular_sigma(x.n,x.p;pad=q.pad,workers=q.workers,max_bytes=q.max_bytes)
 end
-_modular_prepare_green(q,S,n,p,U) = linked_modular_green(q.line,U,S,n,p)
-_modular_prepare_scatter(q,L,P) = linked_modular_scatter(q.op,L,P;workers=q.workers,channels=false)
+function _modular_prepare_green(q,S,n,p,U)
+    hasproperty(q,:block) && return _modular_block_green(q,S,n,p,U)
+    return linked_modular_green(q.line,U,S,n,p)
+end
+function _modular_prepare_scatter(q,L,P)
+    hasproperty(q,:block) && return _modular_block_scatter(q.op,L,P;workers=q.workers)
+    return linked_modular_scatter(q.op,L,P;workers=q.workers,channels=false)
+end
 
 function _modular_damped(q,x,::AbstractArray{T,4}) where {T}
+    hasproperty(q,:block) && return _modular_damped_pair(q,x)
     step = linked_modular_step(q,x;audit=false)
     return step.fresh,step.metrics
+end
+
+function _modular_damped_pair(q,x)
+    data = _modular_prepare_green(q,_modular_prepare_sigma(q,x),x.n,x.p,x.U)
+    profile = _modular_charge(q,data.L)
+    U,g = _field_poisson(q.el,x.U,q.units.target_dimless,profile)
+    src = _modular_prepare_scatter(q,data.L,data.P)
+    fresh = (;src.n,src.p,U,x.mu)
+    err = _modular_pair_errors(q.op,x,fresh)
+    m = (;I=sum(profile),err...,rP=g.r_P,dU=g.delta_U,mean=g.mean)
+    all(isfinite,m) && all(isfinite,U) || error("нечисловая подготовка")
+    return fresh,m
+end
+
+function _modular_block_problem(q)
+    q.line.backend===:band && iszero(q.line.margin) &&
+        q.model.representation===:bdd_coordinates && q.model.covariance===:full &&
+        all(t->isnothing(t.probes),q.op.terms) ||
+        throw(ArgumentError("блочная подготовка требует M9 или M10 с полосной БДД"))
+    return (;q...,block=true)
 end
 
 # На тепловой подготовке отклик на μ измеряется при фиксированной Γ.
@@ -181,7 +208,9 @@ end
 каждый свободный шаг до перехода к следующему. Данные не должны изменяться
 обработчиком. Число шагов и все поправки видны в истории.
 При `accelerator=:diagonal` подготовка в координатах с диагональными
-источниками решает только требуемые диагонали L,P. Каждый свободный
+источниками решает только требуемые диагонали L,P. Для M9 и M10
+`accelerator=:block` использует два блочных прохода и свёртку по
+пространственным парам с полной ковариацией. Каждый свободный
 шаг выполняется на полной цепи с исходными допусками и всеми токами.
 """
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
@@ -193,10 +222,11 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
         (!(prepare in (:charge,:transfer)) || !iszero(q.line.shift)) ||
         throw(ArgumentError("неверный план подготовки или свободной серии"))
     _modular_validate_state(q,start)
-    accelerator in (:none,:diagonal) || throw(ArgumentError("неизвестный метод подготовки"))
+    accelerator in (:none,:diagonal,:block) || throw(ArgumentError("неизвестный метод подготовки"))
     compact = accelerator===:diagonal
+    prep = accelerator===:block ? _modular_block_problem(q) : q
     initial = compact ? _modular_compact(q,start) : start
-    state,records = _modular_prepare(q,initial,prepare,steps,blend,observe)
+    state,records = _modular_prepare(prep,initial,prepare,steps,blend,observe)
     x = iszero(steps) ? start : compact ? _modular_expand(state) : state
     checks = NamedTuple[]
     result = nothing

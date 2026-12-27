@@ -71,14 +71,4 @@ function _modular_clipper(x::_ModularDiagonalArray)
 end
 _modular_unmix(a,x::_ModularDiagonalArray) = reshape(a,size(x))
 
-function _modular_damped(q,x,::_ModularDiagonalArray)
-    data = _modular_diagonal_green(q,_modular_prepare_sigma(q,x),x.n,x.p,x.U)
-    profile = _modular_charge(q,data.L)
-    U,g = _field_poisson(q.el,x.U,q.units.target_dimless,profile)
-    src = _modular_prepare_scatter(q,data.L,data.P)
-    fresh = (;src.n,src.p,U,x.mu)
-    err = _modular_pair_errors(q.op,x,fresh)
-    m = (;I=sum(profile),err...,rP=g.r_P,dU=g.delta_U,mean=g.mean)
-    all(isfinite,m) && all(isfinite,U) || error("нечисловая диагональная подготовка")
-    return fresh,m
-end
+_modular_damped(q,x,::_ModularDiagonalArray) = _modular_damped_pair(q,x)

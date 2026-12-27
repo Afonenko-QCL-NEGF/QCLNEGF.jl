@@ -24,7 +24,8 @@ function compare(q,x,mode;steps_count=3)
     opts = (;prepare=mode,steps=steps_count,free=2,blend=.55,check_pairs=true)
     full = LT.linked_modular_iterate(q,x;opts...)
     steps = NamedTuple[]
-    cp = LT.linked_modular_iterate(q,x;opts...,accelerator=:diagonal,
+    accelerator = q.model.covariance===:D ? :diagonal : :block
+    cp = LT.linked_modular_iterate(q,x;opts...,accelerator,
         save_step=(i,r)->push!(steps,r))
     @test x==initial
     @test cp.steps==full.steps
@@ -79,15 +80,28 @@ end
         end
     end
 end
-@testset "Перенос при известной ёмкости спектра в M5" begin
-    for shift in (-3,3)
-        q = fixture(shift)
+@testset "Полная ковариация и измерение при отключённой блочной подготовке" begin
+    for (id,depth) in ((:M9,0),(:M10,3))
+        q = fixture(0;id,depth)
+        x = LT.linked_modular_seed(q;width=.04)
+        @test LT.linked_modular_iterate(q,x;accelerator=:block).result.used===x
+        z = compare(q,x,:thermal)
+        for shift in (-3,3)
+            compare(fixture(shift;id,depth),z.result.fresh,:damped)
+        end
+        @test_throws ArgumentError LT.linked_modular_iterate(fixture(0;id,backend=:direct),x;accelerator=:block)
+        @test_throws ArgumentError LT.linked_modular_iterate(fixture(0;id=:M8),x;accelerator=:block)
+    end
+end
+@testset "Перенос при известной ёмкости спектра в M5, M9 и M10" begin
+    for id in (:M5,:M9,:M10), shift in (-3,3)
+        q = fixture(shift;id)
         x = LT.linked_modular_seed(q;width=.04)
         raw = LT._modular_response(q,x)
         N = sum(LT._modular_charge(q,raw.L))*q.units.target_dimless
         H = sum(LT._modular_charge(q,raw.P))*q.units.target_dimless
         for target in (.9N,N+.2H)
-            f = fixture(shift;target,depth=2)
+            f = fixture(shift;id,target,depth=2)
             cp = compare(f,x,:transfer;steps_count=1)
             @test first(cp.preparation).metrics.after≈1. atol=1e-10
         end
