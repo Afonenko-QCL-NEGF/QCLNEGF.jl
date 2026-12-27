@@ -1,12 +1,14 @@
 export linked_modular_cell_integral
 
-function _modular_cell_quadrature(q,x,plan;check_pairs=false)
+function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
+    accelerator in (:none,:diagonal) || throw(ArgumentError("неизвестный решатель фаз"))
     compact = ndims(x.n)==3
+    short = !compact && accelerator===:diagonal ? _modular_compact(q,x) : nothing
     # В каждом состоянии полностью обновляем две дуги и исходную фазу.
     # Не переносим ни ранее разрешённые ячейки, ни старый список пиков.
     control = _modular_cell_guard_pair(q,x,plan.guard_order)
     first = compact ? _modular_cell_diagonal(q,x,0.) : linked_modular_cell_phase(q,x,0.;balance=true)
-    project(rule) = _modular_cell_collect(q,x,rule,compact,control;first,check_pairs)
+    project(rule) = _modular_cell_collect(q,x,rule,compact,control;first,check_pairs,short)
     centre = project(_modular_cell_fejer(1))
     low = centre
     history = NamedTuple[]
@@ -48,8 +50,8 @@ function _modular_cell_balance_failures(energy)
     return failed
 end
 
-function _modular_cell_finish(q,x,plan,check_pairs)
-    (;high,centre,control,witness) = _modular_cell_quadrature(q,x,plan;check_pairs)
+function _modular_cell_finish(q,x,plan,check_pairs;accelerator=:none)
+    (;high,centre,control,witness) = _modular_cell_quadrature(q,x,plan;check_pairs,accelerator)
     result = _modular_complete_step(q,x,high.data;audit=true,check_pairs)
     direct = _modular_complete_step(q,x,centre.data;audit=true,check_pairs)
     gates = _modular_cell_balance_failures(high.energy)
@@ -64,7 +66,7 @@ function _modular_cell_finish(q,x,plan,check_pairs)
 end
 
 """
-    linked_modular_cell_integral(q,x; level=4,guard_order=8,check_pairs=false)
+    linked_modular_cell_integral(q,x; level=4,guard_order=8,check_pairs=false,accelerator=:none)
 
 Адаптивная подстановка на исходных энергетических ячейках с общими
 фазами для полевых и фононных сдвигов. Ширина и обе исходные инжекции
@@ -78,9 +80,14 @@ end
 изменения правила и обмен энергией при пересборке источников на каждой
 фазе. `cells.info.gates` дополняет нарушения уравнений для средних.
 При исчерпании бюджета сохраняется диагностический ответ последнего уровня.
+С `accelerator=:diagonal` для M3–M8 на полосной БДД вне центра
+используется скалярная рекурсия с восстановлением полных матриц.
+Обе входные инжекции обязаны быть диагональными. В центре остаётся
+прямой путь с теми же границами открытой цепи.
 """
-function linked_modular_cell_integral(q,x;level::Int=4,guard_order::Int=8,check_pairs::Bool=false)
+function linked_modular_cell_integral(q,x;level::Int=4,guard_order::Int=8,
+        check_pairs::Bool=false,accelerator::Symbol=:none)
     _modular_validate_state(q,x)
     plan = _modular_cell_admission(q,level,guard_order)
-    return _modular_cell_finish(q,x,plan,check_pairs)
+    return _modular_cell_finish(q,x,plan,check_pairs;accelerator)
 end

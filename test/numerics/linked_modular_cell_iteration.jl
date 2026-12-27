@@ -101,6 +101,26 @@ end
         @test !isnothing(r.window) && hasproperty(r.metrics,:psd)
         @test all(v->!isnothing(v.pairs),r.channels)
 
+        if id in (:M3,:M4,:M5,:M6,:M7,:M8)
+            fast = LT.linked_modular_step(q,x;adaptive...,check_pairs=true,accelerator=:diagonal)
+            info2 = fast.cells.info
+            @test isequal(fast.cells.direct,direct)
+            @test fast.cells.low==low && fast.cells.high==high
+            for key in (:G,:L,:P,:face_current,:collision,:excluded,:continuity)
+                @test r.data[key]≈fast.data[key] rtol=2.e-10 atol=2.e-10
+            end
+            compare_state(fast.fresh,r.fresh)
+            @test info2.level==info.level && info2.gates==info.gates
+            @test only(info2.history).failures==entry.failures
+            @test info2.guard==info.guard
+            @test info2.reason==info.reason
+            @test fast.profile≈r.profile rtol=1e-10
+            @test fast.moments.current≈r.moments.current rtol=2e-9 atol=1e-5
+            for key in q.op.channels
+                @test info2.energy.powers[key]≈info.energy.powers[key] rtol=2e-9 atol=5e-7
+            end
+        end
+
         # У второго уровня Фейера три равных веса. Задаём узлы вручную,
         # включая обе стороны логарифмического ядра.
         t = sqrt(2.)/4
@@ -229,6 +249,8 @@ end
     q = problem(c,:M5,4)
     x = sample(q)
     step = LT.linked_modular_step
+    @test_throws ArgumentError step(q,x;accelerator=:diagonal)
+    @test_throws ArgumentError step(q,x;adaptive...,accelerator=:block)
     for invalid in ((;quadrature=:unknown),(;cell_level=1),(;cell_level=9),
             (;guard_order=1),(;guard_order=65))
         @test_throws ArgumentError step(q,x;merge(adaptive,invalid)...)

@@ -239,7 +239,9 @@ end
 новое правило по текущим инжекциям и потенциалу. Предел уточнения задаёт
 `cell_level`, первая дуга имеет порядок `guard_order`. Непрошедшая проверку
 квадратура прерывает отсчёт свободных шагов. Для всех моделей доступен
-полный путь, для диагональных ядер БДД также компактная подготовка.
+полный путь. На полосной БДД с `:diagonal` после компактной подготовки
+каждый свободный шаг вне центра восстанавливает полные блоки по
+скалярной рекурсии. В центре сохраняется исходное обращение.
 Якобиан на сетке центров для адаптивной подстановки не используется.
 """
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
@@ -278,7 +280,8 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     result = nothing
     tail = 0
     for i in 1:free
-        result = linked_modular_step(q,x;check_pairs,quadrature,cell_level,guard_order)
+        result = linked_modular_step(q,x;check_pairs,quadrature,cell_level,guard_order,
+            accelerator=isnothing(plan) ? :none : accelerator)
         failures = linked_modular_failures(result.metrics,q.line.shift)
         isnothing(plan) || append!(failures,result.cells.info.gates)
         tail = isempty(failures) ? tail+1 : 0
