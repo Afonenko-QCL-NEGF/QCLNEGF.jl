@@ -70,11 +70,13 @@ function legacy(c,U,s,sigma,n,p)
 end
 
 function modular(c,U,s,sigma,n,p,backend)
-    extra = (length(grid)-size(sigma,3))÷2
+    extra = (length(grid)-size(n,3))÷2
     energies = collect(grid[1+extra:end-extra])
     line = LT.linked_modular_line(c,energies,step,s;modes=0,periods=c.periods,
         phases=17,tails=0,backend,margin=extra,workers=1)
-    return LT.linked_modular_green(line,U,sigma,n,p)
+    @test line.z==grid
+    @test sort([space.periods for space in line.spaces]) == (iszero(s) ? [5] : [8,9])
+    return LT.linked_modular_green(line,U,sigma,n,p;balance=true)
 end
 
 function compare(c,obs,old,n,p,s)
@@ -83,6 +85,9 @@ function compare(c,obs,old,n,p,s)
     extra = (M-size(n,3))÷2
     @test size(obs.G)==size(obs.L)==size(obs.P)==(nz,nz,M,nk)
     @test size(obs.face_current)==(nz+1,M,nk)
+    @test maximum(obs.residual)<1e-10
+    @test maximum(abs,obs.excluded)<2e-10
+    @test maximum(abs,obs.continuity)<2e-10
     # Допуск учитывает разный порядок исключения почти свободных
     # сторон цепи. При пустых источниках в нуле A,L,P исчезают,
     # и сравнивать относительный скачок на этих узлах нельзя.
@@ -106,6 +111,7 @@ function compare(c,obs,old,n,p,s)
         collision = q in axes(n,3) ?
             real(dot(n[:,:,q,k],P)-dot(p[:,:,q,k],L)) : 0.
         @test faces[end]-faces[1] ≈ collision rtol=tol atol=2e-10
+        @test sum(obs.collision[:,e,k]) ≈ collision rtol=tol atol=2e-10
         if s!=0 && 1<=e+s<=M
             @test faces[end] ≈ obs.face_current[1,e+s,k] rtol=tol atol=2e-10
         end
@@ -145,8 +151,25 @@ end
     for name in (:G,:L,:P,:face_current)
         @test getproperty(base,name) ≈ getproperty(same,name) rtol=2e-11 atol=2e-11
     end
-    extended = modular(c,U,s,full,nn,pp,:band)
+    extended = modular(c,U,s,full,n,p,:band)
     compare(c,extended,legacy(c,U,s,full,nn,pp),nn,pp,s)
     @test norm(extended.G[:,:,outer,:]-base.G[:,:,outer,:])>1e-7
+    invalid = copy(full)
+    invalid[1,1,1,1] -= .01im
+    @test_throws ArgumentError modular(c,U,s,invalid,n,p,:band)
+
+    # Дополнительные |s| центров с каждой стороны заменяют один
+    # внешний период того же класса. При h=1 вместо h=2 торцы остаются
+    # на месте, а внутренние физические срезы должны сохраниться.
+    d = abs(s)
+    line = LT.linked_modular_line(c,en,step,s;periods=c.periods-2,margin=margin+d)
+    retained = d+1:length(grid)+d
+    @test line.z[retained]==grid
+    @test sort([space.periods for space in line.spaces])==[8,9]
+    moved = LT.linked_modular_green(line,U,sigma,n,p)
+    for name in (:G,:L,:P)
+        @test getproperty(moved,name)[:,:,retained,:] ≈ getproperty(base,name) rtol=2e-11 atol=2e-11
+    end
+    @test moved.face_current[:,retained,:] ≈ base.face_current rtol=2e-11 atol=2e-11
 end
 end

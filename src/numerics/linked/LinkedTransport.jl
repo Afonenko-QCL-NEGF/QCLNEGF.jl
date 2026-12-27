@@ -195,5 +195,7 @@ include("modular_scatter.jl")
 include("modular_sigma.jl")
 include("modular_power.jl")
 include("modular_line.jl")
+include("modular_problem.jl")
+include("modular_step.jl")
 
 end

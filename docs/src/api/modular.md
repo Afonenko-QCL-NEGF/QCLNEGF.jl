@@ -24,3 +24,34 @@ CurrentModule = QCLNEGF.LinkedTransport
 linked_modular_line
 linked_modular_green
 ```
+
+## Профили и измерение одного шага
+
+Входом служат параметры физической точки при нуле, одни грани BDD,
+дискретная мера, профиль доноров и один именованный вариант.
+`linked_modular_step` не ищет корень и не переносит критерии с предыдущей
+точки. Уже на первом шаге он выдаёт обе кинетики, новое состояние, средний
+по длине ток, ток на каждой грани и энергетический баланс. Сравнение
+использованных и свежих источников проводится до смешивания.
+
+```julia
+model = LT.linked_modular_model(:M1)
+q = LT.linked_modular_problem(p,n,s,g,profiles,model;
+    shift=1,periods=9,max_bytes=2^30)
+x = LT.linked_modular_seed(q;width=0.005)
+first = LT.linked_modular_step(q,x;check_pairs=true)
+second = LT.linked_modular_step(q,first.fresh)
+```
+
+В координатном интеграле плотности `profile` измеряется доля донорного
+листа в ячейке. Дополнительного множителя ширины нет. Мощность поля
+считается с током левой грани. В `window` выводится отклонение от блока
+проектора в центре открытой цепи на конечном окне без внешних вычетов
+и изменение этого блока между центрами. Это не сертификат суммы спектра.
+
+```@docs
+linked_modular_model
+linked_modular_problem
+linked_modular_seed
+linked_modular_step
+```

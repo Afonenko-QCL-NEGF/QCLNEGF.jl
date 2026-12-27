@@ -144,20 +144,24 @@ function _field_moments(p,w,chain,lo,hi,used,fresh)
             power[t] += a*energy*b
         end
     end
+    balance = _field_moment_balance(current,flux,seam,collision,power,w.stride,w.voltage*p.energy_scale_eV)
+    return (;current,direct,flux,seam,collision,balance)
+end
+
+function _field_moment_balance(current,flux,seam,collision,power,step,voltage_eV)
     # Согласование на смещённом шве и непрерывность на одинаковой
     # энергии — разные измерения.
-    step = w.stride
     ne = size(seam,1)
     mismatch = sum(abs((1<=i<=ne ? seam[i,2] : 0.)-
         (1<=i+step<=ne ? seam[i+step,1] : 0.)) for i in min(1,1-step):max(ne,ne-step))
     defect = seam[:,2]-seam[:,1]-collision[:,1]
-    field = w.voltage*p.energy_scale_eV*current[1]
+    field = voltage_eV*current[1]
     balance = (;spread=maximum(current)-minimum(current),seam_L1=mismatch,
         continuity_L1=norm(defect,1),collision_used=sum(collision[:,1]),
         collision_fresh=sum(collision[:,2]),energy_continuity=flux[end]-flux[1]-power[1],
         seam_power=field+flux[end]-flux[1],field,used=power[1],fresh=power[2],
         field_plus_used=field+power[1],field_plus_fresh=field+power[2])
-    return (;current,direct,flux,seam,collision,balance)
+    return balance
 end
 
 function _field_norm_ratio(A,B,w)

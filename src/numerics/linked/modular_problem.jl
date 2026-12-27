@@ -1,0 +1,132 @@
+export linked_modular_model, linked_modular_problem, linked_modular_seed
+
+"""
+    linked_modular_model(id; representation=nothing)
+
+Профили одного метода E0, M1…M10. В упругом контроле E0 можно выбрать
+`:wannier_5`, `:wannier_8` или `:bdd_coordinates`. Вариант M1 добавляет
+LO. Затем последовательно меняются базис, усреднение LO, тип LA, примеси,
+сплав, IFR, пространственная ковариация и разрешение пар колец.
+"""
+function linked_modular_model(id;representation=nothing)
+    ids = (:E0,:M1,:M2,:M3,:M4,:M5,:M6,:M7,:M8,:M9,:M10)
+    id isa Union{String,Symbol} && Symbol(id) in ids ||
+        throw(ArgumentError("неизвестный вариант переноса"))
+    name = Symbol(id)
+    i = findfirst(==(name),ids)-1
+    rep = i<2 ? :wannier_5 : i==2 ? :wannier_8 : :bdd_coordinates
+    if !isnothing(representation)
+        i==0 && representation in (:wannier_5,:wannier_8,:bdd_coordinates) ||
+            throw(ArgumentError("смена представления предусмотрена для E0"))
+        rep = representation
+    end
+    return (;id=name,representation=rep,lo=iszero(i) ? :off : :bulk_single_mode,
+        la=i<5 ? :elastic_cutoff : :inelastic_paired,impurity=i>=6,alloy=i>=7,ifr=i>=8,
+        covariance=i<9 ? :D : :full,groups=i<4 ? :one_per_channel :
+            (i<10 ? :two_lo_one_elsewhere : :all_rings))
+end
+
+function _modular_choice(model,nk)
+    canonical = linked_modular_model(model.id;
+        representation=model.id===:E0 ? model.representation : nothing)
+    isequal(canonical,model) || throw(ArgumentError("изменён именованный профиль"))
+    modes = model.representation===:wannier_5 ? 5 : model.representation===:wannier_8 ? 8 : 0
+    lo_groups = model.groups===:all_rings ? nk : model.groups===:two_lo_one_elsewhere ? 2 : 1
+    other_groups = model.groups===:all_rings ? nk : 1
+    covariance = model.covariance===:D ? :diagonal : :full
+    return (;modes,options=(;lo=model.lo!==:off,model.la,model.impurity,model.alloy,
+        model.ifr,covariance,lo_groups,other_groups))
+end
+
+# Проверяем до выделения массивов. В момент измерения могут оставаться
+# предыдущие инжекции, Γ, дисперсия, два выхода, каналы, история и шаг
+# повторного чтения. Буферы факторизаций учтены в line отдельно.
+function _modular_storage(nz,ne,nk,pad,channels,history)
+    matrix = 16big(nz)^2*ne*nk
+    dispersion = 16big(nz)^2*(ne+2big(pad))*nk
+    moments = 8big(ne)*nk*(4nz+32)
+    return (;matrix,dispersion,moments,bytes=(15+2channels+4big(history))*matrix+dispersion+moments)
+end
+
+"""
+    linked_modular_problem(p,n,s,g,profiles,model; shift,periods,max_bytes,
+        workers=1,backend=:band,dispersion=:causal,phases=17,tails=nothing,
+        history=0,roughness=:exponential,lo_longitudinal=:continuum,
+        la_options=(;),projection_tolerance=1e-3)
+
+Собрать пространственную цепь, угловые и радиальные матричные элементы,
+оси, сдвиги и шкалы одной точки. `p` задаёт физику при нуле, `shift`
+единожды задаёт подписанное падение в шагах электронной сетки.
+`:causal` оставляет дисперсию из окна до физических торцов,
+`:truncated` обнуляет вне окна всю самоэнергию.
+`history` резервирует память под историю ускорения, без запуска итераций.
+"""
+function linked_modular_problem(p,n,s,g,profiles,model;shift::Int,periods::Int,
+        max_bytes::Int,workers::Int=1,backend::Symbol=:band,dispersion::Symbol=:causal,
+        phases::Int=17,tails=nothing,history::Int=0,roughness::Symbol=:exponential,
+        lo_longitudinal::Symbol=:continuum,la_options::NamedTuple=(;),
+        projection_tolerance::Real=1.e-3)
+    iszero(p.F_bias) && p.Tᴸ==p.Tᴸᴼ && workers>0 && max_bytes>0 &&
+        -length(g.ε)<shift<length(g.ε) && periods>=3 && isodd(periods) &&
+        dispersion in (:causal,:truncated) && 0<=history<=24 ||
+        throw(ArgumentError("нужны холодный вход, одно поле, общая температура и ограниченная память"))
+    axes = _modular_choice(model,length(g.κ))
+    nz,ne,nk = length(g.x),length(g.ε),length(g.κ)
+    channels = 1+Int(axes.options.lo)+Int(model.impurity)+Int(model.alloy)+Int(model.ifr)
+    pad = dispersion===:causal ? Base.checked_mul(periods÷2,abs(shift)) : 0
+    sizeplan = _modular_storage(nz,ne,nk,pad,channels,history)
+    sizeplan.bytes<max_bytes || throw(ArgumentError("массивы точки требуют $(sizeplan.bytes) байт"))
+    available = max_bytes-Int(sizeplan.bytes)
+    reference_options = (;roughness,lo_longitudinal=axes.options.lo ? lo_longitudinal : :axis,
+        interface=model.ifr ? :local_product : :amplitude)
+    op = linked_modular_kernels(p,s,g,profiles;axes.options...,max_bytes=available,
+        la_options=merge(la_options,(;workers)),reference_options)
+    length(op.channels)==channels || error("неверный набор каналов")
+    kernel_bytes = Base.summarysize(op)
+    kernel_bytes<available || throw(ArgumentError("ядра не помещаются в бюджет точки"))
+    geo,_ = linked_reference_geometry(p,n,s,g,profiles;local_rank=nz,coordinates=true,
+        projection_tolerance)
+    chain = linked_bdd_chain(p,n,s,g,profiles,geo;periods)
+    op.x==g.x && op.widths==chain.spatial.widths && op.wk==chain.radial.weights &&
+        op.radii==chain.radial.nodes && op.en==g.ε ||
+        throw(ArgumentError("меры рассеяния и электронов различаются"))
+    line = linked_modular_line(chain,op.en,op.step,shift;modes=axes.modes,periods,
+        phases,tails,workers,backend,max_bytes=available-kernel_bytes)
+    storage = (;matrix=Int(sizeplan.matrix),kernel_bytes,history,
+        required_bytes=Int(sizeplan.bytes)+kernel_bytes+line.required_bytes)
+    units = (;spin=Float64(p.g_s),current_scale=ustrip(u"A/cm^2",s.J₀),energy_scale_eV=s.E₀_eV,
+        target_dimless=N._scaled_physics(p,s).Nᴰ²ᴰ)
+    all(x->isfinite(x) && x>0,units) &&
+        isapprox(dot(g.wˣ,profiles.Nᴰ),units.target_dimless;rtol=128eps(Float64)*nz) ||
+        throw(ArgumentError("изменены шкалы или донорный лист"))
+    shifts = isempty(op.shifts) ? [0] : op.shifts
+    groups = _field_energy_groups(ne,shift,shifts,trues(length(shifts)))
+    el = (;profiles,grids=g,scales=s)
+    return (;model,op,line,el,units,storage,groups,pad,dispersion,max_bytes,workers)
+end
+
+"""
+    linked_modular_seed(problem; width, mu=0.0, potential=nothing)
+
+Начальная положительная ширина в E₀ на физических ячейках с тепловым
+разделением пары. Параметр входит только в стартовые инжекции.
+В оператор Гамильтона дополнительное уширение не вносится.
+"""
+function linked_modular_seed(problem;width::Real,mu::Real=0.,potential=nothing)
+    (;op) = problem
+    U = isnothing(potential) ? zeros(op.nz) : Float64.(potential)
+    isfinite(width) && width>0 && isfinite(mu) && U isa Vector{Float64} &&
+        length(U)==op.nz && all(isfinite,U) ||
+        throw(ArgumentError("неверная начальная пара или потенциал"))
+    n = zeros(ComplexF64,op.nz,op.nz,op.ne,op.nk)
+    p = similar(n)
+    fill!(p,0.)
+    for e in 1:op.ne
+        f,b = _thermal_pair(op.en[e],mu,op.kT)
+        for k in 1:op.nk, i in 1:op.nz
+            n[i,i,e,k] = width*f
+            p[i,i,e,k] = width*b
+        end
+    end
+    return (;n,p,U,mu=Float64(mu))
+end
