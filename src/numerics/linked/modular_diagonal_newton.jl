@@ -180,6 +180,54 @@ end
 const _MODULAR_TRANSFER_WARMUP = 224
 const _MODULAR_TRANSFER_NEWTON = (;outer=32,krylov=128,linear_rtol=.03,backtracks=12)
 
+export linked_modular_direct_plan
+
+"""
+    linked_modular_direct_plan()
+
+Добавка к памяти и диску обычной подготовки `transfer_newton` при
+`newton_acceptance=:direct`, в байтах. Журнал содержит только скаляры
+и имена нарушений. Для 32 внешних шагов, 13 проб на шаг и двух крайних
+измерений нужно не более 450 записей. Матрицы одного прямого отклика
+помещаются в обычный резерв полного свободного шага.
+"""
+linked_modular_direct_plan() = (;extra_bytes=2^24,disk_bytes=2^24)
+
+function _modular_newton_log_bytes(q,acceptance)
+    acceptance===:raw && return 0
+    acceptance===:direct && q.model.id in (:M5,:M6,:M7,:M8) &&
+        q.dispersion===:causal && q.pad==q.line.h*abs(q.line.shift) && iszero(q.line.margin) &&
+        !hasproperty(q,:offgrid) && !hasproperty(q,:la_sampling) ||
+        throw(ArgumentError("прямая проверка Ньютона требует M5…M8 с причинным дополнением на центрах"))
+    return linked_modular_direct_plan().extra_bytes
+end
+
+# Ветвь :direct извлекает все семь строк и компактный образ из одного
+# полного F. Хранить его матрицы между пробами не требуется.
+function _modular_newton_direct(m,shift)
+    metrics = NamedTuple{_MODULAR_FIELD_READINGS}(map(k->m[k],_MODULAR_FIELD_READINGS))
+    return (;metrics,linked_modular_step_score(metrics,shift)...)
+end
+
+function _modular_newton_eval(q,x,acceptance)
+    if acceptance===:raw
+        F,m = _modular_damped(q,x,x.n)
+        return F,m,nothing
+    end
+    acceptance===:direct || throw(ArgumentError("неизвестное правило приёма шага Ньютона"))
+    result = linked_modular_step(q,_modular_expand(x);audit=true,check_pairs=true)
+    v = result.metrics
+    m = (;v.I,v.wn,v.wp,v.width,v.rP,v.dU,v.mean)
+    return _modular_compact(q,result.fresh),m,_modular_newton_direct(v,q.line.shift)
+end
+
+_modular_newton_ready(merit,direct) = merit<=1.e-11 && (isnothing(direct) || direct.R<=1)
+
+function _modular_direct_accept(previous,trial,alpha,measurable)
+    return measurable && (previous.W>1 || trial.W<=1) && trial.R<previous.R &&
+        (trial.R<=(1-1.e-4*alpha)*previous.R || trial.R<=1)
+end
+
 # Резерв исходных и пробных состояний, базиса, рабочих векторов и малой
 # задачи. Одно F нужно на входе и ещё одно на проверку направления.
 function _modular_newton_workspace(nz,ne,nk,budget,krylov)
@@ -209,7 +257,7 @@ function _modular_newton_groups(q)
 end
 
 # Проверяем до разогрева, даже если его первых шагов могло бы хватить.
-function _modular_transfer_newton_plan(q,accelerator,steps)
+function _modular_transfer_newton_plan(q,accelerator,steps;newton_acceptance=:raw)
     accelerator===:diagonal && q.model.id in (:M5,:M6,:M7,:M8) &&
         !iszero(q.line.shift) && q.line.backend===:band && q.groups.groups==1 ||
         throw(ArgumentError("transfer_newton требует поля, M5…M8 и полосной диагональной подготовки с одной группой"))
@@ -219,13 +267,14 @@ function _modular_transfer_newton_plan(q,accelerator,steps)
     if steps>_MODULAR_TRANSFER_WARMUP
         peak = max(peak,_modular_diagonal_tangent_bytes(q))
     end
+    peak += _modular_newton_log_bytes(q,newton_acceptance)
     peak+extra<=q.max_bytes ||
         throw(ArgumentError("для точки с подготовкой transfer_newton нужно до $(peak+extra) байт"))
     _modular_newton_groups(q)
     return nothing
 end
 
-function _modular_newton_validate(q,x,budget,outer,krylov,linear_rtol,backtracks)
+function _modular_newton_validate(q,x,budget,outer,krylov,linear_rtol,backtracks;newton_acceptance=:raw)
     1<=budget<=1042 && outer>0 && krylov>0 && 0<linear_rtol<1 && 0<=backtracks<=52 ||
         throw(ArgumentError("неверный бюджет Ньютона, размер GMRES или параметры шага"))
     !iszero(q.line.shift) && q.model.representation===:bdd_coordinates &&
@@ -239,14 +288,20 @@ function _modular_newton_validate(q,x,budget,outer,krylov,linear_rtol,backtracks
         size(A)==(nz,ne,nk) && all(z->isfinite(z) && z>=0,A),(x.n,x.p)) ||
         throw(ArgumentError("нужно конечное компактное состояние с неотрицательными n,p"))
     work = _modular_newton_workspace(nz,ne,nk,budget,krylov)
-    bytes = _modular_diagonal_tangent_bytes(q)+work.bytes
+    peak = _modular_diagonal_tangent_bytes(q)
+    log_bytes = _modular_newton_log_bytes(q,newton_acceptance)
+    if newton_acceptance===:direct
+        peak = max(peak,q.storage.required_bytes)
+    end
+    bytes = peak+work.bytes+log_bytes
     bytes<=q.max_bytes || throw(ArgumentError("для Ньютона нужно до $bytes байт"))
     return work.dim
 end
 
 """
     _modular_diagonal_newton(q,x; budget=1042, outer=24, krylov=32,
-                             linear_rtol=.03, backtracks=12, observe=identity)
+                             linear_rtol=.03, backtracks=12, observe=identity,
+                             newton_acceptance=:raw)
 
 Пробная подготовка при ненулевом поле с одной связной группой. Вход
 и `state` имеют компактные независимые n,p,U и неизменный mu. Бюджет
@@ -256,26 +311,32 @@ end
 
 Окаймление используется для построения базиса GMRES. В малой задаче
 минимизируются исходные строки и условие числа. Проба принимается
-только при уменьшении максимума прямых невязок с учётом числа после
+по умолчанию при уменьшении максимума семи невязок с учётом числа после
 фактической коррекции знака. Временный рост ошибки числа указан
 в `number_growth`. В `history` сохраняются все попытки сокращения шага.
 При остановке возвращается лучшее принятое состояние, включая начальное.
-`:prepared` означает лишь малую сырую невязку. Проверки ветви решения,
-свободной траектории и балансов остаются отдельными.
+При `newton_acceptance=:direct` каждое F измеряет полный шаг. Проверяются
+убывание R и сохранение уже выполненного условия окна. Для `:prepared`
+требуются малость семи невязок и R≤1. Проверки окна и восьми свободных
+шагов для физической приёмки остаются обязательными.
 """
 function _modular_diagonal_newton(q,x;budget::Int=1042,outer::Int=24,krylov::Int=32,
-        linear_rtol::Real=.03,backtracks::Int=12,observe=identity,on_initial=nothing)
-    dim = _modular_newton_validate(q,x,budget,outer,krylov,linear_rtol,backtracks)
-    F,m = _modular_damped(q,x,x.n)
+        linear_rtol::Real=.03,backtracks::Int=12,observe=identity,on_initial=nothing,
+        newton_acceptance::Symbol=:raw)
+    dim = _modular_newton_validate(q,x,budget,outer,krylov,linear_rtol,backtracks;newton_acceptance)
+    F,m,direct = _modular_newton_eval(q,x,newton_acceptance)
     initial = m
+    initial_direct = direct
     f_calls,jv = 1,Ref(0)
     accepted = 0
     history = NamedTuple[]
     status,reason = :outer_limit,"исчерпано число внешних шагов"
     merit = _modular_newton_merit(m)
-    isnothing(on_initial) || on_initial(m,merit)
+    if !isnothing(on_initial)
+        isnothing(direct) ? on_initial(m,merit) : on_initial(m,merit,direct)
+    end
     for step in 1:outer
-        if merit<=1.e-11
+        if _modular_newton_ready(merit,direct)
             status,reason = :prepared,"достигнут допуск сырой подстановки"
             break
         elseif !(m.I>0 && isfinite(inv(m.I)))
@@ -311,12 +372,12 @@ function _modular_diagonal_newton(q,x;budget::Int=1042,outer::Int=24,krylov::Int
                 f_calls+jv[]<budget || break
                 a = ldexp(1.,-cut)
                 correction = (;clipped=0,amount=0.,clip_max=0.,clip_relative=0.)
-                local trial,Fnext,next
+                local trial,Fnext,next,next_direct
                 try
                     trial,correction = _modular_newton_trial(x,direction,a)
                     clip_max = max(clip_max,correction.clip_max)
                     f_calls += 1
-                    Fnext,next = _modular_damped(q,trial,trial.n)
+                    Fnext,next,next_direct = _modular_newton_eval(q,trial,newton_acceptance)
                 catch err
                     _modular_newton_numerical(err) || rethrow()
                     push!(attempts,(;alpha=a,accepted=false,valid=false,correction...,
@@ -328,11 +389,18 @@ function _modular_diagonal_newton(q,x;budget::Int=1042,outer::Int=24,krylov::Int
                 # линия. Даже уменьшив максимум невязок, такая проба
                 # уничтожает направление числа следующего шага (9405).
                 measurable = next.I>0 && isfinite(inv(next.I))
-                improved = measurable && test<previous && (test<=(1-1.e-4*a)*previous || test<=1.e-11)
-                push!(attempts,(;alpha=a,accepted=improved,valid=true,measurable,correction...,
-                    calls=f_calls+jv[],merit=test,number_growth=abs(next.I-1.)-number,metrics=next))
+                improved = if isnothing(direct)
+                    measurable && test<previous && (test<=(1-1.e-4*a)*previous || test<=1.e-11)
+                else
+                    _modular_direct_accept(direct,next_direct,a,measurable)
+                end
+                attempt = (;alpha=a,accepted=improved,valid=true,measurable,correction...,
+                    calls=f_calls+jv[],merit=test,number_growth=abs(next.I-1.)-number,metrics=next)
+                isnothing(next_direct) || (attempt=(;attempt...,direct=next_direct))
+                push!(attempts,attempt)
                 if improved
                     x,F,m,merit,alpha = trial,Fnext,next,test,a
+                    direct = next_direct
                     accepted += 1
                     break
                 end
@@ -343,7 +411,7 @@ function _modular_diagonal_newton(q,x;budget::Int=1042,outer::Int=24,krylov::Int
                 else
                     status,reason = :line_search_failed,"прямое измерение не подтвердило достаточного убывания"
                 end
-            elseif merit<=1.e-11
+            elseif _modular_newton_ready(merit,direct)
                 status,reason = :prepared,"достигнут допуск сырой подстановки"
             elseif budget-f_calls-jv[]<2
                 status,reason = :budget,"нет бюджета на следующий шаг и проверку"
@@ -352,24 +420,28 @@ function _modular_diagonal_newton(q,x;budget::Int=1042,outer::Int=24,krylov::Int
         row = (;step,accepted=improved,alpha,previous,merit,metrics=m,
             number_growth=abs(m.I-1.)-number,clip_max,scales=metric.scales,gmres=info,
             trials=attempts,f_calls,jv_calls=jv[],calls=f_calls+jv[])
+        isnothing(direct) || (row=(;row...,direct))
         push!(history,row)
         observe(row)
         (!improved || status in (:prepared,:budget)) && break
     end
-    return (;state=x,status,reason,metrics=m,initial,merit,history,accepted,
+    result = (;state=x,status,reason,metrics=m,initial,merit,history,accepted,
         f_calls,jv_calls=jv[],calls=f_calls+jv[])
+    return isnothing(direct) ? result : (;result...,acceptance=:direct,initial_direct,direct)
 end
 
 # Разогрев уже оплачен. При пропуске Ньютона сохраняем последние
 # показания transfer до смешивания, без скрытого сырого вызова F.
-function _modular_after_transfer(q,x,records,steps,observe)
+function _modular_after_transfer(q,x,records,steps,observe;newton_acceptance=:raw)
     warmup = length(records)
-    budget = steps-warmup
+    # Для :direct резерв GMRES рассчитан на остаток после всех 224 шагов.
+    # Даже досрочно готовый transfer ещё не проверял фактический вход.
+    budget = steps-(newton_acceptance===:direct ? _MODULAR_TRANSFER_WARMUP : warmup)
     parameters = _MODULAR_TRANSFER_NEWTON
     history = NamedTuple[]
     m = last(records).metrics
     ready = _modular_preready(m)
-    if ready || iszero(budget)
+    if newton_acceptance===:raw && (ready || iszero(budget))
         status,reason = ready ? (:warmup_ready,"достигнут допуск при разогреве") :
             (:warmup_only,"весь бюджет израсходован на разогрев")
         return x,(;warmup,budget,parameters...,calls=0,f_calls=0,jv_calls=0,
@@ -377,16 +449,21 @@ function _modular_after_transfer(q,x,records,steps,observe)
     end
     # Номера шагов общие с разогревом и свободными подстановками.
     # calls в строке и в её пробах отсчитывается от первого сырого F.
-    function on_initial(metrics,merit)
-        observe((;step=warmup+1,mode=:newton,outer=0,metrics,merit,x.mu,
-            calls=1,f_calls=1,jv_calls=0))
+    function on_initial(metrics,merit,direct=nothing)
+        row = (;step=warmup+1,mode=:newton,outer=0,metrics,merit,x.mu,
+            calls=1,f_calls=1,jv_calls=0)
+        observe(isnothing(direct) ? row : (;row...,direct))
     end
     function on_outer(row)
         item = (;row...,outer=row.step,step=warmup+row.calls)
         push!(history,item)
         observe((;item...,mode=:newton,x.mu))
     end
-    r = _modular_diagonal_newton(q,x;budget,parameters...,observe=on_outer,on_initial)
-    return r.state,(;warmup,budget,parameters...,r.calls,r.f_calls,r.jv_calls,
+    r = _modular_diagonal_newton(q,x;budget,parameters...,observe=on_outer,on_initial,newton_acceptance)
+    info = (;warmup,budget,parameters...,r.calls,r.f_calls,r.jv_calls,
         r.status,r.reason,r.accepted,r.initial,r.metrics,r.merit,history)
+    if newton_acceptance===:direct
+        info = (;info...,r.acceptance,r.initial_direct,r.direct)
+    end
+    return r.state,info
 end

@@ -216,7 +216,7 @@ end
 """
     linked_modular_iterate(q,start; prepare=:none,steps=0,free=1,blend=0.5,
         check_pairs=false,observe=identity,save_step=nothing,accelerator=:none,anderson=:fixed,
-        save_history=nothing,resume_history=nothing,
+        save_history=nothing,resume_history=nothing,newton_acceptance=:raw,
         quadrature=:centres,cell_level=4,guard_order=8,cell_rule=:fejer2,cell_moments=false,
         radial_rule=:original,radial_order=8,radial_nodes=256,radial_rank=256,radial_inertia=false)
 
@@ -229,14 +229,27 @@ end
 `:transfer_newton` доступен для M5…M8 с `accelerator=:diagonal`,
 ненулевым полем и одной связной группой. Начальные n и p должны
 быть неотрицательны и обе иметь ненулевую массу. Первые 224 шага
-или весь меньший бюджет отданы `:transfer`. Если уже достигнут допуск
-подготовки 1e-11, Ньютон пропускается. Остаток бюджета ограничивает
+или весь меньший бюджет отданы `:transfer`. При `newton_acceptance=:raw`
+достижение допуска подготовки 1e-11 пропускает Ньютон. Остаток бюджета ограничивает
 сумму сырых подстановок F и действий Jv, включая отклонённые пробы.
 В `preparation` остаётся только разогрев. Дополнительное поле `newton`
 содержит его длину, бюджет и фактическую цену Ньютона, историю и
 причину остановки. Если `newton.calls == 0`, показатели взяты из
 последней строки разогрева. Обработчик `observe` получает первый F
 и каждый внешний шаг Ньютона с общим номером по расходу F и Jv.
+
+При `newton_acceptance=:direct` нужны `:transfer_newton`, причинное дополнение,
+центры энергии и колец, `anderson=:fixed`, `check_pairs=true`, 225…1042 шага
+подготовки и восемь свободных. Даже при раннем завершении разогрева бюджет
+Ньютона равен `steps-224`. В него входит обязательный полный отклик F на
+фактическом входе после разогрева. Каждая проба измеряется после ограничения
+знака. Для приёма нужны измеримое число и строгое убывание R из
+`linked_modular_step_score` хотя бы на долю 1e-4 α либо до R≤1. Выполненное
+условие окна должно сохраниться. Для готовности подготовки нужны R≤1 и
+прежний допуск семи невязок. В `newton.initial_direct` и `newton.direct`
+хранятся начальная и последняя удержанная оценки. Все восемь свободных
+откликов выполняются заново, с обязательной проверкой окна.
+
 Все полевые стратегии сохраняют μ. При заданной глубине истории
 от двух шагов до Ньютона применяется метод Андерсона с регистрацией
 коррекции знака. По умолчанию `anderson=:fixed` сохраняет исходные
@@ -282,6 +295,7 @@ end
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
         blend::Float64=.5,check_pairs::Bool=false,observe=identity,save_step=nothing,
         accelerator::Symbol=:none,anderson::Symbol=:fixed,save_history=nothing,resume_history=nothing,
+        newton_acceptance::Symbol=:raw,
         quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,
         cell_rule::Symbol=:fejer2,cell_moments::Bool=false,radial_rule::Symbol=:original,
         radial_order::Int=8,radial_nodes::Int=256,radial_rank::Int=256,radial_inertia::Bool=false)
@@ -295,6 +309,9 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     accelerator in (:none,:diagonal,:block,:wannier) || throw(ArgumentError("неизвестный метод подготовки"))
     compact = accelerator===:diagonal
     use_newton = prepare===:transfer_newton
+    newton_acceptance===:raw || (newton_acceptance===:direct && use_newton &&
+        check_pairs && free==8 && _MODULAR_TRANSFER_WARMUP<steps<=1042 && anderson===:fixed) ||
+        throw(ArgumentError("неверный план прямой проверки Ньютона"))
     plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule,cell_moments)
     radial = _modular_radial_selection(q,radial_rule,radial_order,radial_nodes,radial_rank,plan,accelerator,radial_inertia)
     joint = _modular_history_admission(q,steps,anderson,plan,radial)
@@ -318,7 +335,7 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     !isnothing(radial) && use_newton && throw(ArgumentError("радиальный шаг несовместим с Ньютоном"))
     isnothing(plan) || (!use_newton && accelerator in (:none,:diagonal)) ||
         throw(ArgumentError("адаптивная мера требует полной или диагональной подготовки без Ньютона"))
-    use_newton && _modular_transfer_newton_plan(q,accelerator,steps)
+    use_newton && _modular_transfer_newton_plan(q,accelerator,steps;newton_acceptance)
     prep = accelerator===:block ? _modular_block_problem(q) :
         accelerator===:wannier ? _modular_wfast_problem(q) : q
     initial = compact ? _modular_compact(q,start) : start
@@ -327,7 +344,7 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
             throw(ArgumentError("transfer_newton требует две непустые неотрицательные инжекции"))
         warm = min(steps,_MODULAR_TRANSFER_WARMUP)
         state,records = _modular_prepare(prep,initial,:transfer,warm,blend,observe;anderson)
-        state,newton = _modular_after_transfer(prep,state,records,steps,observe)
+        state,newton = _modular_after_transfer(prep,state,records,steps,observe;newton_acceptance)
         calls = length(records)+newton.calls
     else
         state,records = _modular_prepare(prep,initial,prepare,steps,blend,observe,plan,radial;
@@ -342,6 +359,10 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
         result = linked_modular_step(q,x;check_pairs,quadrature,cell_level,guard_order,cell_rule,cell_moments,
             radial_rule,radial_order,radial_nodes,radial_rank,radial_inertia,
             accelerator=isnothing(plan) ? :none : accelerator)
+        if i==1 && newton_acceptance===:direct
+            isequal(newton.direct,_modular_newton_direct(result.metrics,q.line.shift)) ||
+                error("первый свободный отклик не воспроизвёл удержанную оценку Ньютона")
+        end
         failures = linked_modular_failures(result.metrics,q.line.shift)
         isnothing(plan) || append!(failures,result.cells.info.gates)
         isnothing(radial) || append!(failures,result.radial.info.gates)
