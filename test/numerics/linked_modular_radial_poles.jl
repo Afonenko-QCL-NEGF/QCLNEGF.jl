@@ -154,12 +154,18 @@ end
     @test narrow.complete && same_roots(narrow.poles,[.125+1.e-8im,-.1,-.1])
     @test spectrum(.125-1.e-8im).reason===:noncausal
     @test spectrum(NaN).reason===:nonfinite
+    tiny = fill(1.e-15-1.e-16im,1,1)
+    @test !LT._modular_radial_spectrum(tiny,Diagonal([1.]),0.,2.e-15).complete
     for z in (0.,.25,.125,.125+1.e-18im,.25+eps(.25))
         result = spectrum(z)
         @test !result.complete && isempty(result.poles) && result.reason===:unresolved
     end
     A = ComplexF64[.12+.4im .1; 0 .12+.4im]
     @test LT._modular_radial_spectrum(A,Diagonal(ones(2)),0.,.25).reason===:defective
+    # (B − λI)² = 0, λ=1/8+3i/8. Вход не треугольный, мнимая
+    # часть положительна, ширина велика по сравнению с округлением.
+    B = ComplexF64[.125+.625im .25; .25 .125+.125im]
+    @test LT._modular_radial_spectrum(B,Diagonal(ones(2)),0.,.25).reason===:defective
     @test LT._modular_radial_spectrum(A,[1. 1.;1. 1.],0.,.25).reason===:slope
 end
 end

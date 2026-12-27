@@ -42,7 +42,8 @@ function _modular_radial_spectrum(A,D,lo,hi)
         dnorm,ynorm = opnorm(D,Inf),opnorm(Y,Inf)
         scale = max(opnorm(A,Inf),dnorm*maximum(abs,poles))*ynorm
         residual = err/max(scale,floatmin(Float64))
-        isfinite(scale) && isfinite(residual) && residual<=1.e-11 || return fail(:residual)
+        isfinite(scale) && isfinite(residual) || return fail(:nonfinite)
+        residual<=1.e-11 || return fail(:residual,residual)
 
         # B⁻¹ A Y = Λ + B⁻¹ (A Y − B Λ). Нормы дают общую оценку
         # радиусов кругов Гершгорина. Пороги обратной ошибки и потери
@@ -54,7 +55,19 @@ function _modular_radial_spectrum(A,D,lo,hi)
         radius = max(128eps(Float64)*hi,inverse*max(err,8n*eps(Float64)*scale))
         for z in poles
             imag(z)>=-128eps(Float64)*max(1.,abs(z)) || return fail(:noncausal,residual)
+            lo<=real(z)<=hi && imag(z)<=0 && return fail(:unresolved,residual)
             abs(z-clamp(real(z),lo,hi))>radius || return fail(:unresolved,residual)
+        end
+        # У жордановой пары расщепление порядка √ε иногда проходит
+        # проверку обратной ошибки. При перекрытии кругов требуем,
+        # чтобы определитель Грама различал два направления в метрике D.
+        # Само совпадение полюсов допустимо, кратности не удаляем.
+        for j in 2:n, i in 1:j-1
+            abs(poles[i]-poles[j])<=2radius || continue
+            a,b = view(eig.vectors,:,i),view(eig.vectors,:,j)
+            scale2 = real(dot(a,a))*real(dot(b,b))
+            scale2-abs2(dot(a,b))>128eps(Float64)*n*scale2 ||
+                return fail(:defective,residual)
         end
         return (;poles,complete=true,reason=:ok,maximum_rank=n,residual)
     catch e

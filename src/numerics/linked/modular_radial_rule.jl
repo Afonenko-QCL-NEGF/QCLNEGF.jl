@@ -19,19 +19,19 @@ end
 # берём дополнительный угол, чтобы не вычитать два числа вблизи π/2.
 # Масштаб s = min |λ-x| ограничивает степени единицей. Эта скалярная
 # проверка не требует дополнительных обращений Грина.
-function _modular_radial_repeated(x,w,z,m)
+function _modular_radial_repeated(x,w,z,m,ref)
     a,b = real(z),abs(imag(z))
     d = abs(a-clamp(a,0.,1.))
     s = hypot(d,b)
     f = @. (s/abs(z-x))^2
-    if iszero(b)
-        # Вещественный полюс допускается лишь строго вне отрезка.
+    if b<=sqrt(eps(Float64)/m)*d
+        # Строго внешний полюс. При m(b/d)² ≤ eps даже высший момент
+        # совпадает с вещественным пределом до округления.
         exact(r) = -d*expm1(-(2r-1)*log1p(1/d))/(2r-1)
         return all(r->abs(sum(w.*f.^r)/exact(r)-1)<=_MODULAR_RADIAL_TOL,2:m)
     end
     span = atan(b,a*(a-1)+b*b)
     start = iszero(d) ? atan(-a,b) : atan(b,d+1)
-    ref = gauss_rule(64)
     θ = @. start + (span/2)*(1+ref.nodes)
     c = iszero(d) ? cos.(θ).^2 : (sin.(θ)./(b/s)).^2
     scale = s^2*(span/b)/2
@@ -48,7 +48,8 @@ end
 function _modular_radial_tail(x,w,z)
     a,b = real(z),abs(imag(z))
     g = abs(z)>2 ? -log1p(-inv(z)) : log(z)-log(z-1)
-    k = iszero(b) ? inv(a*(a-1)) : atan(b,a*(a-1)+b*b)/b
+    d = abs(a-clamp(a,0.,1.))
+    k = b<=sqrt(eps(Float64))*d ? inv(a*(a-1)) : atan(b,a*(a-1)+b*b)/b
     v,h = zero(ComplexF64),0.
     for i in eachindex(x)
         u = inv(z-x[i])
@@ -58,9 +59,10 @@ function _modular_radial_tail(x,w,z)
     return abs(v-g)<=_MODULAR_RADIAL_TOL*abs(g) && abs(h-k)<=_MODULAR_RADIAL_TOL*k
 end
 
-function _modular_radial_panel(a,b,width,poles,order,offset)
+function _modular_radial_panel(a,b,width,poles,order,offset,probe=nothing)
     h = b-a
-    rule = _annular_gauss(poles,a,b,order)
+    !isempty(poles) && isnothing(probe) && (probe=gauss_rule(32))
+    rule = _annular_gauss(poles,a,b,order;probe)
     (;nodes,degree) = rule
     a<nodes[1]<nodes[end]<b && all(>(0),diff(nodes)) ||
         throw(ArgumentError("непредставимые узлы кольца"))
@@ -117,6 +119,9 @@ function _modular_radial_rule(lo,hi,poles;order::Int,complete::Bool,
     nodes,weights,used = Float64[],Float64[],ComplexF64[]
     panels = NamedTuple[]
     pending = [(lo,hi)]
+    # Вспомогательные узлы скалярной меры одни на все панели. Обычный
+    # Гаусс не требует ни опоры Стилтьеса, ни интеграла кратного полюса.
+    probe,ref = nothing,nothing
     while !isempty(pending)
         a,b = pop!(pending)
         h = b-a
@@ -125,10 +130,12 @@ function _modular_radial_rule(lo,hi,poles;order::Int,complete::Bool,
         near(z) = imag(z)>0 && abs(z-a)+abs(z-b)<=1.45h
         selected = filter(near,spectrum)
         if length(selected)<order
+            !isempty(selected) && isnothing(probe) && (probe=gauss_rule(32))
             p = try
-                _modular_radial_panel(a,b,width,selected,order,length(nodes))
+                _modular_radial_panel(a,b,width,selected,order,length(nodes),probe)
             catch ex
-                ex isa ArgumentError || rethrow()
+                ex isa ArgumentError || (ex isa LinearAlgebra.LAPACKException && ex.info>0) ||
+                    rethrow()
                 return plain(:moments)
             end
             resolved = true
@@ -140,15 +147,19 @@ function _modular_radial_rule(lo,hi,poles;order::Int,complete::Bool,
                     j += 1
                 end
                 λ = (z-a)/h
+                isfinite(λ) || return plain(:resolution)
                 m = j-i
                 if !near(z) && !_modular_radial_tail(p.x,p.w,λ)
                     resolved = false
                     break
                 end
-                if m>1 && !_modular_radial_repeated(p.x,p.w,λ,m)
-                    near(z) && return plain(:moments)
-                    resolved = false
-                    break
+                if m>1
+                    isnothing(ref) && (ref=gauss_rule(64))
+                    if !_modular_radial_repeated(p.x,p.w,λ,m,ref)
+                        near(z) && return plain(:moments)
+                        resolved = false
+                        break
+                    end
                 end
                 i = j
             end

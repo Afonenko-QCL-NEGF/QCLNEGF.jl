@@ -97,6 +97,15 @@ end
         @test fallback.nodes==gl.nodes && fallback.weights==gl.weights
         @test isempty(fallback.poles) && fallback.panels==gl.panels
     end
+    # Левая часть уже может быть принята, но правая требует ещё узлов.
+    # Возвращаем ровно одну прямую панель на всём родительском кольце.
+    late = LT._modular_radial_rule(0,1,[c];order=8,complete=true,max_nodes=16)
+    @test (late.mode,late.reason)==(:direct,:budget) && late.panels==gl.panels
+    # Кратность допустима по порядку, но |D|² вблизи пика уходит в ноль
+    # при округлении Float64. Нельзя выдавать формулу с потерянной массой.
+    failed = LT._modular_radial_rule(0,1,fill(.5+1.e-10im,20);order=32,complete=true)
+    @test (failed.mode,failed.reason)==(:direct,:moments) && isempty(failed.poles)
+    check_measure(failed,0.,1.,32)
     rule(a,b;kw...) = LT._modular_radial_rule(a,b,poles;complete=true,kw...)
     @test_throws ArgumentError rule(-1,1;order=8)
     @test_throws ArgumentError rule(1,1;order=8)
