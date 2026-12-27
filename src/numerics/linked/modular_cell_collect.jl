@@ -40,7 +40,8 @@ function _modular_cell_add!(total,data,weight)
     end
 end
 
-function _modular_cell_collect(q,x,rule,compact,control;first,check_pairs=false,short=nothing,cache=nothing)
+function _modular_cell_collect(q,x,rule,compact,control;first,check_pairs=false,short=nothing,
+        cache=nothing,envelope=nothing)
     total = map(v->isnothing(v) ? nothing : zero(v),first)
     # До усреднения L и P сохраняем моменты каждой кинетики. При
     # компактной подготовке это только физическая диагональ.
@@ -60,6 +61,9 @@ function _modular_cell_collect(q,x,rule,compact,control;first,check_pairs=false,
             data = iszero(phase) ? first : linked_modular_cell_phase(q,x,phase;balance=true)
             push!(rows,_modular_cell_node(q,x,data,phase,weight,check_pairs))
         end
+        # Кэш компактного прохода переиспользует массивы уже на следующей
+        # фазе. Берём экстремумы до усреднения, без множителя weight.
+        isnothing(envelope) || _modular_envelope_add!(envelope,data,q.op.step)
         _modular_cell_add!(total,data,weight)
         isnothing(moments) || _modular_cell_moment_add!(moments,data,phase,weight,q.op.step)
     end

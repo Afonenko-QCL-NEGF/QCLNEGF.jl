@@ -50,7 +50,7 @@ end
 
 """
     linked_modular_cell_plan(nz,ne,nk,pad,workers; level=4,guard_order=8,
-        cell_rule=:fejer2,cell_moments=false)
+        cell_rule=:fejer2,cell_moments=false,cell_support=:none)
 
 Верхняя оценка дополнительной памяти и числа вещественных и комплексных
 фаз за один шаг адаптации. Включает прямой контроль, все зафиксированные
@@ -60,18 +60,22 @@ end
 `max_nodes` узлов. Правило `:resonance` использует два вложенных порядка
 на панелях и независимое разбиение Гаусса при `cell_moments=true`
 и уровне 5…8. Дополнительная память включает отбор по текущим дугам.
+Для этих панелей `cell_support=:audit` резервирует также экстремумы
+спектра на фактических узлах. Число обращений остаётся прежним.
 """
 function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order::Int=8,
-        cell_rule::Symbol=:fejer2,cell_moments::Bool=false)
+        cell_rule::Symbol=:fejer2,cell_moments::Bool=false,cell_support::Symbol=:none)
     cell_rule in (:fejer2,:edge_cubic,:resonance) || throw(ArgumentError("неизвестное правило фаз"))
     panels = cell_rule===:resonance
     !panels || (cell_moments && level>=5) ||
         throw(ArgumentError("панелям по резонансам нужны моменты и уровень от 5 до 8"))
+    cell_support===:none || (cell_support===:audit && panels) ||
+        throw(ArgumentError("контроль опоры :audit доступен только на панелях :resonance"))
     2<=level<=8 && 2<=guard_order<=64 ||
         throw(ArgumentError("уровень Фейера 2…8 и порядок контура 2…64"))
     contour = _modular_cell_guard_bytes(nz,ne,nk,pad,workers,2guard_order)
     matrix = 16big(nz)^2*ne*nk
-    face = 8big(nz+1)*ne*nk
+    face = 8*(big(nz)+1)*ne*nk
     # Центры, два последующих уровня, независимое разбиение, их моменты,
     # две массы и временные разности. Хранение не растёт с числом фаз.
     extra = contour+36matrix+36face+16big(ne)*nk+128big(1<<level)^2+2^20
@@ -90,6 +94,14 @@ function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order:
         extra += c.extra_bytes
         options = (;options...,candidate_capacity=c.capacity,candidate_bytes=c.extra_bytes)
     end
+    if cell_support===:audit
+        # Четыре массива на текущую опору и столько же на предыдущую,
+        # пока очередной свободный шаг ещё не заменил предыдущий ответ.
+        support = 8face+2^20
+        support<=typemax(Int) || throw(ArgumentError("слишком большой план контроля опоры"))
+        extra += support
+        options = (;options...,cell_support,support_bytes=Int(support))
+    end
     extra<=typemax(Int) || throw(ArgumentError("слишком большой план фаз"))
     max_nodes = (1<<level)-1
     # На панелях центр бывает отдельной опорой. Считаем все вызовы
@@ -99,11 +111,13 @@ function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order:
         extra_bytes=Int(extra),rule=cell_rule,check=:split_gauss_7_16,options...)
 end
 
-function _modular_cell_admission(q,level,guard_order,cell_rule=:fejer2,cell_moments=false)
+function _modular_cell_admission(q,level,guard_order,cell_rule=:fejer2,cell_moments=false,
+        cell_support=:none)
     q.dispersion===:causal && q.line.margin==0 && q.line.M==q.line.N==q.op.ne ||
         throw(ArgumentError("для адаптации нужна причинная дисперсия и общая сетка"))
     (;nz,ne,nk) = q.op
-    plan = linked_modular_cell_plan(nz,ne,nk,q.pad,q.workers;level,guard_order,cell_rule,cell_moments)
+    plan = linked_modular_cell_plan(nz,ne,nk,q.pad,q.workers;
+        level,guard_order,cell_rule,cell_moments,cell_support)
     bytes = big(q.storage.required_bytes)+plan.extra_bytes
     bytes<=q.max_bytes || throw(ArgumentError("адаптивные фазы требуют до $bytes байт"))
     return plan

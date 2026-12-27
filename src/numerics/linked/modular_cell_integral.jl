@@ -18,12 +18,14 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
     # В каждом состоянии полностью обновляем две дуги и исходную фазу.
     # Не переносим ни ранее разрешённые ячейки, ни старый список пиков.
     moments = get(plan,:cell_moments,false)
+    audit = get(plan,:cell_support,:none)===:audit
     control = _modular_cell_guard_pair(q,x,plan.guard_order;moments)
     resonance = plan.rule===:resonance
     selection = resonance ? _modular_resonance_measure(q,control,plan) : nothing
     # Кэш принадлежит только этой подстановке. Оставляем второй половине
     # плана обе массы, аккумуляторы, центр, журнал и временные разности.
-    ordinary = plan.extra_bytes-get(plan,:moment_bytes,0)-get(plan,:candidate_bytes,0)
+    ordinary = plan.extra_bytes-get(plan,:moment_bytes,0)-get(plan,:candidate_bytes,0)-
+        get(plan,:support_bytes,0)
     cache = compact && _modular_cell_reuse_bytes(q)<=ordinary÷2 ?
         _modular_cell_reuse(q,x) : nothing
     first = if !compact
@@ -33,16 +35,23 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
     else
         map(copy,_modular_cell_reuse!(cache,0.))
     end
-    project(rule) = _modular_cell_collect(q,x,rule,compact,control;first,check_pairs,short,cache)
-    centre = project(_modular_cell_fejer(1))
+    # Обе опоры принадлежат только этому состоянию. Центр может не входить
+    # в основное правило. Все узлы low уже есть среди узлов high.
+    (;nz,ne,nk) = q.op
+    main = audit ? _modular_envelope(nz,ne,nk) : nothing
+    combined = audit ? _modular_envelope(nz,ne,nk) : nothing
+    project(rule,envelope=nothing) = _modular_cell_collect(q,x,rule,compact,control;
+        first,check_pairs,short,cache,envelope)
+    centre = project(_modular_cell_fejer(1),combined)
     low = resonance ? project(selection.low) : centre
     history = NamedTuple[]
     count = 1
     start = resonance ? plan.level : 2
     for level in start:plan.level
         if resonance
-            high = project(selection.high)
-            other = project(selection.shifted)
+            high = project(selection.high,main)
+            audit && _modular_envelope_merge!(combined,main)
+            other = project(selection.shifted,combined)
             count = selection.count
         else
             high = project(_modular_cell_fejer(level,plan.rule))
@@ -67,6 +76,16 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
                 push!(failures,:panel_resolution)
             end
         end
+        if audit
+            arrays = (;high_min=main.minimum,high_max=main.maximum,
+                union_min=combined.minimum,union_max=combined.maximum)
+            support = linked_modular_cell_envelope(control.low,control.high,
+                control.guard.scale,high.rule,other.rule,arrays)
+            support.high.nodes==length(high.rule.nodes) &&
+                support.combined.nodes==selection.panels.distinct ||
+                error("контроль опоры использовал иной состав фаз")
+            append!(failures,_modular_envelope_failures(support))
+        end
         entry = (;level,count,change,shifted,high.mass,failures,extra...)
         push!(history,entry)
         if isempty(failures) || level==plan.level
@@ -75,6 +94,10 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
             witness = (;level,count,compact,reason,coverage_verified=false,
                 control.guard,centre_mass=centre.mass,history,direct)
             resonance && (witness = (;witness...,selection.panels))
+            if audit
+                witness = (;witness...,support)
+                return (;high,centre,control,witness,cache,support=arrays)
+            end
             return (;high,centre,control,witness,cache)
         end
         low = high
@@ -97,7 +120,8 @@ function _modular_cell_balance_failures(energy)
 end
 
 function _modular_cell_finish(q,x,plan,check_pairs;accelerator=:none)
-    (;high,centre,control,witness) = _modular_cell_quadrature(q,x,plan;check_pairs,accelerator)
+    integral = _modular_cell_quadrature(q,x,plan;check_pairs,accelerator)
+    (;high,centre,control,witness) = integral
     result = _modular_complete_step(q,x,high.data;audit=true,check_pairs)
     direct = _modular_complete_step(q,x,centre.data;audit=true,check_pairs)
     gates = _modular_cell_balance_failures(high.energy)
@@ -114,12 +138,13 @@ function _modular_cell_finish(q,x,plan,check_pairs;accelerator=:none)
             low_edge=a.edge,high_edge=b.edge,high.moments...)
         cells = (;cells...,moments=full)
     end
+    hasproperty(integral,:support) && (cells = (;cells...,integral.support))
     return (;result...,cells)
 end
 
 """
     linked_modular_cell_integral(q,x; level=4,guard_order=8,check_pairs=false,
-        accelerator=:none,cell_rule=:fejer2,cell_moments=false)
+        accelerator=:none,cell_rule=:fejer2,cell_moments=false,cell_support=:none)
 
 Адаптивная подстановка на исходных энергетических ячейках с общими
 фазами для полевых и фононных сдвигов. Ширина и обе исходные инжекции
@@ -147,11 +172,18 @@ end
 используется скалярная рекурсия с восстановлением полных матриц.
 Обе входные инжекции обязаны быть диагональными. В центре остаётся
 прямой путь с теми же границами открытой цепи.
+
+На панелях `:resonance` опция `cell_support=:audit` проверяет основную
+опору и объединение с центром и сдвинутыми узлами при тех же весах
+интегрирования. В `cells.support` лежат минимум и максимум ΔE(L+P)/(2π)
+по фазам до взвешивания, по каждой диагонали и по следу в последней
+строке. В `cells.info.support` записаны проверки моментов двух дуг.
+Отсутствие сигнала не доказывает полноту спектра.
 """
 function linked_modular_cell_integral(q,x;level::Int=4,guard_order::Int=8,
         check_pairs::Bool=false,accelerator::Symbol=:none,cell_rule::Symbol=:fejer2,
-        cell_moments::Bool=false)
+        cell_moments::Bool=false,cell_support::Symbol=:none)
     _modular_validate_state(q,x)
-    plan = _modular_cell_admission(q,level,guard_order,cell_rule,cell_moments)
+    plan = _modular_cell_admission(q,level,guard_order,cell_rule,cell_moments,cell_support)
     return _modular_cell_finish(q,x,plan,check_pairs;accelerator)
 end

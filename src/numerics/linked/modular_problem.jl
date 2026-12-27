@@ -133,6 +133,9 @@ end
 
 export linked_modular_plan
 
+# Та же оценка при проверке сохранённой описи без повторной сборки ядер.
+_modular_plan_overhead(nz,basis,qz) = 16big(nz)^2*(2big(basis)+1)^2*12 + 64big(nz)*qz + 2^20
+
 """
     linked_modular_plan(p,n,s,g,model; shift,periods,max_bytes, ...)
 
@@ -165,8 +168,7 @@ function linked_modular_plan(p,n,s,g,model;shift::Int,periods::Int,
     dims = (;diagonal=reshape(1:Base.checked_mul(nz,nk),nz,nk),periods)
     layout,_ = _modular_line_layout(dims,g.ε,axes.step,shift;modes=options.modes,periods,
         phases,tails,workers,backend,max_bytes)
-    geometry = 16big(nz)^2*(2big(n.P_basis)+1)^2*12 + 64big(nz)*length(g.qᶻ)
-    bytes = sizeplan.bytes+layout.required_bytes+kernel+geometry+2^20
+    bytes = sizeplan.bytes+layout.required_bytes+kernel+_modular_plan_overhead(nz,n.P_basis,length(g.qᶻ))
     bytes<=max_bytes || throw(ArgumentError("для основных массивов точки нужно $bytes байт"))
     return (;nz,nk,ne,shift,voltage=layout.voltage,step=axes.step,periods,modes=options.modes,
         matrix=Int(sizeplan.matrix),chain_bytes=layout.required_bytes,classes=layout.d,
