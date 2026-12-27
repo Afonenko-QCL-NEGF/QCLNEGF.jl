@@ -51,6 +51,7 @@ makedocs(
             "api/modular_scatter.md",
             "api/modular_sigma.md",
             "api/modular_power.md",
+            "api/modular.md",
             "api/bdd_basis.md",
             "api/bdd_joint.md",
             "api/bdd_quadrature.md",
