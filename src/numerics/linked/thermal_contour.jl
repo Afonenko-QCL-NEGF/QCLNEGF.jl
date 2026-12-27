@@ -51,16 +51,22 @@ end
 # Обе половины частот при одном и том же z. Взятие вещественной части
 # только положительной половины корректно исключительно на вещественной оси.
 function _contour_regular(G,μ,omega,moment,z)
-    r,_,nw,nk = size(G)
+    r,c,nw,nk = size(G)
+    r==c || throw(DimensionMismatch("ожидались квадратные матрицы G"))
     nw==length(omega)==length(moment) || throw(DimensionMismatch("частоты Мацубары"))
     A = [moment[j]/(2*(e-μ-im*omega[j])) for j in 1:nw, e in z]
     B = [moment[j]/(2*(e-μ+im*omega[j])) for j in 1:nw, e in z]
     H = Array{ComplexF64}(undef,r,r,length(z),nk)
+    negative = Array{ComplexF64}(undef,r,r,nw)
     for k in 1:nk
         X = reshape(view(G,:,:,:,k),r*r,nw)
         Y = reshape(view(H,:,:,:,k),r*r,length(z))
         mul!(Y,X,A)
-        mul!(Y,conj.(X),B,1.,1.)
+        # G(μ−iω) = G(μ+iω)†. Меняются местами только матричные индексы.
+        for j in 1:nw
+            copyto!(view(negative,:,:,j),adjoint(view(G,:,:,j,k)))
+        end
+        mul!(Y,reshape(negative,r*r,nw),B,1.,1.)
     end
     all(isfinite,H) || error("нечисловая термическая разность")
     return H
@@ -174,7 +180,28 @@ end
     end
 end
 
+# Ниже снимается только один треугольник. В нуле проверяем ту же
+# взаимность, что в _matsubara_reciprocity!, до усреднения по кольцам.
+# Сам регулярный член на комплексной линии не обязан быть диссипативным.
+function _contour_triangle_check(G)
+    r,c,ne,nk = size(G)
+    r==c || throw(DimensionMismatch("матрицы на тепловой линии не квадратные"))
+    Base.require_one_based_indexing(G)
+    for k in 1:nk,e in 1:ne
+        scale,delta = 1.,0.
+        for j in 1:r,i in 1:j
+            x,y = G[i,j,e,k],G[j,i,e,k]
+            scale = max(scale,abs(x),abs(y))
+            delta = max(delta,abs(x-y))
+        end
+        isfinite(scale) && delta<=1.e-10*scale ||
+            throw(ArgumentError("упаковка треугольника требует симметрии на тепловой линии"))
+    end
+    return nothing
+end
+
 @views function _contour_scatter!(S,plan,op,G,regular,workers)
+    _contour_triangle_check(G)
     if get(op,:reduced,false)
         _contour_scatter!(view(S,:,:,:,1:1),_single_plan(plan,op),_single_op(op),
             _radial_sum(G,op.wk),regular,workers)
