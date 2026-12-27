@@ -212,5 +212,6 @@ include("modular_field_mass.jl")
 include("modular_groups.jl")
 include("modular_diagonal_newton.jl")
 include("modular_offset.jl")
+include("modular_cell_phase.jl")
 
 end

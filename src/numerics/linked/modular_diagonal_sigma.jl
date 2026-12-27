@@ -24,7 +24,8 @@ end
 одно общее ядро и по одному вектору БПФ на работника. Для вариаций
 обеих инжекций `signed=true` разрешает любой знак при тех же ядре и окне.
 """
-function _modular_diagonal_sigma(n,p;pad=0,workers=1,max_bytes=typemax(Int),signed::Bool=false)
+function _modular_diagonal_sigma(n,p;pad=0,workers=1,max_bytes=typemax(Int),signed::Bool=false,
+        phase::Float64=0.)
     ndims(n)==3 && size(n)==size(p) && all(>(0),size(n)) ||
         throw(DimensionMismatch("ожидались непустые диагонали (z,E,k)"))
     n isa AbstractArray{Float64,3} && p isa AbstractArray{Float64,3} ||
@@ -43,7 +44,7 @@ function _modular_diagonal_sigma(n,p;pad=0,workers=1,max_bytes=typemax(Int),sign
         _modular_diagonal_positive(p)
     end
     (;count,span,slots) = plan
-    (;kernel,forward,backward) = _modular_sigma_kernel(plan)
+    (;kernel,forward,backward) = _modular_sigma_kernel(plan,phase)
     S = Array{ComplexF64}(undef,nz,span,nk)
     N._production_worker_ranges!(nz*nk,slots;nested=true) do _,lo,hi
         x = Vector{ComplexF64}(undef,count)

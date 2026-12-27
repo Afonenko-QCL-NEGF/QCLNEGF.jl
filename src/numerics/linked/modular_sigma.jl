@@ -23,16 +23,19 @@ function _modular_sigma_plan(n,p,pad,workers,max_bytes)
     return (;nz,ne,nk,pad,span=Int(span),radius,count,pairs,slots)
 end
 
-# Для одной ячейки [0,1] координата d+1/2 даёт коэффициент лага d.
-# Отрицательные лаги восстанавливаем из нечётности главного значения.
-# Скачок на исходных центрах добавляем после БПФ, без свёртки.
-function _modular_sigma_kernel(plan)
+# Скачок на исходном окне добавляем после БПФ, без свёртки.
+function _modular_sigma_kernel(plan,phase::Float64=0.)
     (;count,radius) = plan
+    abs(phase)<.5 || throw(ArgumentError("фаза должна быть строго внутри ячейки"))
     kernel = zeros(ComplexF64,count)
-    positive = reshape(view(kernel,2:radius+1),1,radius)
-    _field_band_kernel!(positive,range(1.5;step=1.,length=radius))
-    for d in 1:radius
-        kernel[count-d+1] = -kernel[d+1]
+    if iszero(phase)
+        positive = reshape(view(kernel,2:radius+1),1,radius)
+        _field_band_kernel!(positive,range(1.5;step=1.,length=radius))
+        for d in 1:radius
+            kernel[count-d+1] = -kernel[d+1]
+        end
+    else
+        _modular_cell_kernel!(kernel,radius,phase)
     end
     opts = (;flags=N.FFTW.ESTIMATE | N.FFTW.UNALIGNED,num_threads=1)
     forward = N.FFTW.plan_fft!(kernel;opts...)
@@ -51,9 +54,9 @@ end
     end
 end
 
-function _modular_sigma_fft(n,p,plan)
+function _modular_sigma_fft(n,p,plan,phase::Float64=0.)
     (;nz,ne,nk,pad,span,count,pairs,slots) = plan
-    (;kernel,forward,backward) = _modular_sigma_kernel(plan)
+    (;kernel,forward,backward) = _modular_sigma_kernel(plan,phase)
     S = Array{ComplexF64}(undef,nz,nz,span,nk)
     N._production_worker_ranges!(pairs*nk,slots;nested=true) do _,lo,hi
         x = Vector{ComplexF64}(undef,count)
@@ -87,7 +90,8 @@ end
 
 # Для линейного отклика вариации n,p могут иметь оба знака. Эрмитовость,
 # размерности, бюджет и сама причинная карта при этом остаются прежними.
-function _modular_sigma(n,p;pad=0,workers=1,max_bytes=typemax(Int),check_positive::Bool=true)
+function _modular_sigma(n,p;pad=0,workers=1,max_bytes=typemax(Int),check_positive::Bool=true,
+        phase::Float64=0.)
     plan = _modular_sigma_plan(n,p,pad,workers,max_bytes)
     _modular_occupation(plan,n)
     _modular_occupation(plan,p)
@@ -95,7 +99,7 @@ function _modular_sigma(n,p;pad=0,workers=1,max_bytes=typemax(Int),check_positiv
         minimum(_field_positivity((n,p),workers))>=-1e-10 ||
             throw(ArgumentError("отрицательная инжекция причинной самоэнергии"))
     end
-    return _modular_sigma_fft(n,p,plan)
+    return _modular_sigma_fft(n,p,plan,phase)
 end
 
 """
