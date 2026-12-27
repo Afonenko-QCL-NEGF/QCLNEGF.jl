@@ -202,7 +202,8 @@ end
 """
     linked_modular_iterate(q,start; prepare=:none,steps=0,free=1,blend=0.5,
         check_pairs=false,observe=identity,save_step=nothing,accelerator=:none,
-        quadrature=:centres,cell_level=4,guard_order=8,cell_rule=:fejer2)
+        quadrature=:centres,cell_level=4,guard_order=8,cell_rule=:fejer2,
+        radial_rule=:original,radial_order=8,radial_nodes=256,radial_rank=256)
 
 Подготовка с последующими полностью свободными подстановками.
 `:thermal` находит μ только при нуле. `:damped` смешивает два выхода
@@ -243,11 +244,17 @@ end
 каждый свободный шаг вне центра восстанавливает полные блоки по
 скалярной рекурсии. В центре сохраняется исходное обращение.
 Якобиан на сетке центров для адаптивной подстановки не используется.
+
+Для `radial_rule=:rational` или `:gauss` пересчитывается общая мера по
+площади кольца на каждом шаге. Используются исходные энергетические центры
+и полные матрицы при подготовке и проверке. Критерий прямого сравнения и
+незавершённый поиск полюсов учитываются при подсчёте свободной серии.
 """
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
         blend::Float64=.5,check_pairs::Bool=false,observe=identity,save_step=nothing,
         accelerator::Symbol=:none,quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,
-        cell_rule::Symbol=:fejer2)
+        cell_rule::Symbol=:fejer2,radial_rule::Symbol=:original,
+        radial_order::Int=8,radial_nodes::Int=256,radial_rank::Int=256)
     prepare in (:none,:thermal,:damped,:charge,:transfer,:transfer_newton) &&
         (prepare===:none)==iszero(steps) &&
         0<=steps<=1049 && 1<=free<=1050-steps && 0<blend<=1 &&
@@ -259,6 +266,8 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     compact = accelerator===:diagonal
     use_newton = prepare===:transfer_newton
     plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule)
+    radial = _modular_radial_selection(q,radial_rule,radial_order,radial_nodes,radial_rank,plan,accelerator)
+    !isnothing(radial) && use_newton && throw(ArgumentError("радиальный шаг несовместим с Ньютоном"))
     isnothing(plan) || (!use_newton && accelerator in (:none,:diagonal)) ||
         throw(ArgumentError("адаптивная мера требует полной или диагональной подготовки без Ньютона"))
     use_newton && _modular_transfer_newton_plan(q,accelerator,steps)
@@ -273,7 +282,7 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
         state,newton = _modular_after_transfer(prep,state,records,steps,observe)
         calls = length(records)+newton.calls
     else
-        state,records = _modular_prepare(prep,initial,prepare,steps,blend,observe,plan)
+        state,records = _modular_prepare(prep,initial,prepare,steps,blend,observe,plan,radial)
         calls = length(records)
     end
     x = iszero(steps) ? start : compact ? _modular_expand(state) : state
@@ -282,13 +291,16 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     tail = 0
     for i in 1:free
         result = linked_modular_step(q,x;check_pairs,quadrature,cell_level,guard_order,cell_rule,
+            radial_rule,radial_order,radial_nodes,radial_rank,
             accelerator=isnothing(plan) ? :none : accelerator)
         failures = linked_modular_failures(result.metrics,q.line.shift)
         isnothing(plan) || append!(failures,result.cells.info.gates)
+        isnothing(radial) || append!(failures,result.radial.info.gates)
         tail = isempty(failures) ? tail+1 : 0
         row = (;step=calls+i,mode=:free,metrics=result.metrics,
             mu=x.mu,failures,tail,current=copy(result.moments.current),profile=copy(result.profile))
         isnothing(plan) || (row=(;row...,cell=result.cells.info))
+        isnothing(radial) || (row=(;row...,radial=result.radial.info))
         push!(checks,row)
         observe(row)
         isnothing(save_step) || save_step(i,result)
@@ -298,10 +310,12 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     return use_newton ? (;stats...,newton) : stats
 end
 
-function _modular_prepare(q,x,prepare,steps,blend,observe,plan=nothing)
+function _modular_prepare(q,x,prepare,steps,blend,observe,plan=nothing,radial=nothing)
     records,history = NamedTuple[],nothing
     for i in 1:steps
-        if !isnothing(plan)
+        if !isnothing(radial)
+            y,m,radial_info = _modular_radial_prepare(q,x,prepare,radial)
+        elseif !isnothing(plan)
             y,m,cell = _modular_cell_prepare(q,x,prepare,plan)
         elseif prepare===:thermal
             y,m = _modular_thermal(q,x)
@@ -313,9 +327,11 @@ function _modular_prepare(q,x,prepare,steps,blend,observe,plan=nothing)
         x,history,info = _modular_trial(q,x,y,history,blend,prepare===:thermal)
         row = (;step=i,mode=prepare,metrics=m,mu=x.mu,mixing=info)
         isnothing(plan) || (row=(;row...,cell))
+        isnothing(radial) || (row=(;row...,radial=radial_info))
         push!(records,row)
         observe(row)
-        _modular_preready(m) && (isnothing(plan) || cell.reason===:consistent) && break
+        _modular_preready(m) && (isnothing(plan) || cell.reason===:consistent) &&
+            (isnothing(radial) || isempty(radial_info.gates)) && break
     end
     return x,records
 end

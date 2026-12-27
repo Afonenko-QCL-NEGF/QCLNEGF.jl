@@ -102,7 +102,7 @@ function linked_modular_problem(p,n,s,g,profiles,model;shift::Int,periods::Int,
     shifts = isempty(op.shifts) ? [0] : op.shifts
     groups = _field_energy_groups(ne,shift,shifts,trues(length(shifts)))
     el = (;profiles,grids=g,scales=s)
-    return (;model,op,line,el,units,storage,groups,pad,dispersion,max_bytes,workers)
+    return (;model,op,line,el,units,storage,groups,pad,dispersion,max_bytes,workers,chain.radial)
 end
 
 """
