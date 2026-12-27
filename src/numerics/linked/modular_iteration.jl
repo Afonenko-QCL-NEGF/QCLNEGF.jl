@@ -41,14 +41,14 @@ end
 # переносим долю одной кинетики в другую с сохранением ширины на каждом
 # узле. Убывающий хвост для дефицита определяется Ферми-функцией из нуля.
 # Ответ на это направление вычисляется на той же замороженной Γ.
-function _modular_charge_trial(q,x)
+function _modular_charge_trial(q,x;extend=false)
     (;op,line,units,el,workers) = q
     iszero(line.shift) && throw(ArgumentError("полевой перенос задан при нуле"))
     _modular_validate_state(q,x)
     sigma = linked_modular_sigma(x.n,x.p;pad=q.pad,workers,max_bytes=q.max_bytes)
     data = linked_modular_green(line,x.U,sigma,x.n,x.p)
     before = sum(_modular_charge(q,data.L))
-    amount = 0.
+    amount,extension = 0.,0.
     if abs(before-1.)>1e-14
         if before>1.
             amount = (before-1.)/before
@@ -65,11 +65,23 @@ function _modular_charge_trial(q,x)
             # добавления, второе сохраняет малую незаполненную долю.
             full = linked_modular_green(line,x.U,sigma,n,p)
             response = sum(_modular_charge(q,full.L))
-            response>0 && 1. - before<=response*(1+1e-12) ||
-                throw(ArgumentError("теплового направления недостаточно для заряда"))
-            amount = -min(1.,(1. - before)/response)
-            data.L .+= (-amount) .* full.L
-            data.P .= (1+amount) .* data.P .+ (-amount) .* full.P
+            if response>0 && 1. - before<=response*(1+1e-12)
+                amount = -min(1.,(1. - before)/response)
+                data.L .+= (-amount) .* full.L
+                data.P .= (1+amount) .* data.P .+ (-amount) .* full.P
+            else
+                extend || throw(ArgumentError("теплового направления недостаточно для заряда"))
+                # Полностью занять f p, затем долю оставшегося (1−f)p.
+                # Это направление сохраняет Γ и использует обе уже
+                # вычисленные кинетики. Приёмка всегда без переноса.
+                capacity = sum(_modular_charge(q,full.P))
+                shortage = 1. - before - response
+                capacity>0 && 0<shortage<=capacity*(1+1e-12) ||
+                    throw(ArgumentError("полного спектра недостаточно для заряда"))
+                amount,extension = -1.,min(1.,shortage/capacity)
+                data.L .+= full.L .+ extension .* full.P
+                data.P .= (1-extension) .* full.P
+            end
         end
     end
     profile = _modular_charge(q,data.L)
@@ -78,7 +90,7 @@ function _modular_charge_trial(q,x)
     src = linked_modular_scatter(op,data.L,data.P;workers,channels=false)
     fresh = (;src.n,src.p,U,x.mu)
     err = _modular_pair_errors(op,x,fresh)
-    return fresh,(;I=before,after=sum(profile),amount,err...,rP=g.r_P,dU=g.delta_U,mean=g.mean)
+    return fresh,(;I=before,after=sum(profile),amount,extension,err...,rP=g.r_P,dU=g.delta_U,mean=g.mean)
 end
 
 # В метрике Андерсона участвуют Γ и обе инжекции. Дополнительная
@@ -146,7 +158,10 @@ end
 Подготовка с последующими полностью свободными подстановками.
 `:thermal` находит μ только при нуле. `:damped` смешивает два выхода
 и потенциал. `:charge` в поле проверяет перенос заполнения при фиксированной
-ширине. Две последние стратегии сохраняют μ. При заданной глубине истории
+ширине. `:transfer` при нехватке теплового направления дополнительно
+переносит долю остальных незанятых источников. Параметр `extension`
+показывает эту долю даже при неудачном начальном приближении.
+Все полевые стратегии сохраняют μ. При заданной глубине истории
 от двух шагов применяется метод Андерсона с регистрацией коррекции знака.
 `:none` требует нуля подготовительных шагов. `save_step(i,result)` получает
 каждый свободный шаг до перехода к следующему. Данные не должны изменяться
@@ -154,10 +169,10 @@ end
 """
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
         blend::Float64=.5,check_pairs::Bool=false,observe=identity,save_step=nothing)
-    prepare in (:none,:thermal,:damped,:charge) && (prepare===:none)==iszero(steps) &&
+    prepare in (:none,:thermal,:damped,:charge,:transfer) && (prepare===:none)==iszero(steps) &&
         0<=steps<=1049 && 1<=free<=1050-steps && 0<blend<=1 &&
         (prepare!==:thermal || iszero(q.line.shift)) &&
-        (prepare!==:charge || !iszero(q.line.shift)) ||
+        (!(prepare in (:charge,:transfer)) || !iszero(q.line.shift)) ||
         throw(ArgumentError("неверный план подготовки или свободной серии"))
     _modular_validate_state(q,start)
     records,checks = NamedTuple[],NamedTuple[]
@@ -165,8 +180,8 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     for i in 1:steps
         if prepare===:thermal
             y,m = _modular_thermal(q,x)
-        elseif prepare===:charge
-            y,m = _modular_charge_trial(q,x)
+        elseif prepare in (:charge,:transfer)
+            y,m = _modular_charge_trial(q,x;extend=prepare===:transfer)
         else
             step = linked_modular_step(q,x;audit=false)
             y,m = step.fresh,step.metrics

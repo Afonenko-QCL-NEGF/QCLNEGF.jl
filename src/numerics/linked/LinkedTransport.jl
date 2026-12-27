@@ -198,5 +198,7 @@ include("modular_line.jl")
 include("modular_problem.jl")
 include("modular_step.jl")
 include("modular_iteration.jl")
+include("modular_groups.jl")
+include("modular_offset.jl")
 
 end

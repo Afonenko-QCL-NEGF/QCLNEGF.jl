@@ -193,6 +193,18 @@ end
         end
         unavailable = problem(c,shift;target=before+1.2delta)
         @test_throws ArgumentError LT._modular_charge_trial(unavailable,x)
+        capacity = sum(sheet(base,P-D))
+        extended = problem(c,shift;target=before+delta+.13capacity)
+        y,m = LT._modular_charge_trial(extended,x;extend=true)
+        @test m.amount==-1. && y.mu==x.mu
+        @test m.extension≈.13 atol=tol
+        @test m.after≈1. atol=tol
+        check_fresh(extended,x,y,m,L+D+0.13 .* (P-D),0.87 .* (P-D))
+        impossible = problem(c,shift;target=before+delta+1.1capacity)
+        @test_throws ArgumentError LT._modular_charge_trial(impossible,x;extend=true)
+        raw = LT.linked_modular_iterate(extended,x;prepare=:transfer,steps=1,free=2)
+        @test raw.preparation[1].metrics.extension≈.13 atol=tol
+        @test length(raw.checks)==2 && all(row->row.mu==x.mu,raw.checks)
         @test_throws ArgumentError LT._modular_thermal(base,x)
         @test x==saved
     end
