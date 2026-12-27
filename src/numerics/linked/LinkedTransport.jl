@@ -190,6 +190,9 @@ include("bdd_tails.jl")
 include("bdd_field_probe.jl")
 
 include("modular_space.jl")
+include("modular_space_band.jl")
 include("modular_scatter.jl")
+include("modular_sigma.jl")
+include("modular_power.jl")
 
 end
