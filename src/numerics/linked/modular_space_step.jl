@@ -110,20 +110,56 @@ function linked_modular_project(space,blocks;frame=nothing)
     return _modular_project(space,blocks,frame,r)
 end
 
+# В дальних хвостах K и промежуточные элементы R*K бывают субнормальными.
+# Сдвиг на целую степень двойки позволяет округлить их к исходному масштабу
+# только после второго произведения и усреднения сопряжённых элементов.
+function _modular_kinetic_scale(K)
+    scale = norm(K)
+    isfinite(scale) || throw(ArgumentError("нечисловая кинетика перед развёрткой"))
+    if 0 < scale < 0x1p-512
+        return K .* 0x1p512,0x1p-512
+    end
+    return K,1.
+end
+
+# Применяется только к эрмитовым L и P. При взаимной компенсации вкладов
+# относительная ошибка по малому результату не ограничивает округление.
+# Два комплексных произведения и сравнение с сопряжённой парой дают
+# оценку порядка r ε ‖R‖² ‖K‖ в норме Фробениуса, r — число столбцов R.
+function _modular_kinetic_return(R,K)
+    ishermitian(K) || throw(ArgumentError("неэрмитова кинетика перед развёрткой"))
+    B,undo = _modular_kinetic_scale(K)
+    X = (R*B)*R'
+    bound = 16eps(Float64)*size(R,2)*norm(R)^2*norm(B)
+    isfinite(bound) || throw(ArgumentError("нечисловая оценка ошибки развёртки"))
+    for j in axes(X,2), i in 1:j
+        x,y = X[i,j],conj(X[j,i])
+        abs(x-y)<=bound || throw(ArgumentError("дефект эрмитовости развёртки выше ошибки округления"))
+        z = (x+y)*(.5undo)
+        isfinite(z) || throw(ArgumentError("нечисловая развёртка кинетики"))
+        X[i,j],X[j,i] = z,conj(z)
+    end
+    return X
+end
+
+# На обеих сторонах шва берём элемент слева направо в одном порядке.
+# Матричный блок K между разными опорами может быть прямоугольным.
+function _modular_kinetic_seam(left,K,right)
+    B,undo = _modular_kinetic_scale(K)
+    value = only((left*B)*right')*undo
+    isfinite(value) || throw(ArgumentError("нечисловая кинетика на шве"))
+    return imag(value)
+end
+
 function _modular_population(space,X,rows)
     (;geometry,nz,W) = space
-    # В расширении присутствуют обе стороны каждого физического среза.
-    # Внешние стенки имеют нулевой поток, а не связь с другим торцом.
-    left = first(rows)>1
-    right = last(rows)<size(W,1)
-    extended = view(W,first(rows)-left:last(rows)+right,:)
-    block = extended*X*extended'
-    inner = 1+left:nz+left
-    local_block = block[inner,inner]
+    local_block = _modular_kinetic_return(view(W,rows,:),X)
     density = real.(diag(local_block))
     flow = zeros(nz+1)
-    left && (flow[1] = geometry.hop*imag(block[first(inner),first(inner)-1]))
-    right && (flow[end] = geometry.hop*imag(block[last(inner),last(inner)+1]))
+    row(i) = view(W,i:i,:)
+    seam(i) = geometry.hop*_modular_kinetic_seam(row(i),X,row(i+1))
+    first(rows)>1 && (flow[1] = -seam(first(rows)-1))
+    last(rows)<size(W,1) && (flow[end] = seam(last(rows)))
     for j in 1:nz-1
         flow[j+1] = imag(local_block[j,j+1])
     end

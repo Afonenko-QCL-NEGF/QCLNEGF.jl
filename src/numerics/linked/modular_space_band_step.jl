@@ -43,7 +43,7 @@ end
 
 function _modular_band_population(space,chosen,key,j,cols,R)
     (;geometry,nz) = space
-    local_block = R*_modular_band_kinetic(space,chosen,key,cols,cols)*R'
+    local_block = _modular_kinetic_return(R,_modular_band_kinetic(space,chosen,key,cols,cols))
     density = real.(diag(local_block))
     flow = zeros(nz+1)
     flow[2:end-1] .= imag.(diag(local_block,1))
@@ -53,10 +53,10 @@ function _modular_band_population(space,chosen,key,j,cols,R)
         next = j+side
         next in 1:space.periods || continue
         remote,T = _modular_band_rows(space,next)
-        K = _modular_band_kinetic(space,chosen,key,cols,remote)
-        i,t = side<0 ? (1,nz) : (nz,1)
-        value = only(R[i:i,:]*K*T[t:t,:]')
-        flow[side<0 ? 1 : nz+1] = geometry.hop*imag(value)
+        a,b,left,right = side<0 ? (remote,cols,T,R) : (cols,remote,R,T)
+        K = _modular_band_kinetic(space,chosen,key,a,b)
+        value = _modular_kinetic_seam(view(left,nz:nz,:),K,view(right,1:1,:))
+        flow[side<0 ? 1 : nz+1] = side*geometry.hop*value
     end
     return (;local_block,density,flow)
 end
