@@ -190,7 +190,8 @@ function _modular_field_sigma_error(ws,x)
     return norm(exact-observed)/max(norm(exact),norm(observed),floatmin(Float64))
 end
 
-function _modular_field_mass_plan(q,r,inside,outside,reference,bound,continuation)
+function _modular_field_mass_plan(q,r,inside,outside,reference,bound,continuation,near=false)
+    near isa Bool || throw(ArgumentError("near должен быть логическим значением"))
     (;lo,hi,strips) = _modular_field_mass_input(q,r,inside,outside,reference,bound,continuation)
     (;op,line,max_bytes) = q
     (;ne,nk,nz,step) = op
@@ -207,6 +208,10 @@ function _modular_field_mass_plan(q,r,inside,outside,reference,bound,continuatio
     z2 = big(nz)^2
     working = z2*(2big(ne)+4big(P)+64) + (z2+4)*longest + 40big(ne)
     base = big(q.storage.required_bytes)+16*(slots*working+z2*(6big(nk)+8))+512big(P+nk)
+    extension = if near
+        base += linked_modular_field_near_plan(nz,nk,line.h,q.workers).extra_bytes
+        _modular_field_near_layout(line,strips,lo,hi)
+    end
     base<=max_bytes || throw(ArgumentError("не хватает памяти для полевой массы"))
     for X in (r.used.n,r.used.p)
         _modular_occupation(op,X)
@@ -250,7 +255,8 @@ function _modular_field_mass_plan(q,r,inside,outside,reference,bound,continuatio
         rule = layout(fixed)
         (;space=fixed,radii,bound=limit,arc=path(ne,lo,outside),layout=rule,fft=_modular_field_fft(rule))
     end
-    return (;lo,hi,bands,fixed=fixedrule,slots,required_bytes=Int(required))
+    plan = (;lo,hi,bands,fixed=fixedrule,slots,required_bytes=Int(required))
+    return near ? (;plan...,near=extension) : plan
 end
 
 @inline function _modular_field_add!(target,G,w)
@@ -258,11 +264,12 @@ end
     return nothing
 end
 
-function _modular_field_band!(inner,node,q,r,width,band,k,solve)
+function _modular_field_band!(inner,node,q,r,width,band,k,solve,near=nothing)
     (;line,op) = q
     (;space,origin,centres,lanes,layout,fft) = band
     ws = _modular_field_workspace(width,space.offsets,line.shift,layout,fft)
-    pieces = zeros(ComplexF64,op.nz,op.nz,length(centres))
+    selected = isnothing(near) ? centres : space.offsets
+    pieces = zeros(ComplexF64,op.nz,op.nz,length(selected))
     mismatch = dyson = sigma_error = 0.
     # На вещественной оси переизмеряем каждое m на первой, средней
     # и последней позициях полосы. Стены те же, что у исходного шага.
@@ -282,7 +289,7 @@ function _modular_field_band!(inner,node,q,r,width,band,k,solve)
         if i==1 || i==cld(length(band.z),2) || i==length(band.z)
             sigma_error = max(sigma_error,_modular_field_sigma_error(ws,band.x[i]))
         end
-        vals = solve(space,k,band.z[i],r.used.U,line.voltage,S;centres)
+        vals = solve(space,k,band.z[i],r.used.U,line.voltage,S;centres=selected)
         for (j,v) in enumerate(vals)
             dyson = max(dyson,v.residual)
             _modular_field_add!(view(pieces,:,:,j),v.G,band.weights[i])
@@ -290,17 +297,18 @@ function _modular_field_band!(inner,node,q,r,width,band,k,solve)
     end
     piece_error = 0.
     temp = zeros(ComplexF64,op.nz,op.nz)
-    for (j,m) in enumerate(centres)
+    for m in centres
         fill!(temp,0.)
         for t in 0:length(lanes)-1
             index = origin+m*line.shift+t
             _modular_field_add!(temp,view(r.data.G,:,:,index,k),op.step/(2π))
         end
-        A = view(pieces,:,:,j)
+        A = view(pieces,:,:,m-first(selected)+1)
         piece_error += norm(temp-A)
         node .+= temp
         inner .+= A
     end
+    isnothing(near) || _modular_field_near_add!(near,pieces,band,k,line)
     return (;dyson,mismatch,sigma_error,piece_error)
 end
 
@@ -324,7 +332,7 @@ function _modular_field_mass_ring!(out,plan,q,r,k,solve)
     inner,node = view(out.inner,:,:,k),view(out.node,:,:,k)
     dyson = mismatch = sigma_error = piece_error = 0.
     for band in plan.bands
-        row = _modular_field_band!(inner,node,q,r,width,band,k,solve)
+        row = _modular_field_band!(inner,node,q,r,width,band,k,solve,get(out,:near,nothing))
         dyson = max(dyson,row.dyson)
         mismatch = max(mismatch,row.mismatch)
         sigma_error = max(sigma_error,row.sigma_error)
@@ -356,7 +364,8 @@ function _modular_field_mass_row(out,plan,k,info)
         node_inner=norm(node-inner)/scale,window=norm(node-projector)/scale,
         minimum_psd=min(low(node),low(inner)),node_trace=real(tr(node)),inner_trace=real(tr(inner)))
     all(isfinite,row) && all(isfinite,check) || error("нечисловой контроль полевой массы на кольце $k")
-    return (;row...,reference=check)
+    result = (;row...,reference=check)
+    return hasproperty(out,:near) ? (;result...,near=_modular_field_near_row(out,k,inner,scale)) : result
 end
 
 function _modular_field_mass_metrics(out,plan,by_ring,inside,outside,variation)
@@ -384,7 +393,7 @@ end
 
 """
     linked_modular_field_mass(q,r; inside=6, outside=6, reference=true,
-                              bound=nothing, continuation=:auto)
+                              bound=nothing, continuation=:auto, near=false)
 
 Независимый контроль спектра внутри окна после [`linked_modular_step`](@ref)
 при ненулевом целочисленном сдвиге и `dispersion=:causal`. Матрицы
@@ -412,22 +421,39 @@ end
 нормы Π. Внешние хвосты опоры нельзя прибавлять к интегралу для подвижных
 торцов. Именно поэтому `metrics.full_sum_rule=false`.
 
+При `near=true` на той же дуге и тех же стенках дополнительно измеряются
+все периоды за рабочими центрами. Матрицы `near.left` и `near.right` с
+осями (z,z,k) относятся к энергиям от `lo-h*abs(V)` до `lo` и от `hi`
+до `hi+h*abs(V)` при любом знаке сдвига. С каждой стороны добавляется
+`h*abs(shift)` ячеек. `metrics.near.variation` учитывает только внешние
+проекторы, а `extended_window` сравнивает сумму трёх конечных интегралов
+с центральным Π. Дальние энергии выходят за физические торцы, поэтому
+это сравнение также сохраняет `full_sum_rule=false`. При попадании полюса
+на границу участка требуется отдельно проверить предел на этой границе.
+
 Порядки панелей внутренней и внешней квадратур задают `inside,outside`.
+`inside` применяется также к обеим ближним полосам, `outside` только к опоре.
 `bound` задаёт удалённый край обоих внешних интервалов опоры в E₀.
 По умолчанию используется удвоенная оценка носителя вместе со сдвигами
 континуумов. Для проверки точности требуется отдельное уточнение порядков.
 """
 function linked_modular_field_mass(q,r;inside=6,outside=6,reference=true,
-        bound=nothing,continuation=:auto)
-    plan = _modular_field_mass_plan(q,r,inside,outside,reference,bound,continuation)
+        bound=nothing,continuation=:auto,near=false)
+    plan = _modular_field_mass_plan(q,r,inside,outside,reference,bound,continuation,near)
     (;nz,nk) = q.op
     projector = linked_modular_projector(first(q.line.spaces))
     0<norm(projector)<Inf || throw(ArgumentError("нечисловая норма полевого проектора"))
-    variation = 0.
+    variation = outer_variation = 0.
     for band in plan.bands
         iszero(band.space.plan.modes) && continue
-        for P in linked_modular_projector(band.space,band.centres)
-            variation = max(variation,norm(P-projector)/norm(projector))
+        selected = near ? band.space.offsets : band.centres
+        for (m,P) in zip(selected,linked_modular_projector(band.space,selected))
+            gap = norm(P-projector)/norm(projector)
+            if m in band.centres
+                variation = max(variation,gap)
+            else
+                outer_variation = max(outer_variation,gap)
+            end
         end
     end
     matrix() = zeros(ComplexF64,nz,nz,nk)
@@ -436,7 +462,8 @@ function linked_modular_field_mass(q,r;inside=6,outside=6,reference=true,
         0<norm(P)<Inf || throw(ArgumentError("вырожденная фиксированная опора"))
         (;projector=P,inner=matrix(),left=matrix(),right=matrix())
     end
-    out = (;projector,node=matrix(),inner=matrix(),reference=fixed)
+    base = (;projector,node=matrix(),inner=matrix(),reference=fixed)
+    out = near ? (;base...,near=(;left=matrix(),right=matrix())) : base
     solve = q.line.backend===:band ? linked_modular_band_resolvent : linked_modular_resolvent
     sample = (;dyson=0.,mismatch=0.,sigma_error=0.,piece_error=0.,fixed_dyson=0.)
     info = Vector{typeof(sample)}(undef,nk)
@@ -446,7 +473,9 @@ function linked_modular_field_mass(q,r;inside=6,outside=6,reference=true,
         end
     end
     by_ring = [_modular_field_mass_row(out,plan,k,info[k]) for k in 1:nk]
-    metrics = _modular_field_mass_metrics(out,plan,by_ring,inside,outside,variation)
+    inner_metrics = _modular_field_mass_metrics(out,plan,by_ring,inside,outside,variation)
+    metrics = near ? (;inner_metrics...,
+        near=_modular_field_near_metrics(plan.near,by_ring,outer_variation)) : inner_metrics
     bands = [(;first=first(s.lanes),last=last(s.lanes),s.origin,count=length(s.centres),
         first_centre=first(s.centres),last_centre=last(s.centres),s.space.periods,
         points=length(s.z),method=isnothing(s.fft) ? "direct" : "fft") for s in plan.bands]
