@@ -210,7 +210,9 @@ end
 При `accelerator=:diagonal` подготовка в координатах с диагональными
 источниками решает только требуемые диагонали L,P. Для M9 и M10
 `accelerator=:block` использует два блочных прохода и свёртку по
-пространственным парам с полной ковариацией. Каждый свободный
+пространственным парам с полной ковариацией. Для Ванье в E0, M1, M2
+`accelerator=:wannier` исключает повторное обращение для кинетик
+при их построении из положительных амплитуд. Каждый свободный
 шаг выполняется на полной цепи с исходными допусками и всеми токами.
 """
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
@@ -222,9 +224,10 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
         (!(prepare in (:charge,:transfer)) || !iszero(q.line.shift)) ||
         throw(ArgumentError("неверный план подготовки или свободной серии"))
     _modular_validate_state(q,start)
-    accelerator in (:none,:diagonal,:block) || throw(ArgumentError("неизвестный метод подготовки"))
+    accelerator in (:none,:diagonal,:block,:wannier) || throw(ArgumentError("неизвестный метод подготовки"))
     compact = accelerator===:diagonal
-    prep = accelerator===:block ? _modular_block_problem(q) : q
+    prep = accelerator===:block ? _modular_block_problem(q) :
+        accelerator===:wannier ? _modular_wfast_problem(q) : q
     initial = compact ? _modular_compact(q,start) : start
     state,records = _modular_prepare(prep,initial,prepare,steps,blend,observe)
     x = iszero(steps) ? start : compact ? _modular_expand(state) : state
