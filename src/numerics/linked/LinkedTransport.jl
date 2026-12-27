@@ -187,5 +187,9 @@ include("spatial_selection.jl")
 
 include("bdd_panels.jl")
 include("bdd_tails.jl")
+include("bdd_field_probe.jl")
+
+include("modular_space.jl")
+include("modular_scatter.jl")
 
 end

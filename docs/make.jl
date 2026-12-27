@@ -47,6 +47,8 @@ makedocs(
             "api/operators.md",
             "api/solvers.md",
             "api/linked.md",
+            "api/modular_space.md",
+            "api/modular_scatter.md",
             "api/bdd_basis.md",
             "api/bdd_joint.md",
             "api/bdd_quadrature.md",

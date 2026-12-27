@@ -108,7 +108,13 @@ population and independent interface roughness.
 односторонний зонд исходной модели. Полные зонды возвращаются в
 `interface_sites` для обеих моделей.
 """
-function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
+function linked_reference_kernels(p, s, grids, profiles, frame, scattering; kwargs...)
+    return _linked_reference_channels(nothing,p,s,grids,profiles,frame,scattering;kwargs...)
+end
+
+# Прямому координатному оператору достаточно одной пары колец за раз.
+# Без приёмника сохраняем прежние полные массивы и диагностику.
+function _linked_reference_channels(consume,p,s,grids,profiles,frame,scattering;
         angular_tolerance::Union{Nothing,Real}=nothing, angular_depth::Int=14,
         longitudinal_tolerance::Union{Nothing,Real}=nothing,roughness::Symbol=:gaussian,
         lo_longitudinal::Symbol=:axis,impurity_radial::Symbol=:node,
@@ -133,7 +139,12 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
     roughness in (:gaussian,:exponential) ||
         throw(ArgumentError("linked interface roughness must be gaussian or exponential"))
     nz,nk = length(grids.x),length(grids.κ)
-    size(frame,1) == nz || throw(DimensionMismatch("linked frame and profiles differ"))
+    materialize = isnothing(consume)
+    if materialize
+        size(frame,1) == nz || throw(DimensionMismatch("linked frame and profiles differ"))
+    elseif !isnothing(longitudinal_tolerance)
+        throw(ArgumentError("для адаптации продольной оси LO нужна явная рама"))
+    end
     widths = grids.wˣ
     longitudinal_diagnostic = nothing
     if !isnothing(longitudinal_tolerance)
@@ -163,10 +174,10 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
     (!scattering.LO || (physics.qᴸᴼ_s>0 && lo_scale>=0)) &&
         (!scattering.impurity || physics.q_s>0) ||
         throw(ArgumentError("linked Coulomb vertices need positive screening and a nonnegative polar strength"))
-    donor = widths .* profiles.Nᴰ ./ L0^2
+    donor = materialize || scattering.impurity ? widths .* profiles.Nᴰ ./ L0^2 : Float64[]
     all(>=(0),donor) || throw(ArgumentError("linked donor measure cannot be negative"))
     sites = findall(>(0),donor)
-    distances = abs.(grids.x .- transpose(grids.x[sites]))
+    distances = materialize || scattering.impurity ? abs.(grids.x .- transpose(grids.x[sites])) : nothing
     impurity_scale = e^2/(2ε0*p.ε_s*E0)
     lo_weights(q) = lo_scale .* grids.wᑫᶻ ./ (q^2 .+ grids.qᶻ.^2 .+ physics.qᴸᴼ_s^2)
     lo_form(coefficients) = (phases .* transpose(coefficients)) * phases'
@@ -178,9 +189,10 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
     end
     rough_at(q) = [roughness === :gaussian ? exp(-correlation^2*q^2/4) :
         2/(1+correlation^2*q^2)^1.5]
-    lo,impurity = zeros(ComplexF64,nz,nz,nk,nk),zeros(nz,nz,nk,nk)
-    ifr = zeros(nk,nk)
-    errors = zeros(3,nk,nk)
+    lo = materialize ? zeros(ComplexF64,nz,nz,nk,nk) : nothing
+    impurity = materialize ? zeros(nz,nz,nk,nk) : nothing
+    ifr = materialize || scattering.IFR ? zeros(nk,nk) : nothing
+    errors = materialize ? zeros(3,nk,nk) : nothing
     function average(evaluate, kin, kout, channel)
         k,kp = grids.κ[kin],grids.κ[kout]
         key = (:LO,:impurity,:IFR)[channel]
@@ -192,24 +204,35 @@ function linked_reference_kernels(p, s, grids, profiles, frame, scattering;
         result = RefOps.adaptive_angular_average(evaluate,k,kp;
             relative_tolerance=angular_tolerance,maximum_depth=angular_depth)
         result.accepted || throw(ArgumentError("linked angular tolerance exhausted for channel $channel at ($kin,$kout)"))
-        errors[channel,kin,kout] = errors[channel,kout,kin] = result.estimated_relative_error
+        if materialize
+            errors[channel,kin,kout] = errors[channel,kout,kin] = result.estimated_relative_error
+        end
         return result.value
     end
     for kout in 1:nk, kin in 1:kout
         if scattering.LO
             value = !continuum && isnothing(angular_tolerance) ?
                 lo_form(average(lo_weights,kin,kout,1)) : average(lo_at,kin,kout,1)
-            lo[:,:,kin,kout] .= lo[:,:,kout,kin] .= value
+            if materialize
+                lo[:,:,kin,kout] .= lo[:,:,kout,kin] .= value
+            else
+                consume(:LO,kin,kout,value)
+            end
         end
         if scattering.impurity
             value = averaged ? _annular_impurity(impurity_at,annuli,kin,kout,radial_rule) :
                 average(impurity_at,kin,kout,2)
-            impurity[:,:,kin,kout] .= impurity[:,:,kout,kin] .= value
+            if materialize
+                impurity[:,:,kin,kout] .= impurity[:,:,kout,kin] .= value
+            else
+                consume(:impurity,kin,kout,value)
+            end
         end
         if scattering.IFR
             ifr[kin,kout] = ifr[kout,kin] = only(average(rough_at,kin,kout,3))
         end
     end
+    materialize || return (;ifr,alloy,probes,interface)
     transfer = linked_energy_transfers(grids.ε,physics.ħωᴸᴼ)
     bose = scattering.LO ? RefOps._thermal_lo_occupation(p) : 0.
     kernel = LocalCollisionKernels(frame,grids.wᵏ,acoustic,alloy,probes,ifr,lo,impurity,
