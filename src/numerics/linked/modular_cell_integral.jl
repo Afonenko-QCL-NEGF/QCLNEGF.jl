@@ -7,8 +7,18 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
     # В каждом состоянии полностью обновляем две дуги и исходную фазу.
     # Не переносим ни ранее разрешённые ячейки, ни старый список пиков.
     control = _modular_cell_guard_pair(q,x,plan.guard_order)
-    first = compact ? _modular_cell_diagonal(q,x,0.) : linked_modular_cell_phase(q,x,0.;balance=true)
-    project(rule) = _modular_cell_collect(q,x,rule,compact,control;first,check_pairs,short)
+    # Кэш принадлежит только этой подстановке. Оставляем второй половине
+    # плана обе массы, аккумуляторы, центр, журнал и временные разности.
+    cache = compact && _modular_cell_reuse_bytes(q)<=plan.extra_bytes÷2 ?
+        _modular_cell_reuse(q,x) : nothing
+    first = if !compact
+        linked_modular_cell_phase(q,x,0.;balance=true)
+    elseif isnothing(cache)
+        _modular_cell_diagonal(q,x,0.)
+    else
+        map(copy,_modular_cell_reuse!(cache,0.))
+    end
+    project(rule) = _modular_cell_collect(q,x,rule,compact,control;first,check_pairs,short,cache)
     centre = project(_modular_cell_fejer(1))
     low = centre
     history = NamedTuple[]
@@ -29,7 +39,7 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
             reason = isempty(failures) ? :consistent : :level_limit
             witness = (;level,count,compact,reason,coverage_verified=false,
                 control.guard,centre_mass=centre.mass,history,direct)
-            return (;high,centre,control,witness)
+            return (;high,centre,control,witness,cache)
         end
         low = high
     end

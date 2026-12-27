@@ -1,9 +1,11 @@
 # Оператор на выбранной мере линеен по направлению при данной Γ.
 # Подстановка вспомогательных n,p в дисперсию изменила бы сам оператор.
-function _modular_cell_direction(q,x,n,p,rule)
+function _modular_cell_direction(q,x,n,p,rule;cache=nothing)
     out = (;L=zero(n),P=zero(p))
     for (phase,weight) in zip(rule.nodes,rule.weights)
-        if ndims(n)==3
+        if !isnothing(cache)
+            value = _modular_cell_reuse!(cache,phase,n,p)
+        elseif ndims(n)==3
             sigma = _modular_cell_diagonal_sigma(q,x,phase)
             value = _modular_cell_diagonal(q,(;n,p,x.U,x.mu),phase;sigma)
         else
@@ -17,12 +19,12 @@ function _modular_cell_direction(q,x,n,p,rule)
 end
 
 function _modular_cell_prepare(q,x,mode,plan)
-    (;high,witness) = _modular_cell_quadrature(q,x,plan)
+    (;high,witness,cache) = _modular_cell_quadrature(q,x,plan)
     response = high.data
     if mode===:thermal
         fresh,m = _modular_thermal(q,x;response)
     elseif mode in (:charge,:transfer)
-        direction(n,p) = _modular_cell_direction(q,x,n,p,high.rule)
+        direction(n,p) = _modular_cell_direction(q,x,n,p,high.rule;cache)
         fresh,m = _modular_charge_trial(q,x;extend=mode===:transfer,response,direction)
     else
         fresh,m = _modular_damped_response(q,x,response)

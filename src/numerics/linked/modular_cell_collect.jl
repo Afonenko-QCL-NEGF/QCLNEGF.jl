@@ -39,12 +39,13 @@ function _modular_cell_add!(total,data,weight)
     end
 end
 
-function _modular_cell_collect(q,x,rule,compact,control;first,check_pairs=false,short=nothing)
+function _modular_cell_collect(q,x,rule,compact,control;first,check_pairs=false,short=nothing,cache=nothing)
     total = map(v->isnothing(v) ? nothing : zero(v),first)
     rows = NamedTuple[]
     for (phase,weight) in zip(rule.nodes,rule.weights)
         if compact
-            data = iszero(phase) ? first : _modular_cell_diagonal(q,x,phase)
+            data = iszero(phase) ? first : isnothing(cache) ? _modular_cell_diagonal(q,x,phase) :
+                _modular_cell_reuse!(cache,phase)
         elseif !isnothing(short) && !iszero(phase)
             # Ускоряем только дополнительные узлы. Центральная фаза
             # сохраняет прямую полосную БДД для побитового контроля.
