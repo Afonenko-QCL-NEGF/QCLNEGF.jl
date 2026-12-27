@@ -202,6 +202,8 @@ include("modular_diagonal.jl")
 include("modular_diagonal_scatter.jl")
 include("modular_diagonal_sigma.jl")
 include("modular_diagonal_iteration.jl")
+include("modular_diagonal_tangent.jl")
+include("modular_mass.jl")
 include("modular_groups.jl")
 include("modular_offset.jl")
 

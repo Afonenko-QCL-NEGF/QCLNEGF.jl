@@ -16,14 +16,15 @@ function _modular_diagonal_positive(X)
 end
 
 """
-    _modular_diagonal_sigma(n,p; pad=0,workers=1,max_bytes=typemax(Int))
+    _modular_diagonal_sigma(n,p; pad=0,workers=1,max_bytes=typemax(Int),signed=false)
 
 Причинная Σᴿ на диагоналях n,p в E₀. Входы Float64 имеют оси (z,E,k),
 результат ComplexF64 содержит по `pad` наружных центров с каждой стороны.
 При `pad=0` возвращается только рабочее окно. Бюджет покрывает результат,
-одно общее ядро и по одному вектору БПФ на работника.
+одно общее ядро и по одному вектору БПФ на работника. Для вариаций
+обеих инжекций `signed=true` разрешает любой знак при тех же ядре и окне.
 """
-function _modular_diagonal_sigma(n,p;pad=0,workers=1,max_bytes=typemax(Int))
+function _modular_diagonal_sigma(n,p;pad=0,workers=1,max_bytes=typemax(Int),signed::Bool=false)
     ndims(n)==3 && size(n)==size(p) && all(>(0),size(n)) ||
         throw(DimensionMismatch("ожидались непустые диагонали (z,E,k)"))
     n isa AbstractArray{Float64,3} && p isa AbstractArray{Float64,3} ||
@@ -34,8 +35,13 @@ function _modular_diagonal_sigma(n,p;pad=0,workers=1,max_bytes=typemax(Int))
     # скалярных задач. Сами данные читаем в исходном порядке (z,E,k).
     shape = (1,1,ne,Base.checked_mul(nz,nk))
     plan = _modular_sigma_plan(reshape(n,shape),reshape(p,shape),pad,workers,max_bytes)
-    _modular_diagonal_positive(n)
-    _modular_diagonal_positive(p)
+    if signed
+        all(isfinite,n) && all(isfinite,p) ||
+            throw(ArgumentError("неконечная вариация диагональной инжекции"))
+    else
+        _modular_diagonal_positive(n)
+        _modular_diagonal_positive(p)
+    end
     (;count,span,slots) = plan
     (;kernel,forward,backward) = _modular_sigma_kernel(plan)
     S = Array{ComplexF64}(undef,nz,span,nk)
