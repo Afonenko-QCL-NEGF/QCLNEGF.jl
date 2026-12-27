@@ -1,5 +1,16 @@
 export linked_modular_cell_integral
 
+# Полная пара дуг принадлежит этому входу, включая Γ и U.
+# В журнале оставляем только выбранные интервалы и признаки отказа.
+function _modular_resonance_measure(q,control,plan)
+    (;candidates,summary) = _modular_cell_candidates(q,control)
+    p = _modular_cell_panels(candidates;max_nodes=plan.max_nodes)
+    p.max_real<=plan.max_real || error("превышен бюджет фаз")
+    panels = (;summary,p.bounds,p.orders,chosen=candidates[p.chosen],
+        omitted=length(p.omitted),unresolved=length(p.unresolved),p.reason,distinct=p.count)
+    return (;p.low,p.high,p.shifted,panels,count=p.max_real)
+end
+
 function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
     accelerator in (:none,:diagonal) || throw(ArgumentError("неизвестный решатель фаз"))
     compact = ndims(x.n)==3
@@ -8,9 +19,11 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
     # Не переносим ни ранее разрешённые ячейки, ни старый список пиков.
     moments = get(plan,:cell_moments,false)
     control = _modular_cell_guard_pair(q,x,plan.guard_order;moments)
+    resonance = plan.rule===:resonance
+    selection = resonance ? _modular_resonance_measure(q,control,plan) : nothing
     # Кэш принадлежит только этой подстановке. Оставляем второй половине
     # плана обе массы, аккумуляторы, центр, журнал и временные разности.
-    ordinary = plan.extra_bytes-get(plan,:moment_bytes,0)
+    ordinary = plan.extra_bytes-get(plan,:moment_bytes,0)-get(plan,:candidate_bytes,0)
     cache = compact && _modular_cell_reuse_bytes(q)<=ordinary÷2 ?
         _modular_cell_reuse(q,x) : nothing
     first = if !compact
@@ -22,13 +35,20 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
     end
     project(rule) = _modular_cell_collect(q,x,rule,compact,control;first,check_pairs,short,cache)
     centre = project(_modular_cell_fejer(1))
-    low = centre
+    low = resonance ? project(selection.low) : centre
     history = NamedTuple[]
     count = 1
-    for level in 2:plan.level
-        high = project(_modular_cell_fejer(level,plan.rule))
-        other = project(_modular_cell_shifted(level,plan.rule))
-        count += length(high.rule.nodes)-1+length(other.rule.nodes)
+    start = resonance ? plan.level : 2
+    for level in start:plan.level
+        if resonance
+            high = project(selection.high)
+            other = project(selection.shifted)
+            count = selection.count
+        else
+            high = project(_modular_cell_fejer(level,plan.rule))
+            other = project(_modular_cell_shifted(level,plan.rule))
+            count += length(high.rule.nodes)-1+length(other.rule.nodes)
+        end
         change = _modular_cell_distance(q,high,low)
         shifted = _modular_cell_distance(q,high,other)
         failures = _modular_cell_gates(control.guard,high.mass)
@@ -41,6 +61,12 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
         end
         _modular_cell_agree(change) || push!(failures,:nested)
         _modular_cell_agree(shifted) || push!(failures,:shifted)
+        if resonance
+            panels = selection.panels
+            if !iszero(panels.summary.status) || panels.reason!==:planned
+                push!(failures,:panel_resolution)
+            end
+        end
         entry = (;level,count,change,shifted,high.mass,failures,extra...)
         push!(history,entry)
         if isempty(failures) || level==plan.level
@@ -48,6 +74,7 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
             reason = isempty(failures) ? :consistent : :level_limit
             witness = (;level,count,compact,reason,coverage_verified=false,
                 control.guard,centre_mass=centre.mass,history,direct)
+            resonance && (witness = (;witness...,selection.panels))
             return (;high,centre,control,witness,cache)
         end
         low = high
@@ -101,7 +128,10 @@ end
 правила Фейера с 3, 7, …, 2^level−1 узлами и независимый сдвинутый Гаусс.
 Опция `cell_rule=:edge_cubic` у обоих правил сгущает узлы к границам
 ячейки для разрешения логарифмических особенностей. Базовое правило
-`:fejer2` оставляет исходные координаты.
+`:fejer2` оставляет исходные координаты. Правило `:resonance` после
+двух дуг строит общие панели по текущим матричным моментам. На них
+сравниваются два вложенных правила и независимая квадратура Гаусса.
+Нехватка разрешения или неоднозначный отбор дают `:panel_resolution`.
 На каждом новом состоянии сравниваются две контурные массы на каждой
 ячейке. При `cell_moments=true` на тех же узлах измеряются два
 следующих момента в координате t=2φ. На дугах используется Gᴿ, на

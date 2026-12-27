@@ -56,11 +56,17 @@ end
 фаз за один шаг адаптации. Включает прямой контроль, все зафиксированные
 сравнения, новые веса на общих узлах и обе оценки спектральной массы.
 `max_real` не включает второй отклик на пробу заряда при подготовке.
-Там используется уже выбранная положительная мера из `max_nodes` узлов.
+Там используется уже выбранная положительная мера не более чем из
+`max_nodes` узлов. Правило `:resonance` использует два вложенных порядка
+на панелях и независимое разбиение Гаусса при `cell_moments=true`
+и уровне 5…8. Дополнительная память включает отбор по текущим дугам.
 """
 function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order::Int=8,
         cell_rule::Symbol=:fejer2,cell_moments::Bool=false)
-    cell_rule in (:fejer2,:edge_cubic) || throw(ArgumentError("неизвестное правило фаз"))
+    cell_rule in (:fejer2,:edge_cubic,:resonance) || throw(ArgumentError("неизвестное правило фаз"))
+    panels = cell_rule===:resonance
+    !panels || (cell_moments && level>=5) ||
+        throw(ArgumentError("панелям по резонансам нужны моменты и уровень от 5 до 8"))
     2<=level<=8 && 2<=guard_order<=64 ||
         throw(ArgumentError("уровень Фейера 2…8 и порядок контура 2…64"))
     contour = _modular_cell_guard_bytes(nz,ne,nk,pad,workers,2guard_order)
@@ -79,9 +85,16 @@ function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order:
         extra += moments
         options = (;cell_moments,moment_bytes=Int(moments))
     end
+    if panels
+        c = linked_modular_cell_candidates_plan(nz,ne,nk)
+        extra += c.extra_bytes
+        options = (;options...,candidate_capacity=c.capacity,candidate_bytes=c.extra_bytes)
+    end
     extra<=typemax(Int) || throw(ArgumentError("слишком большой план фаз"))
     max_nodes = (1<<level)-1
-    max_real = 1+sum((1<<(j+1))-2 for j in 2:level)
+    # На панелях центр бывает отдельной опорой. Считаем все вызовы
+    # low, high и shifted даже для общих нетривиальных фаз.
+    max_real = panels ? 1+5*(1<<(level-1)) : 1+sum((1<<(j+1))-2 for j in 2:level)
     return (;level,guard_order,max_nodes,max_real,max_complex=6guard_order,
         extra_bytes=Int(extra),rule=cell_rule,check=:split_gauss_7_16,options...)
 end
