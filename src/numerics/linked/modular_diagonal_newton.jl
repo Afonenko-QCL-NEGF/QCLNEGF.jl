@@ -1,0 +1,313 @@
+# Метрика заморожена на одном шаге Ньютона. В двух инжекциях учитываем
+# меру кольца и ячейки энергии, в U — ширины пространственных ячеек.
+# Отдельные масштабы двух линий не дают большой p скрыть невязку n.
+function _modular_newton_metric(q,x,F)
+    (;op,units) = q
+    a = sqrt.(op.wk .* (units.spin*op.step/(2π)))
+    b = sqrt.(op.widths ./ sum(op.widths))
+    measure(X) = sqrt(sum(a[k]^2*sum(abs2,view(X,:,:,k)) for k in 1:op.nk))
+    sn = max(measure(x.n),measure(F.n))
+    sp = max(measure(x.p),measure(F.p))
+    su = max(op.kT,norm(b.*x.U),norm(b.*F.U))
+    # При пустой линии её масштаб задаёт вторая инжекция.
+    floor = sqrt(eps(Float64))*max(sn,sp)
+    sn,sp = max(sn,floor),max(sp,floor)
+    all(t->isfinite(t) && t>0,(sn,sp,su)) ||
+        throw(ArgumentError("не определён масштаб координат Ньютона"))
+    return (;dims=size(x.n),n=a./sn,p=a./sp,U=b./su,scales=(;n=sn,p=sp,U=su))
+end
+
+function _modular_newton_pack(metric,x)
+    nz,ne,nk = metric.dims
+    N = nz*ne*nk
+    z = Vector{Float64}(undef,2N+nz)
+    for k in 1:nk
+        for i in (k-1)*nz*ne+1:k*nz*ne
+            z[i] = metric.n[k]*x.n[i]
+            z[N+i] = metric.p[k]*x.p[i]
+        end
+    end
+    for i in 1:nz
+        z[2N+i] = metric.U[i]*x.U[i]
+    end
+    return z
+end
+
+function _modular_newton_unpack(metric,z)
+    nz,ne,nk = metric.dims
+    N = nz*ne*nk
+    n = Array{Float64}(undef,metric.dims)
+    p = similar(n)
+    U = Vector{Float64}(undef,nz)
+    for k in 1:nk
+        for i in (k-1)*nz*ne+1:k*nz*ne
+            n[i] = z[i]/metric.n[k]
+            p[i] = z[N+i]/metric.p[k]
+        end
+    end
+    for i in 1:nz
+        U[i] = z[2N+i]/metric.U[i]
+    end
+    return (;n,p,U)
+end
+
+# При фиксированных Γ и U отклик L линеен по n. Поэтому DI[w]=1
+# для w=(n,-n,0)/I без дополнительного действия якобиана.
+function _modular_newton_border(x,I)
+    n = x.n ./ I
+    return (;n,p=-n,U=zero(x.U))
+end
+
+# A=B+w*DI, B=Id−DF, b=f+w*c, f=F−x, c=1−I. Арнольди для A,b даёт
+# A V=Q H, t=DI V, q=Q'w. Внутри этого же пространства минимизируем
+# ||f−B V y||² + |c−t y|², сохраняя все исходные строки. Компоненту
+# w вне Q учитываем последней строкой малой задачи. Хранить B V не надо.
+function _modular_newton_reduced(H,t,q,ww,beta,c,j)
+    a = view(H,1:j+1,1:j)
+    d = view(t,1:j)
+    u = view(q,1:j+1)
+    extra = max(0.,ww-dot(u,u))
+    scale = sqrt(1+extra)
+    M = Matrix{Float64}(undef,j+2,j)
+    rhs = Vector{Float64}(undef,j+2)
+    for i in 1:j+1
+        rhs[i] = (i==1 ? beta : 0.)-u[i]*c
+        for k in 1:j
+            M[i,k] = a[i,k]-u[i]*d[k]
+        end
+    end
+    rhs[end] = scale*c
+    M[end,:] .= scale.*d
+    y = qr(M,ColumnNorm()) \ rhs
+    s = c-dot(d,y)
+    r = -(a*y)
+    r[1] += beta
+    bordered = norm(r)
+    raw = hypot(norm(r .- u.*s),sqrt(extra)*s)
+    return y,(;raw,number=s,bordered)
+end
+
+# action(v) возвращает Bv и DI[v]. На каждую колонку приходится
+# единственный Jv. Повторная ортогонализация особенно важна у корня.
+function _modular_newton_krylov(action,f,w,c,dim,rtol)
+    base = hypot(norm(f),c)
+    b = f .+ c.*w
+    beta = norm(b)
+    ww = dot(w,w)
+    if !isfinite(ww) || !isfinite(beta) || beta<=eps(Float64)*base
+        return nothing,(;iterations=0,ratio=1.,raw=norm(f),number=c,bordered=beta,
+            stop=:border_cancelled)
+    end
+    V = Vector{Float64}[b./beta]
+    H = zeros(dim+1,dim)
+    t = zeros(dim)
+    q = zeros(dim+1)
+    q[1] = dot(first(V),w)
+    for j in 1:dim
+        z,number = action(V[j])
+        t[j] = number
+        axpy!(number,w,z)
+        initial = norm(z)
+        for pass in 1:2, i in 1:j
+            a = dot(V[i],z)
+            H[i,j] += a
+            axpy!(-a,V[i],z)
+        end
+        h = norm(z)
+        isfinite(h) && isfinite(initial) || error("нечисловая колонка Арнольди")
+        closed = h<=32eps(Float64)*initial
+        if !closed
+            H[j+1,j] = h
+            z ./= h
+            push!(V,z)
+            q[j+1] = dot(z,w)
+        end
+        y,r = _modular_newton_reduced(H,t,q,ww,beta,c,j)
+        ratio = hypot(r.raw,r.number)/base
+        isfinite(ratio) && all(isfinite,y) || error("нечисловое решение малой задачи GMRES")
+        if ratio<=rtol || closed || j==dim
+            step = zero(f)
+            for i in 1:j
+                axpy!(y[i],V[i],step)
+            end
+            stop = ratio<=rtol ? :linear_tolerance : closed ? :invariant_space : :krylov_limit
+            return step,(;iterations=j,ratio,r...,stop)
+        end
+    end
+    throw(ArgumentError("нужен хотя бы один шаг GMRES"))
+end
+
+function _modular_newton_linear(q,x,F,m,metric,dim,rtol,jv)
+    f = _modular_newton_pack(metric,F)
+    f .-= _modular_newton_pack(metric,x)
+    w = _modular_newton_pack(metric,_modular_newton_border(x,m.I))
+    function action(z)
+        v = _modular_newton_unpack(metric,z)
+        jv[] += 1
+        a = _modular_diagonal_tangent(q,x,v)
+        Bv = _modular_newton_pack(metric,a)
+        Bv .= z .- Bv
+        return Bv,a.I
+    end
+    step,info = _modular_newton_krylov(action,f,w,1-m.I,dim,rtol)
+    return isnothing(step) ? nothing : _modular_newton_unpack(metric,step),info
+end
+
+_modular_newton_merit(m) = max(m.wn,m.wp,m.width,m.dU,m.rP,abs(m.mean),abs(1-m.I))
+
+function _modular_newton_trial(x,v,alpha)
+    y = (;n=x.n .+ alpha.*v.n,p=x.p .+ alpha.*v.p,U=x.U .+ alpha.*v.U,x.mu)
+    all(isfinite,y.U) || error("нечисловой пробный потенциал")
+    cn,cp = max(0.,-minimum(y.n)),max(0.,-minimum(y.p))
+    clip_max = max(cn,cp)
+    clip_relative = max(cn/max(maximum(abs,x.n),cn,floatmin(Float64)),
+        cp/max(maximum(abs,x.p),cp,floatmin(Float64)))
+    info = _modular_clip_diagonal!(y,length(x.U))
+    return y,(;info...,clip_max,clip_relative)
+end
+
+# Ошибки формы задачи и программные ошибки пробрасываются вызывающему.
+# Полюс пробной цепи, потеря конечности или отказ факторизации сокращают шаг.
+function _modular_newton_numerical(err)
+    err isa CompositeException && return all(_modular_newton_numerical,err.exceptions)
+    if err isa TaskFailedException
+        return all(a->_modular_newton_numerical(a.exception),Base.current_exceptions(err.task))
+    end
+    return err isa Union{ErrorException,DomainError,OverflowError,LinearAlgebra.SingularException,
+        LinearAlgebra.PosDefException,LinearAlgebra.LAPACKException,ArgumentError}
+end
+
+function _modular_newton_validate(q,x,budget,outer,krylov,linear_rtol,backtracks)
+    1<=budget<=1042 && outer>0 && krylov>0 && 0<linear_rtol<1 && 0<=backtracks<=52 ||
+        throw(ArgumentError("неверный бюджет Ньютона, размер GMRES или параметры шага"))
+    !iszero(q.line.shift) && q.model.representation===:bdd_coordinates &&
+        q.line.backend===:band && q.op.covariance===:diagonal ||
+        throw(ArgumentError("для Ньютона нужна полевая диагональная БДД"))
+    g,_ = _modular_group_graph(q.op,q.line.shift,q.groups)
+    g.groups==g.rings.groups==1 ||
+        throw(ArgumentError("одного условия числа недостаточно для несвязанных классов"))
+    (;nz,ne,nk) = q.op
+    x isa NamedTuple && all(s->hasproperty(x,s),(:n,:p,:U,:mu)) &&
+        x.mu isa Float64 && isfinite(x.mu) && x.U isa AbstractVector{Float64} &&
+        length(x.U)==nz && all(isfinite,x.U) && all(A->A isa _ModularDiagonalArray &&
+        size(A)==(nz,ne,nk) && all(z->isfinite(z) && z>=0,A),(x.n,x.p)) ||
+        throw(ArgumentError("нужно конечное компактное состояние с неотрицательными n,p"))
+    # Резерв исходных и пробных состояний, базиса, рабочих векторов,
+    # малой задачи и одного действия якобиана. Плотного якобиана нет.
+    n = 2length(x.n)+nz
+    dim = min(krylov,n,max(0,budget-2))
+    bytes = _modular_diagonal_tangent_bytes(q)+8big(n)*(dim+16)+8big(dim+2)*(6dim+16)
+    bytes<=q.max_bytes || throw(ArgumentError("для Ньютона нужно до $bytes байт"))
+    return dim
+end
+
+"""
+    _modular_diagonal_newton(q,x; budget=1042, outer=24, krylov=32,
+                             linear_rtol=.03, backtracks=12, observe=identity)
+
+Пробная подготовка при ненулевом поле с одной связной группой. Вход
+и `state` имеют компактные независимые n,p,U и неизменный mu. Бюджет
+равен числу сырых вызовов F и действий Jv вместе с первой проверкой и
+отклонёнными пробами. Если уже был разогрев, вычтите его из 1042.
+Восемь свободных шагов выполняются отдельно.
+
+Окаймление используется для построения базиса GMRES. В малой задаче
+минимизируются исходные строки и условие числа. Проба принимается
+только при уменьшении максимума прямых невязок с учётом числа после
+фактической коррекции знака. Временный рост ошибки числа указан
+в `number_growth`. В `history` сохраняются все попытки сокращения шага.
+При остановке возвращается лучшее принятое состояние, включая начальное.
+`:prepared` означает лишь малую сырую невязку. Проверки ветви решения,
+свободной траектории и балансов остаются отдельными.
+"""
+function _modular_diagonal_newton(q,x;budget::Int=1042,outer::Int=24,krylov::Int=32,
+        linear_rtol::Real=.03,backtracks::Int=12,observe=identity)
+    dim = _modular_newton_validate(q,x,budget,outer,krylov,linear_rtol,backtracks)
+    F,m = _modular_damped(q,x,x.n)
+    initial = m
+    f_calls,jv = 1,Ref(0)
+    accepted = 0
+    history = NamedTuple[]
+    status,reason = :outer_limit,"исчерпано число внешних шагов"
+    merit = _modular_newton_merit(m)
+    for step in 1:outer
+        if merit<=1.e-11
+            status,reason = :prepared,"достигнут допуск сырой подстановки"
+            break
+        elseif !(m.I>0 && isfinite(inv(m.I)))
+            status,reason = :zero_number,"нет измеримого направления изменения числа"
+            break
+        elseif budget-f_calls-jv[]<2
+            status,reason = :budget,"нет бюджета на действие якобиана и проверку пробы"
+            break
+        end
+
+        attempts = NamedTuple[]
+        previous = merit
+        number = abs(m.I-1.)
+        previous_jv = jv[]
+        depth = min(dim,budget-f_calls-jv[]-1)
+        metric = _modular_newton_metric(q,x,F)
+        direction,info = try
+            _modular_newton_linear(q,x,F,m,metric,depth,linear_rtol,jv)
+        catch err
+            _modular_newton_numerical(err) || rethrow()
+            status,reason = :linear_failure,sprint(showerror,err)
+            nothing,(;iterations=jv[]-previous_jv,stop=:linear_failure)
+        end
+        improved = false
+        alpha = 0.
+        clip_max = 0.
+        if isnothing(direction)
+            if info.stop===:border_cancelled
+                status,reason = :border_cancelled,"окаймлённая правая часть потеряла ранг"
+            end
+        else
+            for cut in 0:backtracks
+                f_calls+jv[]<budget || break
+                a = ldexp(1.,-cut)
+                correction = (;clipped=0,amount=0.,clip_max=0.,clip_relative=0.)
+                local trial,Fnext,next
+                try
+                    trial,correction = _modular_newton_trial(x,direction,a)
+                    clip_max = max(clip_max,correction.clip_max)
+                    f_calls += 1
+                    Fnext,next = _modular_damped(q,trial,trial.n)
+                catch err
+                    _modular_newton_numerical(err) || rethrow()
+                    push!(attempts,(;alpha=a,accepted=false,valid=false,correction...,
+                        calls=f_calls+jv[],reason=sprint(showerror,err)))
+                    continue
+                end
+                test = _modular_newton_merit(next)
+                improved = test<previous && (test<=(1-1.e-4*a)*previous || test<=1.e-11)
+                push!(attempts,(;alpha=a,accepted=improved,valid=true,correction...,
+                    calls=f_calls+jv[],merit=test,number_growth=abs(next.I-1.)-number,metrics=next))
+                if improved
+                    x,F,m,merit,alpha = trial,Fnext,next,test,a
+                    accepted += 1
+                    break
+                end
+            end
+            if !improved
+                if f_calls+jv[]==budget
+                    status,reason = :budget,"исчерпан бюджет при сокращении шага"
+                else
+                    status,reason = :line_search_failed,"прямое измерение не подтвердило достаточного убывания"
+                end
+            elseif merit<=1.e-11
+                status,reason = :prepared,"достигнут допуск сырой подстановки"
+            elseif budget-f_calls-jv[]<2
+                status,reason = :budget,"нет бюджета на следующий шаг и проверку"
+            end
+        end
+        row = (;step,accepted=improved,alpha,previous,merit,metrics=m,
+            number_growth=abs(m.I-1.)-number,clip_max,scales=metric.scales,gmres=info,
+            trials=attempts,f_calls,jv_calls=jv[],calls=f_calls+jv[])
+        push!(history,row)
+        observe(row)
+        (!improved || status in (:prepared,:budget)) && break
+    end
+    return (;state=x,status,reason,metrics=m,initial,merit,history,accepted,
+        f_calls,jv_calls=jv[],calls=f_calls+jv[])
+end
