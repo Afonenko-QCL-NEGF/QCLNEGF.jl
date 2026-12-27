@@ -98,6 +98,8 @@ include("bdd_mass_contour.jl")
 include("field_band_reference.jl")
 include("field_band_measure.jl")
 include("bdd_causal_mass.jl")
+export linked_bdd_thermal_measure
+include("bdd_thermal_measure.jl")
 include("field_frozen_mu.jl")
 include("field_coordinate.jl")
 include("field_band.jl")

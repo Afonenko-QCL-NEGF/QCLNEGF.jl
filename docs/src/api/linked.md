@@ -145,6 +145,7 @@ LinkedTransport.linked_bdd_radial_rule
 LinkedTransport.linked_bdd_causal_step
 LinkedTransport.linked_bdd_causal_nodes
 LinkedTransport.linked_bdd_causal_mass
+LinkedTransport.linked_bdd_thermal_measure
 LinkedTransport.linked_bdd_width_lines
 LinkedTransport.linked_bdd_width_storage
 LinkedTransport.linked_bdd_pack_width!
