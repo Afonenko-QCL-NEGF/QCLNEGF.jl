@@ -205,6 +205,7 @@ include("modular_subcells.jl")
 export linked_modular_subcell_control
 include("modular_fill_start.jl")
 include("modular_fill_group.jl")
+include("modular_exchange_start.jl")
 include("modular_anderson_plan.jl")
 include("modular_anderson.jl")
 include("modular_anderson_replay.jl")
