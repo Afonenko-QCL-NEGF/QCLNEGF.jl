@@ -227,6 +227,8 @@ include("modular_la_group.jl")
 include("modular_la_replay.jl")
 include("modular_resolved_la.jl")
 include("modular_resolved_control.jl")
+include("modular_joint_la.jl")
+export linked_modular_joint_plan, linked_modular_joint_control
 include("modular_phase_transfer.jl")
 include("modular_phase_power.jl")
 include("modular_thermal_phase.jl")

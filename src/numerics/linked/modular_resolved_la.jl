@@ -34,12 +34,11 @@ end
 
 function _modular_resolved_estimate(axis,old,storage,model,p,scales,options,workers,max_bytes)
     order,nangle,limit = get(options,:order,16),get(options,:nangle,32),get(options,:phase_limit,8.)
-    model.id in (:M5,:M8) && model==linked_modular_model(model.id) &&
-        iszero(p.F_bias) && p.Tᴸ==p.Tᴸᴼ && workers>0 &&
+    _modular_la_profile(model) && iszero(p.F_bias) && p.Tᴸ==p.Tᴸᴼ && workers>0 &&
         all(k->k in (:cutoff,:vertex,:order,:nangle,:phase_limit,:workers),keys(options)) &&
         get(options,:vertex,:cell)===:cell && order isa Int && 2<=order<=128 &&
         nangle isa Int && nangle>0 && limit isa Real && 0<limit<Inf ||
-        throw(ArgumentError("нужны M5 или M8, общая температура и клеточная LA с исходной квадратурой"))
+        throw(ArgumentError("нужны M5…M8, общая температура и клеточная LA с исходной квадратурой"))
     cutoff = get(options,:cutoff,19u"meV")
     coarse = _la_parameters(p,scales,old.step,cutoff)
     fine = _la_parameters(p,scales,axis.step,cutoff)
@@ -103,7 +102,8 @@ function _modular_resolved_validate(inherited,q)
         get(q,:la_sampling,nothing)===:resolved && hasproperty(q,:la_audit) &&
         hasproperty(q,:la_pairs) && q.la_pairs isa NamedTuple &&
         keys(q.la_pairs)==(:original_rings,:fine_rings,:original_support,:fine_support,:hv) &&
-        hasproperty(q,:la_plan) && q.offgrid==inherited.offgrid && q.model==inherited.model &&
+        hasproperty(q,:la_plan) && q.offgrid==inherited.offgrid &&
+        _modular_la_profile(q.model) && q.model==inherited.model &&
         q.storage==inherited.storage && q.max_bytes==inherited.max_bytes ||
         throw(ArgumentError("нужна пара унаследованной и уточнённой задач одного плана"))
     a,b = inherited.op,q.op
@@ -147,7 +147,7 @@ end
 """
     linked_modular_resolved_la(q,p;la_options)
 
-Собрать неупругую LA на шаге электрона `h/s` для M5 и M8 при `s=3` или `5`.
+Собрать неупругую LA на шаге электрона `h/s` для M5…M8 при `s=3` или `5`.
 Входная `q` получена через `linked_modular_offgrid` с передачами LA на `s*m`
 ячеек. До замены проверяются исходная мера, физические грани, веса Бозе
 и кинематические нули раздельных колец. На новой сетке пересчитываются
@@ -172,14 +172,13 @@ function linked_modular_resolved_la(q,p;la_options::NamedTuple)
     la_plan = _modular_resolved_estimate(a,q.offgrid,q.storage,q.model,p,q.el.scales,
         la_options,q.workers,q.max_bytes)
     _modular_offgrid_check(view(a.en,s÷2+1:s:a.ne),q.offgrid.step,s,a.en)
-    _modular_phase_transfers(q,s)
-    for t in a.terms
-        _modular_phase_coarse_term(a,t,s)
-    end
     # Та же сборка, что в измерителе обмена на фиксированных L,P.
     # Он сверяет исходную LA побитово по значениям и проверяет обе
     # маски до усреднения, включая нули дискретной угловой квадратуры.
     setup = _modular_la_group_setup(q,p,la_options,q.workers)
+    for t in a.terms
+        _modular_phase_coarse_term(a,t,s)
+    end
     (;hv,cap,scale) = setup.fine.a
     coarse = setup.coarse.a
     hv==coarse.hv && cap==coarse.cap && scale==coarse.scale ||

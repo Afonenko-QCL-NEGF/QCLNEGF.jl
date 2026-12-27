@@ -78,7 +78,9 @@ function signed_exchange(q,a,b)
 end
 
 @testset "Разделение меры, LA и источников на одном физическом окне" begin
-    for (id,m,s) in ((:M5,0,3),(:M8,0,5),(:M5,4,5),(:M8,-4,3))
+    common = ((id,m,3) for id in (:M5,:M6,:M7,:M8) for m in (1,0,-1))
+    previous = ((:M8,0,5),(:M5,4,5),(:M8,-4,3))
+    for (id,m,s) in Iterators.flatten((common,previous))
         (;base,inherited,q,r) = fixture(id,m,s)
         saved = deepcopy(r)
         (;centres,transfer,rebuilt,retained,info) = compare_la(base,inherited,q,r)
@@ -96,6 +98,8 @@ end
         @test info.integral==ref.info.integral && info.dispersion==ref.info.dispersion
         @test info.dispersion>0
         @test rebuilt==direct && retained==unmodified
+        @test keys(r.channels)==keys(retained.channels)==q.op.channels
+        @test transfer.data.G===rebuilt.data.G && retained.data.G===r.data.G
         @test info.sources_inherited==ref.info.sources
         @test transfer.used.U==r.used.U==centres.used.U
         @test transfer.profile==rebuilt.profile && transfer.moments.current==rebuilt.moments.current

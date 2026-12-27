@@ -121,7 +121,7 @@ function check_direct(q,op,L,P,result)
 end
 
 @testset "Сохранённая кинетика, замена передач LA и раздельные кольца" begin
-    for (model,m,s) in ((:M5,1,3),(:M8,-2,5))
+    for (model,m,s) in ((:M5,1,3),(:M6,-1,3),(:M7,1,5),(:M8,-2,5))
         q,p,_ = fixture(model,m,s)
         theta = zeros(s)
         theta[1],theta[end] = .08,-.07
@@ -130,6 +130,7 @@ end
         old = only(t for t in q.op.terms if t.channel===:acoustic)
         initial = copy(old.covariance)
         info = probe(q,p,L,P;workers=2)
+        @test info.model==String(model)
         @test saved==(L,P,q.op.en,q.op.la_opened_pairs)
         @test initial==old.covariance
         @test info.groups==info.factor==info.period==s
@@ -224,6 +225,7 @@ end
     @test_throws ArgumentError probe(q,p,L,P;max_bytes=plan.required_bytes-1)
     @test probe(q,p,L,P;max_bytes=plan.required_bytes).extra_bytes==plan.extra_bytes
     @test_throws ArgumentError probe(parent,p,L,P)
+    @test_throws ArgumentError probe((;q...,model=LT.linked_modular_model(:M6)),p,L,P)
     @test_throws ArgumentError probe(q,p,L,P;workers=0)
     @test_throws ArgumentError probe((;q...,pad=0),p,L,P)
     @test_throws DimensionMismatch probe(q,p,L[:,:,2:end,:],P)

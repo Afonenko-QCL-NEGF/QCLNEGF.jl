@@ -128,7 +128,10 @@ function check_pairs(inherited,q,trial,setup)
 end
 
 @testset "LA на подцентрах и измеритель на фиксированной кинетике" begin
-    for (id,m,s) in ((:M5,0,3),(:M8,0,5),(:M5,1,5),(:M8,-2,3))
+    channels = (;M5=(:LO,:acoustic),M6=(:LO,:acoustic,:impurity),
+        M7=(:LO,:acoustic,:impurity,:alloy),M8=(:LO,:acoustic,:impurity,:IFR,:alloy))
+    for (id,m,s) in ((:M5,0,3),(:M5,1,5),(:M6,0,3),(:M6,-1,5),
+            (:M7,0,5),(:M7,1,3),(:M8,0,5),(:M8,-2,3))
         a = fixture(id,m,s)
         (;inherited,phys,plan) = a
         old = acoustic(inherited.op)
@@ -142,6 +145,16 @@ end
         @test q.storage===inherited.storage && q.offgrid===inherited.offgrid
         @test q.line===inherited.line && q.el===inherited.el
         @test q.line.shift==s*m && q.op.stride==s*a.base.op.stride
+        @test a.base.op.channels==inherited.op.channels==q.op.channels==channels[id]
+        for (t,u,v) in zip(a.base.op.terms,inherited.op.terms,q.op.terms)
+            @test t.channel==u.channel==v.channel
+            @test u.shifts==s .* t.shifts && u.covariance===t.covariance
+            @test u.emission===t.emission && u.absorption===t.absorption
+            if t.channel!==:acoustic
+                @test u===v
+                @test only(v.shifts)==(t.channel===:LO ? q.op.stride : 0)
+            end
+        end
         @test old.shifts==[0,s,2s] && inherited.groups.groups==s
         @test 1 in q.op.shifts && q.groups.groups==1
         @test LT._modular_resolved_validate(inherited,q)===nothing
@@ -208,7 +221,18 @@ end
     needed = plan.required_bytes+cost.extra_bytes
     @test estimate(a;max_bytes=needed)==cost
     @test_throws ArgumentError estimate(a;max_bytes=needed-1)
-    @test_throws ArgumentError estimate(a;model=LT.linked_modular_model(:M7))
+    for id in (:M4,:M9)
+        model = LT.linked_modular_model(id)
+        @test_throws ArgumentError estimate(a;model)
+        @test_throws ArgumentError resolve((;inherited...,model),phys)
+    end
+    # M7 допустима со своим оператором. У M8 перед сплавом есть IFR.
+    @test_throws ArgumentError resolve((;inherited...,model=LT.linked_modular_model(:M7)),phys)
+    forged = (;a.model...,id=:M7)
+    @test_throws ArgumentError estimate(a;model=forged)
+    op = deepcopy(inherited.op)
+    op.terms[4],op.terms[5] = op.terms[5],op.terms[4]
+    @test_throws ArgumentError resolve((;inherited...,op),phys)
     @test_throws ArgumentError estimate(a;workers=0)
     @test_throws ArgumentError estimate(a;plan=(;plan...,step=nextfloat(plan.step)))
     @test_throws ArgumentError estimate(a;plan=(;plan...,shift=-plan.shift))
@@ -228,6 +252,7 @@ end
     q = resolve(inherited,phys)
     @test_throws ArgumentError resolve(q,phys)
     check = LT._modular_resolved_validate
+    @test_throws ArgumentError check((;inherited...,model=forged),(;q...,model=forged))
     @test_throws ArgumentError check(inherited,(;q...,groups=inherited.groups))
     @test_throws ArgumentError check(inherited,(;q...,la_plan=(;cost...,extra_bytes=0)))
     @test_throws ArgumentError check(inherited,(;q...,la_plan=(;cost...,pair_version=true)))

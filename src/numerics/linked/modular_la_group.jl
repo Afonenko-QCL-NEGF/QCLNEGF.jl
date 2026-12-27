@@ -1,12 +1,14 @@
 export linked_modular_la_group, linked_modular_la_group_plan
 
+_modular_la_profile(model) = hasproperty(model,:id) && model.id in (:M5,:M6,:M7,:M8) &&
+    model==linked_modular_model(model.id)
+
 # Пробный оператор предназначен только для измерения на сохранённых L,P.
 # Он никогда не заменяет q.op и не участвует в обновлении Σ, U или числа.
 function _modular_la_group_setup(q,p,la_options,workers)
     hasproperty(q,:offgrid) && q.offgrid.factor in (3,5) &&
-        q.model.id in (:M5,:M8) && q.model==linked_modular_model(q.model.id) &&
-        q.dispersion===:causal && workers>0 ||
-        throw(ArgumentError("для контроля LA нужны M5 или M8, подузлы 3 или 5 и положительное число работников"))
+        _modular_la_profile(q.model) && q.dispersion===:causal && workers>0 ||
+        throw(ArgumentError("для контроля LA нужны M5…M8, подузлы 3 или 5 и положительное число работников"))
     (;op,line,units,el,offgrid) = q
     (;grids,scales) = el
     s = offgrid.factor
@@ -14,11 +16,7 @@ function _modular_la_group_setup(q,p,la_options,workers)
     iszero(p.F_bias) && p.Tᴸ==p.Tᴸᴼ && p.g_s==units.spin &&
         all(x->isfinite(x) && x>0,units) &&
         scales.E₀_eV==units.energy_scale_eV && ustrip(u"A/cm^2",scales.J₀)==units.current_scale &&
-        N._scaled_physics(p,scales).Nᴰ²ᴰ==units.target_dimless &&
-        op.la===:inelastic_paired && op.covariance===:diagonal &&
-        op.lo_groups==2 && op.other_groups==1 && op.stride%s==0 &&
-        Tuple(t.channel for t in op.terms)==op.channels &&
-        count(==(:acoustic),op.channels)==1 ||
+        N._scaled_physics(p,scales).Nᴰ²ᴰ==units.target_dimless ||
         throw(ArgumentError("изменены физические параметры, единицы или модель LA"))
     op.ne==offgrid.ne*s==line.N==line.M && op.step==offgrid.step/s==line.step &&
         op.en==grids.ε==line.z && op.x==grids.x && op.widths==grids.wˣ &&
@@ -27,6 +25,9 @@ function _modular_la_group_setup(q,p,la_options,workers)
         throw(ArgumentError("не совпали грани, оси, шаг или поле подузлов"))
     _,stride = _thermal_spacing(op.en,N.scaled_value(p.ħωᴸᴼ,scales,:energy))
     stride==op.stride || throw(ArgumentError("изменилась передача LO"))
+    # Сверяем и унаследованные каналы, включая позицию IFR перед сплавом
+    # в M8. Подмена профиля при той же LA не должна пройти измеритель.
+    _modular_phase_transfers(q,s)
     keys_allowed = (:cutoff,:vertex,:order,:nangle,:phase_limit,:workers)
     all(k->k in keys_allowed,keys(la_options)) && get(la_options,:vertex,:cell)===:cell ||
         throw(ArgumentError("ожидались исходные параметры клеточной LA"))
@@ -264,7 +265,7 @@ end
     linked_modular_la_group(q,p,L,P; la_options,workers=q.workers,max_bytes=q.max_bytes)
 
 Измерить обмен LA на сохранённых физических L,P формы (z,z,E,k).
-`q` — M5 или M8 после `linked_modular_offgrid` с 3 либо 5 подузлами.
+`q` — M5…M8 после `linked_modular_offgrid` с 3 либо 5 подузлами.
 Передайте исходные физические параметры `p` при нуле и те же `la_options`,
 что и при сборке точки. Функция проверяет воспроизведение исходной LA.
 У `original` сохранены её сдвиги, у `fine` повторная квадратура до той же

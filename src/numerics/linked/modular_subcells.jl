@@ -57,19 +57,57 @@ function _modular_subcell_measure(q,c)
         Base.require_one_based_indexing(A)
         all(isfinite,A) || throw(ArgumentError("неконечная масса подъячеек"))
     end
+    return plan
+end
+
+# Оси и цена адаптивной части не зависят от того, на каком шаге собрана
+# акустика. Согласованность самих ядер проверяет выбранный контроль LA.
+function _modular_subcell_admit(base,inherited,result,check_pairs)
+    check_pairs && result isa NamedTuple && hasproperty(result,:cells) ||
+        throw(ArgumentError("нужен адаптивный шаг с проверкой встречных пар"))
+    _modular_subcell_axes(base,inherited)
+    return _modular_subcell_measure(inherited,result.cells)
+end
+
+function _modular_subcell_pair(q,result)
+    direct = result.cells.direct
+    for r in (direct,result)
+        r isa NamedTuple && hasproperty(r,:used) ||
+            throw(ArgumentError("не сохранён вход опоры"))
+        _modular_validate_state(q,r.used)
+    end
+    all(k->direct.used[k]==result.used[k],(:n,:p,:U,:mu)) ||
+        throw(ArgumentError("центр и интеграл требуют общих инжекций, U и μ"))
+    pair = _modular_compact(q,direct.used)
+    _modular_diagonal_positive(pair.n)
+    _modular_diagonal_positive(pair.p)
     return nothing
 end
 
-# Обе свежие пары восстанавливаем из полных L,P диагональной свёрткой.
-# Дополнительно связываем каждый G и L+P с его собственной записью
-# сравнения с верхней дугой, чтобы заметить перестановку опор.
+# Каждый G и L+P связываем с его собственной записью сравнения
+# с верхней дугой, чтобы заметить перестановку опор.
 function _modular_subcell_result(q,r,mass,reference,scale)
-    _modular_resolved_control_result(q,r)
     _field_norm_ratio(r.used.n,r.fresh.n,q.op.wk)==r.metrics.wn &&
         _field_norm_ratio(r.used.p,r.fresh.p,q.op.wk)==r.metrics.wp &&
         _modular_cell_mass_error(q,r.data,(;mass),scale)==reference ||
         throw(ArgumentError("изменены инжекции или опора сравнения на подцентрах"))
     return nothing
+end
+
+# Свёртку в центре уже сверил вызывающий код. Восстанавливаем вторую
+# свежую пару из средних L,P тем же диагональным оператором.
+function _modular_subcell_within(q,result)
+    c = result.cells
+    direct,w = c.direct,c.info
+    averaged = Base.structdiff(result,(;cells=nothing))
+    _modular_resolved_control_result(q,averaged)
+    _modular_subcell_result(q,direct,c.high,w.centre_mass,w.guard.scale)
+    _modular_subcell_result(q,averaged,c.high,last(w.history).mass,w.guard.scale)
+    within = _modular_offgrid_gap(q,direct,averaged,1)
+    all(isfinite,within) && iszero(within.used_n) && iszero(within.used_p) &&
+        within.L==w.direct.L && within.P==w.direct.P ||
+        throw(ArgumentError("разность кинетик не совпала с контролем центра"))
+    return within
 end
 
 """
@@ -89,30 +127,10 @@ end
 постоянно, проверка КМС на каждой физической энергии требуется отдельно.
 """
 function linked_modular_subcell_control(base,q,result;check_pairs::Bool=true)
-    check_pairs && result isa NamedTuple && hasproperty(result,:cells) ||
-        throw(ArgumentError("нужен адаптивный шаг с проверкой встречных пар"))
-    _modular_subcell_axes(base,q)
-    c = result.cells
-    _modular_subcell_measure(q,c)
-    direct = c.direct
-    averaged = Base.structdiff(result,(;cells=nothing))
-    for r in (direct,averaged)
-        r isa NamedTuple && hasproperty(r,:used) ||
-            throw(ArgumentError("не сохранён вход опоры"))
-        _modular_validate_state(q,r.used)
-    end
-    all(k->direct.used[k]==averaged.used[k],(:n,:p,:U,:mu)) ||
-        throw(ArgumentError("центр и интеграл требуют общих инжекций, U и μ"))
-    pair = _modular_compact(q,direct.used)
-    _modular_diagonal_positive(pair.n)
-    _modular_diagonal_positive(pair.p)
-    w = c.info
-    _modular_subcell_result(q,direct,c.high,w.centre_mass,w.guard.scale)
-    _modular_subcell_result(q,averaged,c.high,last(w.history).mass,w.guard.scale)
-    within = _modular_offgrid_gap(q,direct,averaged,1)
-    all(isfinite,within) && iszero(within.used_n) && iszero(within.used_p) &&
-        within.L==w.direct.L && within.P==w.direct.P ||
-        throw(ArgumentError("разность кинетик не совпала с контролем центра"))
-    old = linked_modular_offgrid_control(base,q,direct;check_pairs)
+    _modular_subcell_admit(base,q,result,check_pairs)
+    _modular_subcell_pair(q,result)
+    _modular_resolved_control_result(q,result.cells.direct)
+    within = _modular_subcell_within(q,result)
+    old = linked_modular_offgrid_control(base,q,result.cells.direct;check_pairs)
     return (;old.centres,old.transfer,info=(;old.info...,within))
 end

@@ -42,8 +42,8 @@ function _modular_resolved_control_axes(base,inherited,q)
     !hasproperty(base,:offgrid) && !hasproperty(base,:la_sampling) &&
         hasproperty(inherited,:offgrid) && !hasproperty(inherited,:la_sampling) &&
         hasproperty(q,:la_sampling) && q.la_sampling===:resolved &&
-        q.model.id in (:M5,:M8) && base.model==inherited.model==q.model ||
-        throw(ArgumentError("нужны исходная, унаследованная и уточнённая задачи M5 или M8"))
+        _modular_la_profile(q.model) && base.model==inherited.model==q.model ||
+        throw(ArgumentError("нужны исходная, унаследованная и уточнённая задачи M5…M8"))
     # Для вычисления двух опор по одному G всё, кроме ядра акустики
     # и вытекающего из него графа переходов, должно быть тем же самым.
     all(k->hasproperty(q,k) && q[k]===inherited[k],
@@ -153,7 +153,7 @@ end
 """
     linked_modular_resolved_control(base,inherited,q,result;check_pairs=true)
 
-Сопоставить на M5 или M8 две меры LA и два входа на подузлах. `base` —
+Сопоставить на M5…M8 две меры LA и два входа на подузлах. `base` —
 задача на исходных центрах, `inherited` — `linked_modular_offgrid(base,s)`,
 `q` — результат `linked_modular_resolved_la(inherited,p;la_options)`.
 `result` должен быть полным шагом этой последней задачи.
