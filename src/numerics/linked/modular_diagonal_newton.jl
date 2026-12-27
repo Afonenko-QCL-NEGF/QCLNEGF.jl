@@ -95,7 +95,7 @@ function _modular_newton_krylov(action,f,w,c,dim,rtol)
     beta = norm(b)
     ww = dot(w,w)
     if !isfinite(ww) || !isfinite(beta) || beta<=eps(Float64)*base
-        return nothing,(;iterations=0,ratio=1.,raw=norm(f),number=c,bordered=beta,
+        return nothing,(;iterations=0,base,ratio=1.,raw=norm(f),number=c,bordered=beta,
             stop=:border_cancelled)
     end
     V = Vector{Float64}[b./beta]
@@ -131,7 +131,7 @@ function _modular_newton_krylov(action,f,w,c,dim,rtol)
                 axpy!(y[i],V[i],step)
             end
             stop = ratio<=rtol ? :linear_tolerance : closed ? :invariant_space : :krylov_limit
-            return step,(;iterations=j,ratio,r...,stop)
+            return step,(;iterations=j,base,ratio,r...,stop)
         end
     end
     throw(ArgumentError("нужен хотя бы один шаг GMRES"))
@@ -177,28 +177,71 @@ function _modular_newton_numerical(err)
         LinearAlgebra.PosDefException,LinearAlgebra.LAPACKException,ArgumentError}
 end
 
+const _MODULAR_TRANSFER_WARMUP = 224
+const _MODULAR_TRANSFER_NEWTON = (;outer=32,krylov=128,linear_rtol=.03,backtracks=12)
+
+# Резерв исходных и пробных состояний, базиса, рабочих векторов и малой
+# задачи. Одно F нужно на входе и ещё одно на проверку направления.
+function _modular_newton_workspace(nz,ne,nk,budget,krylov)
+    n = 2big(nz)*ne*nk+nz
+    dim = Int(min(krylov,n,max(0,budget-2)))
+    bytes = 8n*(dim+16)+8big(dim+2)*(6dim+16)
+    return (;dim,bytes)
+end
+
+# Добавка к required_bytes плана точки. Если разогрев закончился раньше,
+# это уже готовый вход свободной серии и расход не увеличится.
+function _modular_transfer_newton_bytes(nz,ne,nk,steps)
+    min(nz,ne,nk)>0 && 1<=steps<=1049 ||
+        throw(ArgumentError("неверные размеры или бюджет подготовки transfer_newton"))
+    budget = steps-_MODULAR_TRANSFER_WARMUP
+    budget<=0 && return 0
+    bytes = _modular_newton_workspace(nz,ne,nk,budget,_MODULAR_TRANSFER_NEWTON.krylov).bytes
+    bytes<=typemax(Int) || throw(ArgumentError("слишком большой размер задачи Ньютона"))
+    return Int(bytes)
+end
+
+function _modular_newton_groups(q)
+    g,_ = _modular_group_graph(q.op,q.line.shift,q.groups)
+    g.groups==g.rings.groups==1 ||
+        throw(ArgumentError("одного условия числа недостаточно для несвязанных классов"))
+    return nothing
+end
+
+# Проверяем до разогрева, даже если его первых шагов могло бы хватить.
+function _modular_transfer_newton_plan(q,accelerator,steps)
+    accelerator===:diagonal && q.model.id in (:M5,:M6,:M7,:M8) &&
+        !iszero(q.line.shift) && q.line.backend===:band && q.groups.groups==1 ||
+        throw(ArgumentError("transfer_newton требует поля, M5…M8 и полосной диагональной подготовки с одной группой"))
+    (;nz,ne,nk) = q.op
+    extra = _modular_transfer_newton_bytes(nz,ne,nk,steps)
+    peak = big(q.storage.required_bytes)
+    if steps>_MODULAR_TRANSFER_WARMUP
+        peak = max(peak,_modular_diagonal_tangent_bytes(q))
+    end
+    peak+extra<=q.max_bytes ||
+        throw(ArgumentError("для точки с подготовкой transfer_newton нужно до $(peak+extra) байт"))
+    _modular_newton_groups(q)
+    return nothing
+end
+
 function _modular_newton_validate(q,x,budget,outer,krylov,linear_rtol,backtracks)
     1<=budget<=1042 && outer>0 && krylov>0 && 0<linear_rtol<1 && 0<=backtracks<=52 ||
         throw(ArgumentError("неверный бюджет Ньютона, размер GMRES или параметры шага"))
     !iszero(q.line.shift) && q.model.representation===:bdd_coordinates &&
         q.line.backend===:band && q.op.covariance===:diagonal ||
         throw(ArgumentError("для Ньютона нужна полевая диагональная БДД"))
-    g,_ = _modular_group_graph(q.op,q.line.shift,q.groups)
-    g.groups==g.rings.groups==1 ||
-        throw(ArgumentError("одного условия числа недостаточно для несвязанных классов"))
+    _modular_newton_groups(q)
     (;nz,ne,nk) = q.op
     x isa NamedTuple && all(s->hasproperty(x,s),(:n,:p,:U,:mu)) &&
         x.mu isa Float64 && isfinite(x.mu) && x.U isa AbstractVector{Float64} &&
         length(x.U)==nz && all(isfinite,x.U) && all(A->A isa _ModularDiagonalArray &&
         size(A)==(nz,ne,nk) && all(z->isfinite(z) && z>=0,A),(x.n,x.p)) ||
         throw(ArgumentError("нужно конечное компактное состояние с неотрицательными n,p"))
-    # Резерв исходных и пробных состояний, базиса, рабочих векторов,
-    # малой задачи и одного действия якобиана. Плотного якобиана нет.
-    n = 2length(x.n)+nz
-    dim = min(krylov,n,max(0,budget-2))
-    bytes = _modular_diagonal_tangent_bytes(q)+8big(n)*(dim+16)+8big(dim+2)*(6dim+16)
+    work = _modular_newton_workspace(nz,ne,nk,budget,krylov)
+    bytes = _modular_diagonal_tangent_bytes(q)+work.bytes
     bytes<=q.max_bytes || throw(ArgumentError("для Ньютона нужно до $bytes байт"))
-    return dim
+    return work.dim
 end
 
 """
@@ -221,7 +264,7 @@ end
 свободной траектории и балансов остаются отдельными.
 """
 function _modular_diagonal_newton(q,x;budget::Int=1042,outer::Int=24,krylov::Int=32,
-        linear_rtol::Real=.03,backtracks::Int=12,observe=identity)
+        linear_rtol::Real=.03,backtracks::Int=12,observe=identity,on_initial=nothing)
     dim = _modular_newton_validate(q,x,budget,outer,krylov,linear_rtol,backtracks)
     F,m = _modular_damped(q,x,x.n)
     initial = m
@@ -230,6 +273,7 @@ function _modular_diagonal_newton(q,x;budget::Int=1042,outer::Int=24,krylov::Int
     history = NamedTuple[]
     status,reason = :outer_limit,"исчерпано число внешних шагов"
     merit = _modular_newton_merit(m)
+    isnothing(on_initial) || on_initial(m,merit)
     for step in 1:outer
         if merit<=1.e-11
             status,reason = :prepared,"достигнут допуск сырой подстановки"
@@ -314,4 +358,35 @@ function _modular_diagonal_newton(q,x;budget::Int=1042,outer::Int=24,krylov::Int
     end
     return (;state=x,status,reason,metrics=m,initial,merit,history,accepted,
         f_calls,jv_calls=jv[],calls=f_calls+jv[])
+end
+
+# Разогрев уже оплачен. При пропуске Ньютона сохраняем последние
+# показания transfer до смешивания, без скрытого сырого вызова F.
+function _modular_after_transfer(q,x,records,steps,observe)
+    warmup = length(records)
+    budget = steps-warmup
+    parameters = _MODULAR_TRANSFER_NEWTON
+    history = NamedTuple[]
+    m = last(records).metrics
+    ready = _modular_preready(m)
+    if ready || iszero(budget)
+        status,reason = ready ? (:warmup_ready,"достигнут допуск при разогреве") :
+            (:warmup_only,"весь бюджет израсходован на разогрев")
+        return x,(;warmup,budget,parameters...,calls=0,f_calls=0,jv_calls=0,
+            status,reason,accepted=0,initial=m,metrics=m,merit=_modular_newton_merit(m),history)
+    end
+    # Номера шагов общие с разогревом и свободными подстановками.
+    # calls в строке и в её пробах отсчитывается от первого сырого F.
+    function on_initial(metrics,merit)
+        observe((;step=warmup+1,mode=:newton,outer=0,metrics,merit,x.mu,
+            calls=1,f_calls=1,jv_calls=0))
+    end
+    function on_outer(row)
+        item = (;row...,outer=row.step,step=warmup+row.calls)
+        push!(history,item)
+        observe((;item...,mode=:newton,x.mu))
+    end
+    r = _modular_diagonal_newton(q,x;budget,parameters...,observe=on_outer,on_initial)
+    return r.state,(;warmup,budget,parameters...,r.calls,r.f_calls,r.jv_calls,
+        r.status,r.reason,r.accepted,r.initial,r.metrics,r.merit,history)
 end

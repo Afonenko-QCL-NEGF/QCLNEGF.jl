@@ -37,7 +37,8 @@ end
     @test r.raw≈norm(f-B*step) rtol=2e-12
     @test r.number≈c-dot(d,step) atol=2e-12
     @test r.bordered≈norm(f+c*w-(B+w*d')*step) rtol=2e-12
-    @test r.ratio≈hypot(r.raw,r.number)/hypot(norm(f),c)
+    @test r.base==hypot(norm(f),c)
+    @test r.ratio≈hypot(r.raw,r.number)/r.base
     @test r.ratio>0
 
     # Одна итерация. У w есть компонента вне двух векторов Арнольди.
@@ -54,6 +55,7 @@ end
     z,h = LT._modular_newton_krylov(action,-c*w,w,c,3,1e-12)
     @test isnothing(z) && h.stop===:border_cancelled
     @test h.raw>0 && h.number==c && count[]==before
+    @test h.base==hypot(h.raw,h.number)
 end
 
 @testset "Нормировка направления и физическая мера на реальных ядрах" begin
@@ -163,6 +165,128 @@ end
     for options in ((;budget=0),(;budget=1043),(;outer=0),(;krylov=0),
             (;linear_rtol=1.),(;linear_rtol=NaN),(;backtracks=-1))
         @test_throws ArgumentError solve(q,x;options...)
+    end
+end
+
+# Делаем запас числа 10% на входе. Одновременно меняем физическое
+# легирование и профиль для Пуассона. В M5 ядра не зависят от примесей.
+function transfer_case()
+    c = joint_grid()
+    q = problem(c,-4;id=:M5)
+    x = initial(q)
+    _,m = LT._modular_damped(q,x,x.n)
+    target = .9*m.I*q.units.target_dimless
+    donor = target/(c.phys.f_ion*c.s.L₀_m^2)*u"m^-2"
+    phys = PhysicalParameters((k===:N_dop²ᴰ ? donor : getproperty(c.phys,k)
+        for k in fieldnames(PhysicalParameters))...)
+    profiles = build_profiles(phys,c.n,c.s,c.g)
+    return problem((;c...,phys,profiles),-4;id=:M5),LT._modular_expand(x)
+end
+
+@testset "Разогрев и Ньютон с общим бюджетом до полной свободной серии" begin
+    q,x = transfer_case()
+    saved = deepcopy(x)
+    # Малое смешивание удерживает этот короткий тест вдали от корня
+    # и исключает исчерпание ёмкости узкого окна при разогреве.
+    opts = (;accelerator=:diagonal,blend=1e-8,free=2,check_pairs=true)
+    run = LT.linked_modular_iterate
+    short = run(q,x;opts...,prepare=:transfer_newton,steps=2)
+    old = run(q,x;opts...,prepare=:transfer,steps=2)
+    @test !hasproperty(old,:newton)
+    @test short.preparation==old.preparation && short.checks==old.checks
+    @test short.result.used==old.result.used && short.steps==old.steps==4
+    a = short.newton
+    @test a.status===:warmup_only && a.warmup==2 && iszero(a.budget)
+    @test a.calls==a.f_calls==a.jv_calls==a.accepted==0 && isempty(a.history)
+    @test a.initial==a.metrics==last(short.preparation).metrics
+
+    events,free = NamedTuple[],NamedTuple[]
+    r = run(q,x;opts...,prepare=:transfer_newton,steps=227,
+        observe=row->push!(events,row),save_step=(i,step)->push!(free,(;i,step)))
+    b = r.newton
+    @test x==saved
+    @test b.warmup==length(r.preparation)==224
+    @test r.preparation==events[1:224] && all(v->v.mode===:transfer,r.preparation)
+    @test b.outer==32 && b.krylov==128 && b.linear_rtol==.03 && b.backtracks==12
+    @test b.calls==b.budget==3 && b.f_calls==2 && b.jv_calls==1
+    @test b.status in (:budget,:prepared) && !isempty(b.reason)
+    @test b.merit==LT._modular_newton_merit(b.metrics)
+    @test b.merit<=LT._modular_newton_merit(b.initial)
+    row = only(b.history)
+    @test row.outer==1 && row.step==b.warmup+row.calls==227
+    @test row.gmres.iterations==b.jv_calls
+    @test row.gmres.ratio≈hypot(row.gmres.raw,row.gmres.number)/row.gmres.base
+    @test only(row.trials).calls==3 && row.accepted==(b.accepted==1)
+    @test events[225].mode===events[226].mode===:newton
+    @test events[225].outer==0 && events[225].step==225 && events[225].metrics==b.initial
+    @test events[226].outer==1 && events[226].step==227 && events[226].metrics==b.metrics
+    @test r.steps==229 && r.checks==events[227:end]
+    @test [v.step for v in r.checks]==[228,229]
+    @test [v.i for v in free]==[1,2]
+    @test free[1].step.fresh===free[2].step.used && free[2].step===r.result
+    @test all(v->v.mode===:free && v.mu==x.mu,r.checks)
+    @test all(v->!isnothing(v.step.window) && hasproperty(v.step.metrics,:psd),free)
+    # Настоящий полный шаг на принятом состоянии воспроизводит
+    # последние сырые показания, включая I до любых поправок.
+    for k in keys(b.metrics)
+        @test r.checks[1].metrics[k]≈b.metrics[k] rtol=2e-8 atol=1e-11
+    end
+
+    # Остаток в одно F не допускает скрытого Jv. Пропуск по готовности
+    # не тратит даже это F независимо от оставшегося бюджета.
+    z = LT._modular_compact(q,free[1].step.used)
+    empty!(events)
+    y,t = LT._modular_after_transfer(q,z,r.preparation,225,v->push!(events,v))
+    @test y===z && t.status in (:budget,:prepared)
+    @test t.calls==t.f_calls==1 && t.jv_calls==0 && isempty(t.history)
+    @test only(events).step==225 && t.initial==t.metrics==b.metrics
+    ready = (;I=1.,after=1.,amount=0.,extension=0.,wn=1.e-11,wp=0.,width=0.,dU=0.,rP=0.,mean=0.)
+    y,t = LT._modular_after_transfer(q,z,[(;metrics=ready)],1049,error)
+    @test y===z && t.status===:warmup_ready && t.budget==1048
+    @test t.calls==t.f_calls==t.jv_calls==t.accepted==0 && isempty(t.history)
+    @test t.initial==t.metrics==ready && t.merit==1e-11
+end
+
+@testset "Проверка памяти, модели, связности и обеих кинетик до разогрева" begin
+    c = joint_grid()
+    q = problem(c,4;id=:M5)
+    x = LT._modular_expand(initial(q))
+    (;nz,ne,nk) = q.op
+    D = 2nz*ne*nk+nz
+    bytes = LT._modular_transfer_newton_bytes
+    @test bytes(nz,ne,nk,224)==0
+    for (steps,k) in ((225,0),(226,0),(227,1),(354,128),(1049,128))
+        @test bytes(nz,ne,nk,steps)==8D*(k+16)+8(k+2)*(6k+16)
+    end
+    @test_throws ArgumentError bytes(typemax(Int),ne,nk,1042)
+    observations = NamedTuple[]
+    function run(p,y;steps=1042,accelerator=:diagonal)
+        return LT.linked_modular_iterate(p,y;prepare=:transfer_newton,accelerator,steps,
+            free=8,observe=row->push!(observations,row))
+    end
+    peak = q.storage.required_bytes+bytes(nz,ne,nk,1042)
+    @test_throws ArgumentError run((;q...,max_bytes=peak-1),x)
+    @test_throws ArgumentError run(q,x;steps=1043)
+    @test_throws ArgumentError run(q,x;steps=0)
+    @test_throws ArgumentError run(q,x;accelerator=:none)
+    @test_throws ArgumentError run(problem(c,0;id=:M5),x)
+    @test_throws ArgumentError run(problem(c,3;id=:M4),x)
+    @test_throws ArgumentError run(problem(c,4;id=:M9),x)
+    @test_throws ArgumentError run(q,(;x...,n=zero(x.n)))
+    @test_throws ArgumentError run(q,(;x...,p=zero(x.p)))
+    @test_throws ArgumentError run(q,(;x...,p=-x.p))
+    # Формально есть шаг LA в одну ячейку, но его матричный элемент
+    # отключён. Фактически остались разные классы по модулю поля.
+    separated = (;q...,op=deepcopy(q.op))
+    for t in separated.op.terms
+        fill!(t.covariance,0.)
+    end
+    @test separated.groups.groups==1
+    @test_throws ArgumentError run(separated,x;steps=1)
+    @test isempty(observations)
+    for err in (InterruptException(),OutOfMemoryError(),BoundsError(),
+            CompositeException(Any[DomainError(1),InterruptException()]))
+        @test !LT._modular_newton_numerical(err)
     end
 end
 end

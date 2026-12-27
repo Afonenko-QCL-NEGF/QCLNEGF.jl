@@ -202,8 +202,20 @@ end
 ширине. `:transfer` при нехватке теплового направления дополнительно
 переносит долю остальных незанятых источников. Параметр `extension`
 показывает эту долю даже при неудачном начальном приближении.
+`:transfer_newton` доступен для M5…M8 с `accelerator=:diagonal`,
+ненулевым полем и одной связной группой. Начальные n и p должны
+быть неотрицательны и обе иметь ненулевую массу. Первые 224 шага
+или весь меньший бюджет отданы `:transfer`. Если уже достигнут допуск
+подготовки 1e-11, Ньютон пропускается. Остаток бюджета ограничивает
+сумму сырых подстановок F и действий Jv, включая отклонённые пробы.
+В `preparation` остаётся только разогрев. Дополнительное поле `newton`
+содержит его длину, бюджет и фактическую цену Ньютона, историю и
+причину остановки. Если `newton.calls == 0`, показатели взяты из
+последней строки разогрева. Обработчик `observe` получает первый F
+и каждый внешний шаг Ньютона с общим номером по расходу F и Jv.
 Все полевые стратегии сохраняют μ. При заданной глубине истории
-от двух шагов применяется метод Андерсона с регистрацией коррекции знака.
+от двух шагов до Ньютона применяется метод Андерсона с регистрацией
+коррекции знака.
 `:none` требует нуля подготовительных шагов. `save_step(i,result)` получает
 каждый свободный шаг до перехода к следующему. Данные не должны изменяться
 обработчиком. Число шагов и все поправки видны в истории.
@@ -218,7 +230,8 @@ end
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
         blend::Float64=.5,check_pairs::Bool=false,observe=identity,save_step=nothing,
         accelerator::Symbol=:none)
-    prepare in (:none,:thermal,:damped,:charge,:transfer) && (prepare===:none)==iszero(steps) &&
+    prepare in (:none,:thermal,:damped,:charge,:transfer,:transfer_newton) &&
+        (prepare===:none)==iszero(steps) &&
         0<=steps<=1049 && 1<=free<=1050-steps && 0<blend<=1 &&
         (prepare!==:thermal || iszero(q.line.shift)) &&
         (!(prepare in (:charge,:transfer)) || !iszero(q.line.shift)) ||
@@ -226,10 +239,22 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     _modular_validate_state(q,start)
     accelerator in (:none,:diagonal,:block,:wannier) || throw(ArgumentError("неизвестный метод подготовки"))
     compact = accelerator===:diagonal
+    use_newton = prepare===:transfer_newton
+    use_newton && _modular_transfer_newton_plan(q,accelerator,steps)
     prep = accelerator===:block ? _modular_block_problem(q) :
         accelerator===:wannier ? _modular_wfast_problem(q) : q
     initial = compact ? _modular_compact(q,start) : start
-    state,records = _modular_prepare(prep,initial,prepare,steps,blend,observe)
+    if use_newton
+        all(a->all(>=(0),a) && any(>(0),a),(initial.n,initial.p)) ||
+            throw(ArgumentError("transfer_newton требует две непустые неотрицательные инжекции"))
+        warm = min(steps,_MODULAR_TRANSFER_WARMUP)
+        state,records = _modular_prepare(prep,initial,:transfer,warm,blend,observe)
+        state,newton = _modular_after_transfer(prep,state,records,steps,observe)
+        calls = length(records)+newton.calls
+    else
+        state,records = _modular_prepare(prep,initial,prepare,steps,blend,observe)
+        calls = length(records)
+    end
     x = iszero(steps) ? start : compact ? _modular_expand(state) : state
     checks = NamedTuple[]
     result = nothing
@@ -238,14 +263,15 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
         result = linked_modular_step(q,x;check_pairs)
         failures = linked_modular_failures(result.metrics,q.line.shift)
         tail = isempty(failures) ? tail+1 : 0
-        row = (;step=length(records)+i,mode=:free,metrics=result.metrics,
+        row = (;step=calls+i,mode=:free,metrics=result.metrics,
             mu=x.mu,failures,tail,current=copy(result.moments.current),profile=copy(result.profile))
         push!(checks,row)
         observe(row)
         isnothing(save_step) || save_step(i,result)
         x = result.fresh
     end
-    return (;result,preparation=records,checks,tail,steps=length(records)+free)
+    stats = (;result,preparation=records,checks,tail,steps=calls+free)
+    return use_newton ? (;stats...,newton) : stats
 end
 
 function _modular_prepare(q,x,prepare,steps,blend,observe)
