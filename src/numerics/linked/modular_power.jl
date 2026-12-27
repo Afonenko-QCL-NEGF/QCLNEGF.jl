@@ -52,10 +52,9 @@ end
 
 # Левый индекс кольца принадлежит нижней энергии, правый — верхней.
 # При m=0 достаточно каждого направленного перехода ровно один раз.
-@views function _modular_events(op,t,L,P,units,moments)
-    scale = units.current_scale*units.spin*op.step/(2π)
-    events = zeros(length(t.shifts),3)
-    for (r,m) in enumerate(t.shifts), i in 1:op.nk, j in 1:op.nk
+@views function _modular_event_rows!(events,op,t,L,P,scale,rows)
+    for r in rows, i in 1:op.nk, j in 1:op.nk
+        m = t.shifts[r]
         pair = _la_pair(t.rings.group[i],t.rings.group[j])
         C = t.covariance[:,:,r,pair]
         weight = scale*op.wk[i]*op.wk[j]
@@ -74,6 +73,10 @@ end
             events[r,3] += weight*t.emission[r]*down
         end
     end
+    return nothing
+end
+
+function _modular_event_totals(events,op,t,units,moments)
     elastic,absorption,emission = map(sum,eachcol(events))
     total = elastic+absorption+emission
     energies = t.shifts .* (op.step*units.energy_scale_eV)
@@ -84,9 +87,55 @@ end
         gain_error=moments.gain-total,loss_error=moments.loss-total,power_error=moments.power-power)
 end
 
+function _modular_events(op,t,L,P,units,moments)
+    scale = units.current_scale*units.spin*op.step/(2π)
+    events = zeros(length(t.shifts),3)
+    _modular_event_rows!(events,op,t,L,P,scale,eachindex(t.shifts))
+    return _modular_event_totals(events,op,t,units,moments)
+end
+
+# Прямой и параллельный пути используют одну формулу _modular_event.
+# Для диагональной ковариации выдаём элементы исходных L,P из двух
+# коротких столбцов, без восстановления полных матриц и копий на поток.
+struct _ModularPairDiagonal <: AbstractArray{ComplexF64,4}
+    values::Array{ComplexF64,3}
+end
+Base.size(x::_ModularPairDiagonal) = (size(x.values,1),size(x.values)...)
+@inline function Base.getindex(x::_ModularPairDiagonal,i::Int,j::Int,e::Int,k::Int)
+    i==j || throw(ArgumentError("для пары требуется полная кинетика"))
+    return x.values[i,e,k]
+end
+
+function _modular_events_diagonal(op,t,L,P,units,moments,workers)
+    op.covariance===:diagonal && isnothing(t.probes) && size(t.covariance,2)==1 ||
+        throw(ArgumentError("для сокращения пар нужна диагональная ковариация без зондов"))
+    size(L)==size(P)==(op.nz,op.ne,op.nk) && size(t.covariance,1)==op.nz ||
+        throw(DimensionMismatch("оси диагоналей для парного обмена"))
+    count = length(t.shifts)
+    slots = _matsubara_resolvent_workers(workers,count)
+    l,p = _ModularPairDiagonal(L),_ModularPairDiagonal(P)
+    scale = units.current_scale*units.spin*op.step/(2π)
+    events = zeros(count,3)
+    # Каждая строка имеет одного писателя. Суммы по энергиям и кольцам
+    # внутри неё и заключительная редукция идут в исходном порядке.
+    N._production_worker_ranges!(count,slots;nested=true) do _,lo,hi
+        _modular_event_rows!(events,op,t,l,p,scale,lo:hi)
+    end
+    return _modular_event_totals(events,op,t,units,moments)
+end
+
+function _modular_pair_packable(op,L,P,limit)
+    op.covariance===:diagonal && eltype(L)===eltype(P)===ComplexF64 &&
+        all(t->isnothing(t.probes) && size(t.covariance,2)==1,op.terms) || return false
+    # В общем шаге временные суммы n+p для _modular_pair_errors нужны
+    # только после баланса. Занимаем не больше одной из этих матриц.
+    line = sizeof(ComplexF64)*big(op.nz)*op.ne*op.nk
+    return 2line<=min(limit,op.nz*line)
+end
+
 """
     linked_modular_power(op,L,P,by_channel; current_scale,energy_scale_eV,spin,voltage,
-                         check_pairs=false)
+                         check_pairs=false,workers=nothing,pair_workspace_bytes=typemax(Int))
 
 Баланс столкновений за один период для каждого активного механизма.
 Передайте физические L,P и `by_channel` из `linked_modular_scatter` на том
@@ -99,9 +148,19 @@ end
 кольцам. При `check_pairs=true` поле `pairs` независимо пересчитывает
 потоки по парам состояний без использования инжекций. Ошибки указаны
 как прямая подстановка минус сумма по парам.
+
+Без `workers` используется прямой обход полных матриц. Явное положительное
+число работников разрешает упаковать диагонали L,P типа ComplexF64 для
+диагональной ковариации и распределить независимые сдвиги. На упаковку
+требуется `32*nz*ne*nk` байт сверх прямого пути. При нехватке
+`pair_workspace_bytes`, полной ковариации или амплитудных зондах
+сохраняется прямой обход. Порядок сложения не зависит от числа работников.
 """
 function linked_modular_power(op::LinkedModularKernels,L,P,by_channel;
-        current_scale,energy_scale_eV,spin,voltage,check_pairs::Bool=false)
+        current_scale,energy_scale_eV,spin,voltage,check_pairs::Bool=false,
+        workers::Union{Nothing,Int}=nothing,pair_workspace_bytes::Int=typemax(Int))
+    (isnothing(workers) || workers>0) && pair_workspace_bytes>=0 ||
+        throw(ArgumentError("нужны положительное число работников и неотрицательный резерв для пар"))
     by_channel isa NamedTuple && keys(by_channel)==op.channels ||
         throw(ArgumentError("нужны вклады всех активных каналов из linked_modular_scatter"))
     usable(x) = x isa Real && !(x isa Bool) && isfinite(Float64(x))
@@ -109,8 +168,14 @@ function linked_modular_power(op::LinkedModularKernels,L,P,by_channel;
         throw(ArgumentError("неверный масштаб тока, энергии, спин или напряжение"))
     units = (;current_scale=Float64(current_scale),energy_scale_eV=Float64(energy_scale_eV),
         spin=Float64(spin),voltage=Float64(voltage))
-    _modular_occupation(op,L)
-    _modular_occupation(op,P)
+    packed = if check_pairs && !isnothing(workers) && _modular_pair_packable(op,L,P,pair_workspace_bytes)
+        # _modular_cell_node_line проверяет эрмитовость всей матрицы.
+        (_modular_cell_node_line(op,L),_modular_cell_node_line(op,P))
+    else
+        _modular_occupation(op,L)
+        _modular_occupation(op,P)
+        nothing
+    end
     parts = map(op.terms) do t
         source = by_channel[t.channel]
         hasproperty(source,:n) && hasproperty(source,:p) ||
@@ -118,7 +183,13 @@ function linked_modular_power(op::LinkedModularKernels,L,P,by_channel;
         _modular_occupation(op,source.n)
         _modular_occupation(op,source.p)
         direct = _modular_moments(op,L,P,source,units)
-        events = check_pairs ? _modular_events(op,t,L,P,units,direct) : nothing
+        events = if !check_pairs
+            nothing
+        elseif isnothing(packed)
+            _modular_events(op,t,L,P,units,direct)
+        else
+            _modular_events_diagonal(op,t,packed...,units,direct,workers)
+        end
         all(isfinite,direct) && (isnothing(events) || all(isfinite,events)) ||
             throw(ArgumentError("неконечный баланс $(t.channel)"))
         (;direct...,pairs=events)

@@ -167,7 +167,8 @@ function _modular_complete_step(q,used,data;audit::Bool=true,check_pairs::Bool=f
     fresh = (;terms.n,terms.p,U,used.mu)
     moments = _modular_moments(q,data,used,fresh)
     channels = linked_modular_power(op,data.L,data.P,terms.by_channel;
-        units.current_scale,units.energy_scale_eV,units.spin,line.voltage,check_pairs)
+        units.current_scale,units.energy_scale_eV,units.spin,line.voltage,check_pairs,workers,
+        pair_workspace_bytes=q.storage.matrix)
     errors = _modular_pair_errors(op,used,fresh)
     test = _modular_linear_check(q,used,fresh,data)
     metrics = (;I=sum(profile),rP=gauss.r_P,gauss.mean,dU=gauss.delta_U,errors...,

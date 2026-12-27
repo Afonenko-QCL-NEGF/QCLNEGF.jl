@@ -104,9 +104,9 @@ function _modular_cell_diagonal_node(q,x,data,phase,weight,pairs)
         all(isfinite,direct) || throw(ArgumentError("нечисловая мощность канала $(t.channel)"))
         power[c] = direct.power
         if pairs
-            # Независимый расчёт использует исходные L,P. В диагональной
-            # ветви _modular_event проходит по nz физическим вершинам.
-            events = _modular_events(op,t,data.L,data.P,scales,direct)
+            # Те же исходные диагонали L,P. Пары с разными сдвигами
+            # независимы, внутри сдвига сохраняем порядок суммирования.
+            events = _modular_events_diagonal(op,t,L,P,scales,direct,workers)
             all(isfinite,events) || throw(ArgumentError("нечисловой обмен по парам $(t.channel)"))
             pair_error = max(pair_error,abs(events.power_error))
         end

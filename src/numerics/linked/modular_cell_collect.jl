@@ -8,7 +8,8 @@ function _modular_cell_node(q,x,data,phase,weight,pairs)
     terms = linked_modular_scatter(op,data.L,data.P;workers)
     moments = _modular_moments(shifted,data,x,terms)
     channel = linked_modular_power(op,data.L,data.P,terms.by_channel;
-        units.current_scale,units.energy_scale_eV,units.spin,line.voltage,check_pairs=pairs)
+        units.current_scale,units.energy_scale_eV,units.spin,line.voltage,check_pairs=pairs,workers,
+        pair_workspace_bytes=q.storage.matrix)
     powers = NamedTuple{op.channels}(Tuple(v.power for v in channel))
     pair_error = pairs ? maximum(abs(v.pairs.power_error) for v in channel) : 0.
     charge = _modular_charge(shifted,data.L)
