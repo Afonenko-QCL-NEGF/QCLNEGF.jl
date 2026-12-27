@@ -81,10 +81,10 @@ function _modular_cell_gates(guard,measured)
     return bad
 end
 
-function _modular_cell_guard_pair(q,x,order)
+function _modular_cell_guard_pair(q,x,order;moments=false)
     broad = ndims(x.n)==3 ? _modular_expand(x) : x
-    low = linked_modular_cell_guard(q,broad;order)
-    high = linked_modular_cell_guard(q,broad;order=2order)
+    low = linked_modular_cell_guard(q,broad;order,moments)
+    high = linked_modular_cell_guard(q,broad;order=2order,moments)
     guard = _modular_cell_guard_summary(q,low,high,broad)
     return (;low,high,guard)
 end

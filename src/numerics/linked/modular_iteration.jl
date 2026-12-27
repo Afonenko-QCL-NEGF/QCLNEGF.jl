@@ -202,7 +202,7 @@ end
 """
     linked_modular_iterate(q,start; prepare=:none,steps=0,free=1,blend=0.5,
         check_pairs=false,observe=identity,save_step=nothing,accelerator=:none,
-        quadrature=:centres,cell_level=4,guard_order=8,cell_rule=:fejer2,
+        quadrature=:centres,cell_level=4,guard_order=8,cell_rule=:fejer2,cell_moments=false,
         radial_rule=:original,radial_order=8,radial_nodes=256,radial_rank=256,radial_inertia=false)
 
 Подготовка с последующими полностью свободными подстановками.
@@ -244,6 +244,8 @@ end
 каждый свободный шаг вне центра восстанавливает полные блоки по
 скалярной рекурсии. В центре сохраняется исходное обращение.
 Якобиан на сетке центров для адаптивной подстановки не используется.
+При `cell_moments=true` каждый уровень учитывает M₁ и M₂, с проверкой
+обеих кинетик и риска потери массы около граней энергетических ячеек.
 
 Для `radial_rule=:rational` или `:gauss` пересчитывается общая мера по
 площади кольца на каждом шаге. Используются исходные энергетические центры
@@ -253,7 +255,7 @@ end
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
         blend::Float64=.5,check_pairs::Bool=false,observe=identity,save_step=nothing,
         accelerator::Symbol=:none,quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,
-        cell_rule::Symbol=:fejer2,radial_rule::Symbol=:original,
+        cell_rule::Symbol=:fejer2,cell_moments::Bool=false,radial_rule::Symbol=:original,
         radial_order::Int=8,radial_nodes::Int=256,radial_rank::Int=256,radial_inertia::Bool=false)
     prepare in (:none,:thermal,:damped,:charge,:transfer,:transfer_newton) &&
         (prepare===:none)==iszero(steps) &&
@@ -265,7 +267,7 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     accelerator in (:none,:diagonal,:block,:wannier) || throw(ArgumentError("неизвестный метод подготовки"))
     compact = accelerator===:diagonal
     use_newton = prepare===:transfer_newton
-    plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule)
+    plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule,cell_moments)
     radial = _modular_radial_selection(q,radial_rule,radial_order,radial_nodes,radial_rank,plan,accelerator,radial_inertia)
     !isnothing(radial) && use_newton && throw(ArgumentError("радиальный шаг несовместим с Ньютоном"))
     isnothing(plan) || (!use_newton && accelerator in (:none,:diagonal)) ||
@@ -290,7 +292,7 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     result = nothing
     tail = 0
     for i in 1:free
-        result = linked_modular_step(q,x;check_pairs,quadrature,cell_level,guard_order,cell_rule,
+        result = linked_modular_step(q,x;check_pairs,quadrature,cell_level,guard_order,cell_rule,cell_moments,
             radial_rule,radial_order,radial_nodes,radial_rank,radial_inertia,
             accelerator=isnothing(plan) ? :none : accelerator)
         failures = linked_modular_failures(result.metrics,q.line.shift)

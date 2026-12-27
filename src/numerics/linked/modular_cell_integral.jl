@@ -6,10 +6,12 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
     short = !compact && accelerator===:diagonal ? _modular_compact(q,x) : nothing
     # В каждом состоянии полностью обновляем две дуги и исходную фазу.
     # Не переносим ни ранее разрешённые ячейки, ни старый список пиков.
-    control = _modular_cell_guard_pair(q,x,plan.guard_order)
+    moments = get(plan,:cell_moments,false)
+    control = _modular_cell_guard_pair(q,x,plan.guard_order;moments)
     # Кэш принадлежит только этой подстановке. Оставляем второй половине
     # плана обе массы, аккумуляторы, центр, журнал и временные разности.
-    cache = compact && _modular_cell_reuse_bytes(q)<=plan.extra_bytes÷2 ?
+    ordinary = plan.extra_bytes-get(plan,:moment_bytes,0)
+    cache = compact && _modular_cell_reuse_bytes(q)<=ordinary÷2 ?
         _modular_cell_reuse(q,x) : nothing
     first = if !compact
         linked_modular_cell_phase(q,x,0.;balance=true)
@@ -30,9 +32,16 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
         change = _modular_cell_distance(q,high,low)
         shifted = _modular_cell_distance(q,high,other)
         failures = _modular_cell_gates(control.guard,high.mass)
+        extra = if moments
+            m = _modular_cell_moment_report(q,control,high,low,other)
+            append!(failures,_modular_cell_moment_gates(m))
+            (;moments=m)
+        else
+            NamedTuple()
+        end
         _modular_cell_agree(change) || push!(failures,:nested)
         _modular_cell_agree(shifted) || push!(failures,:shifted)
-        entry = (;level,count,change,shifted,high.mass,failures)
+        entry = (;level,count,change,shifted,high.mass,failures,extra...)
         push!(history,entry)
         if isempty(failures) || level==plan.level
             direct = _modular_cell_distance(q,high,centre)
@@ -72,12 +81,18 @@ function _modular_cell_finish(q,x,plan,check_pairs;accelerator=:none)
     # в energy относятся к другой проверке, до усреднения произведений.
     info = (;witness...,high.rule...,high.energy,high.rows,high.roundoff,gates)
     cells = (;info,direct,low=control.low.mass,high=control.high.mass)
+    if hasproperty(high,:moments)
+        a,b = control.low,control.high
+        full = (;low_m1=a.m1,low_m2=a.m2,high_m1=b.m1,high_m2=b.m2,
+            low_edge=a.edge,high_edge=b.edge,high.moments...)
+        cells = (;cells...,moments=full)
+    end
     return (;result...,cells)
 end
 
 """
     linked_modular_cell_integral(q,x; level=4,guard_order=8,check_pairs=false,
-        accelerator=:none,cell_rule=:fejer2)
+        accelerator=:none,cell_rule=:fejer2,cell_moments=false)
 
 Адаптивная подстановка на исходных энергетических ячейках с общими
 фазами для полевых и фононных сдвигов. Ширина и обе исходные инжекции
@@ -88,7 +103,11 @@ end
 ячейки для разрешения логарифмических особенностей. Базовое правило
 `:fejer2` оставляет исходные координаты.
 На каждом новом состоянии сравниваются две контурные массы на каждой
-ячейке. Даже согласие двух оценок не гарантирует полноты спектра.
+ячейке. При `cell_moments=true` на тех же узлах измеряются два
+следующих момента в координате t=2φ. На дугах используется Gᴿ, на
+вещественной оси — обе кинетики по отдельности. Мера dE/(2π) включена.
+Дополнительно проверяется концентрация массы около границ по −η Im tr G.
+Даже согласие всех оценок не гарантирует полноты спектра.
 
 В `cells` сохранены прямой шаг по центрам, обе контрольные массы, история
 изменения правила и обмен энергией при пересборке источников на каждой
@@ -100,8 +119,9 @@ end
 прямой путь с теми же границами открытой цепи.
 """
 function linked_modular_cell_integral(q,x;level::Int=4,guard_order::Int=8,
-        check_pairs::Bool=false,accelerator::Symbol=:none,cell_rule::Symbol=:fejer2)
+        check_pairs::Bool=false,accelerator::Symbol=:none,cell_rule::Symbol=:fejer2,
+        cell_moments::Bool=false)
     _modular_validate_state(q,x)
-    plan = _modular_cell_admission(q,level,guard_order,cell_rule)
+    plan = _modular_cell_admission(q,level,guard_order,cell_rule,cell_moments)
     return _modular_cell_finish(q,x,plan,check_pairs;accelerator)
 end

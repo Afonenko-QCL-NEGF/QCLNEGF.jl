@@ -49,7 +49,8 @@ function _modular_cell_shifted(level::Int,rule::Symbol=:fejer2)
 end
 
 """
-    linked_modular_cell_plan(nz,ne,nk,pad,workers; level=4,guard_order=8,cell_rule=:fejer2)
+    linked_modular_cell_plan(nz,ne,nk,pad,workers; level=4,guard_order=8,
+        cell_rule=:fejer2,cell_moments=false)
 
 Верхняя оценка дополнительной памяти и числа вещественных и комплексных
 фаз за один шаг адаптации. Включает прямой контроль, все зафиксированные
@@ -58,7 +59,7 @@ end
 Там используется уже выбранная положительная мера из `max_nodes` узлов.
 """
 function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order::Int=8,
-        cell_rule::Symbol=:fejer2)
+        cell_rule::Symbol=:fejer2,cell_moments::Bool=false)
     cell_rule in (:fejer2,:edge_cubic) || throw(ArgumentError("неизвестное правило фаз"))
     2<=level<=8 && 2<=guard_order<=64 ||
         throw(ArgumentError("уровень Фейера 2…8 и порядок контура 2…64"))
@@ -68,18 +69,28 @@ function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order:
     # Центры, два последующих уровня, независимое разбиение, их моменты,
     # две массы и временные разности. Хранение не растёт с числом фаз.
     extra = contour+36matrix+36face+16big(ne)*nk+128big(1<<level)^2+2^20
+    # Две дуги по два дополнительных момента, четыре правила по
+    # четыре момента кинетик. Запас на предыдущий свободный шаг,
+    # два скалярных индикатора у границ и построчные сводки.
+    options = NamedTuple()
+    if cell_moments
+        moments = 28matrix+32big(ne)*nk+128big(nk)*(1+level)+16big(nz)^2
+        moments<=typemax(Int) || throw(ArgumentError("слишком большой план моментов"))
+        extra += moments
+        options = (;cell_moments,moment_bytes=Int(moments))
+    end
     extra<=typemax(Int) || throw(ArgumentError("слишком большой план фаз"))
     max_nodes = (1<<level)-1
     max_real = 1+sum((1<<(j+1))-2 for j in 2:level)
     return (;level,guard_order,max_nodes,max_real,max_complex=6guard_order,
-        extra_bytes=Int(extra),rule=cell_rule,check=:split_gauss_7_16)
+        extra_bytes=Int(extra),rule=cell_rule,check=:split_gauss_7_16,options...)
 end
 
-function _modular_cell_admission(q,level,guard_order,cell_rule=:fejer2)
+function _modular_cell_admission(q,level,guard_order,cell_rule=:fejer2,cell_moments=false)
     q.dispersion===:causal && q.line.margin==0 && q.line.M==q.line.N==q.op.ne ||
         throw(ArgumentError("для адаптации нужна причинная дисперсия и общая сетка"))
     (;nz,ne,nk) = q.op
-    plan = linked_modular_cell_plan(nz,ne,nk,q.pad,q.workers;level,guard_order,cell_rule)
+    plan = linked_modular_cell_plan(nz,ne,nk,q.pad,q.workers;level,guard_order,cell_rule,cell_moments)
     bytes = big(q.storage.required_bytes)+plan.extra_bytes
     bytes<=q.max_bytes || throw(ArgumentError("адаптивные фазы требуют до $bytes байт"))
     return plan

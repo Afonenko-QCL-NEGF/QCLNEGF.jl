@@ -42,6 +42,10 @@ end
 
 function _modular_cell_collect(q,x,rule,compact,control;first,check_pairs=false,short=nothing,cache=nothing)
     total = map(v->isnothing(v) ? nothing : zero(v),first)
+    # До усреднения L и P сохраняем моменты каждой кинетики. При
+    # компактной подготовке это только физическая диагональ.
+    moments = hasproperty(control.high,:m1) ? _modular_cell_moment_arrays(first) : nothing
+    extra = isnothing(moments) ? NamedTuple() : (;moments)
     rows = NamedTuple[]
     for (phase,weight) in zip(rule.nodes,rule.weights)
         if compact
@@ -57,11 +61,12 @@ function _modular_cell_collect(q,x,rule,compact,control;first,check_pairs=false,
             push!(rows,_modular_cell_node(q,x,data,phase,weight,check_pairs))
         end
         _modular_cell_add!(total,data,weight)
+        isnothing(moments) || _modular_cell_moment_add!(moments,data,phase,weight,q.op.step)
     end
     (;guard,high) = control
     if compact
         mass = _modular_cell_compact_error(q,total,high,guard.scale)
-        return (;data=total,mass,rule)
+        return (;data=total,mass,rule,extra...)
     end
     # Внутренние грани линейны относительно L. Устраняем различия
     # порядка суммирования при компенсации токов разного знака.
@@ -74,7 +79,7 @@ function _modular_cell_collect(q,x,rule,compact,control;first,check_pairs=false,
     end
     mass = _modular_cell_mass_error(q,total,high,guard.scale)
     energy = _modular_cell_energy(rows,q.op.channels)
-    return (;data=total,mass,rule,energy,rows,roundoff)
+    return (;data=total,mass,rule,energy,rows,roundoff,extra...)
 end
 
 function _modular_cell_distance(q,a,b)
