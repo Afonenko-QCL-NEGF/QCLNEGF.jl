@@ -28,6 +28,7 @@ function _modular_anderson_replay!(state,columns,d,i)
         end
     end
     G,denominators,limited = _modular_anderson_gram!(state,m)
-    peak,coeff,ridge = _modular_anderson_weights(G)
-    return (;denominators,limited,peak,coeff,ridge)
+    (;peak,coeff,ridge,failure) = _field_anderson_solution(G)
+    result = (;denominators,limited,peak,coeff,ridge)
+    return failure ? (;result...,failure) : result
 end

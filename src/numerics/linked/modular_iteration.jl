@@ -211,6 +211,7 @@ end
 """
     linked_modular_iterate(q,start; prepare=:none,steps=0,free=1,blend=0.5,
         check_pairs=false,observe=identity,save_step=nothing,accelerator=:none,anderson=:fixed,
+        save_history=nothing,resume_history=nothing,
         quadrature=:centres,cell_level=4,guard_order=8,cell_rule=:fejer2,cell_moments=false,
         radial_rule=:original,radial_order=8,radial_nodes=256,radial_rank=256,radial_inertia=false)
 
@@ -249,6 +250,14 @@ end
 при их построении из положительных амплитуд. Каждый свободный
 шаг выполняется на полной цепи с исходными допусками и всеми токами.
 
+При `history≥2` обработчик `save_history(window)` получает окно Андерсона
+сразу после последнего шага подготовки. Для продолжения задать тот же
+оператор, настройки и вход первого свободного шага вместе с
+`resume_history=window`. Запрошенная длина `steps` включает уже выполненную
+подготовку. Возвращаются только новые строки, нумерация сквозная.
+Новый отсчёт свободных шагов начинается с нуля. Буферы окна при продолжении
+переиспользуются. Для `transfer_newton` перенос окна недоступен.
+
 При `quadrature=:adaptive` на каждом шаге, включая подготовку, составляется
 новое правило по текущим инжекциям и потенциалу. Предел уточнения задаёт
 `cell_level`, первая дуга имеет порядок `guard_order`. Непрошедшая проверку
@@ -267,7 +276,7 @@ end
 """
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
         blend::Float64=.5,check_pairs::Bool=false,observe=identity,save_step=nothing,
-        accelerator::Symbol=:none,anderson::Symbol=:fixed,
+        accelerator::Symbol=:none,anderson::Symbol=:fixed,save_history=nothing,resume_history=nothing,
         quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,
         cell_rule::Symbol=:fejer2,cell_moments::Bool=false,radial_rule::Symbol=:original,
         radial_order::Int=8,radial_nodes::Int=256,radial_rank::Int=256,radial_inertia::Bool=false)
@@ -283,7 +292,24 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     use_newton = prepare===:transfer_newton
     plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule,cell_moments)
     radial = _modular_radial_selection(q,radial_rule,radial_order,radial_nodes,radial_rank,plan,accelerator,radial_inertia)
-    _modular_history_admission(q,steps,anderson,plan,radial)
+    joint = _modular_history_admission(q,steps,anderson,plan,radial)
+    previous = 0
+    if !isnothing(save_history) || !isnothing(resume_history)
+        !use_newton && steps>=1 && q.storage.history>=2 ||
+            throw(ArgumentError("для окна нужна подготовка с историей без Ньютона"))
+        if !isnothing(resume_history)
+            previous = get(resume_history,:completed,nothing)
+            previous isa Int && 0<previous<steps ||
+                throw(ArgumentError("длина подготовки должна превышать длину сохранённого префикса"))
+        end
+        (;nz,ne,nk) = q.op
+        window = linked_modular_window_plan(nz,ne,nk,q.storage.history,steps,compact)
+        needed = big(q.storage.required_bytes)+window.extra_bytes
+        for extra in (joint,plan,radial)
+            isnothing(extra) || (needed+=extra.extra_bytes)
+        end
+        needed<=q.max_bytes || throw(ArgumentError("недостаточно памяти для переноса истории"))
+    end
     !isnothing(radial) && use_newton && throw(ArgumentError("радиальный шаг несовместим с Ньютоном"))
     isnothing(plan) || (!use_newton && accelerator in (:none,:diagonal)) ||
         throw(ArgumentError("адаптивная мера требует полной или диагональной подготовки без Ньютона"))
@@ -299,8 +325,9 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
         state,newton = _modular_after_transfer(prep,state,records,steps,observe)
         calls = length(records)+newton.calls
     else
-        state,records = _modular_prepare(prep,initial,prepare,steps,blend,observe,plan,radial;anderson)
-        calls = length(records)
+        state,records = _modular_prepare(prep,initial,prepare,steps,blend,observe,plan,radial;
+            anderson,save_history,resume_history)
+        calls = previous+length(records)
     end
     x = iszero(steps) ? start : compact ? _modular_expand(state) : state
     checks = NamedTuple[]
@@ -327,10 +354,16 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     return use_newton ? (;stats...,newton) : stats
 end
 
-function _modular_prepare(q,x,prepare,steps,blend,observe,plan=nothing,radial=nothing;anderson=:fixed)
+function _modular_prepare(q,x,prepare,steps,blend,observe,plan=nothing,radial=nothing;
+        anderson=:fixed,save_history=nothing,resume_history=nothing)
     records,history = NamedTuple[],nothing
     capture = anderson===:fixed ? nothing : zeros(q.op.nz)
-    for i in 1:steps
+    previous = 0
+    if !isnothing(resume_history)
+        previous = resume_history.completed
+        history = _modular_restore_window(q,x,resume_history,anderson,prepare===:thermal)
+    end
+    for i in previous+1:steps
         if !isnothing(radial)
             y,m,radial_info = _modular_radial_prepare(q,x,prepare,radial;capture)
         elseif !isnothing(plan)
@@ -351,6 +384,10 @@ function _modular_prepare(q,x,prepare,steps,blend,observe,plan=nothing,radial=no
         observe(row)
         _modular_preready(m) && (isnothing(plan) || cell.reason===:consistent) &&
             (isnothing(radial) || isempty(radial_info.gates)) && break
+    end
+    if !isnothing(save_history)
+        row = last(records)
+        save_history(_modular_export_window(history,row.step,row.mixing.coeff))
     end
     return x,records
 end

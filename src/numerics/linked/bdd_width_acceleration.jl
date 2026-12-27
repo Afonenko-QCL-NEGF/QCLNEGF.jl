@@ -32,8 +32,16 @@ function _width_extrapolate(g::Matrix{Float64})
     end
     # Минимум cᵀGc при сумме c, равной единице.
     for exponent in -13:0
-        v=Symmetric(g/scale+10.0^exponent*I)\ones(m)
-        c=v/sum(v)
+        v=try
+            Symmetric(g/scale+10.0^exponent*I)\ones(m)
+        catch e
+            # При потере ранга продолжаем прежний ряд регуляризаций.
+            _field_singular(e) || rethrow()
+            continue
+        end
+        total=sum(v)
+        isfinite(total) && !iszero(total) || continue
+        c=v/total
         all(isfinite,c) && norm(c,1)<=16 && return c
     end
     return fallback

@@ -122,26 +122,17 @@ end
 # Для повторного чтения достаточно восстановленного короткого Грама.
 # Регуляризация и порог возврата к последней пробе как в _field_trial!.
 function _modular_anderson_weights(G)
-    m = size(G,1)
-    m==size(G,2)>0 || throw(DimensionMismatch("нужна непустая квадратная матрица Грама"))
-    all(isfinite,G) || throw(ArgumentError("нечисловая метрика Андерсона"))
-    ridge = max(1e-42,minimum(diag(G))*1e-12)
-    coeff = (G+ridge*I)\ones(m)
-    coeff ./= sum(coeff)
-    peak = maximum(abs,coeff)
-    if !isfinite(peak) || peak>50.
-        fill!(coeff,0.)
-        coeff[end] = 1.
-    end
+    (;peak,coeff,ridge) = _field_anderson_solution(G)
     return peak,coeff,ridge
 end
 
 # Блочное суммирование как в _field_trial!. Никакого масштабирования
 # самих проб по нормам Грама здесь нет.
-function _modular_anderson_combine!(history,G,workers)
+function _modular_anderson_solution!(history,G,workers)
     (;trial,out) = history
     m = length(trial)
-    peak,coeff,ridge = _modular_anderson_weights(G)
+    solution = _field_anderson_solution(G)
+    coeff = solution.coeff
     N._production_worker_ranges!(length(out),min(workers,length(out));nested=true) do _,lo,hi
         for i in lo:1024:hi
             rows = i:min(hi,i+1023)
@@ -154,6 +145,11 @@ function _modular_anderson_combine!(history,G,workers)
             end
         end
     end
+    return solution
+end
+
+function _modular_anderson_combine!(history,G,workers)
+    (;peak,coeff,ridge) = _modular_anderson_solution!(history,G,workers)
     return peak,coeff,ridge
 end
 
@@ -173,11 +169,12 @@ function _modular_anderson!(q,X,Y,history,blend,metric,d,clip!)
     isnothing(history) && (history=_modular_anderson_history(q,X,metric,defect))
     m = _modular_anderson_push!(history,X,Y,blend,defect,q.workers)
     G,denominators,limited = _modular_anderson_gram!(history,m)
-    peak,coeff,ridge = _modular_anderson_combine!(history,G,q.workers)
+    (;peak,coeff,ridge,failure) = _modular_anderson_solution!(history,G,q.workers)
     trial = _field_unpack(history.out,X)
     repair = clip!(trial,q.workers)
     column(g) = history.raw[1:m,m,g]
     joint = (;width=column(1),n=column(2),p=column(3),
         dU=copy(defect.dU),profile=copy(defect.profile),defect.number,denominators,ridge,limited)
+    failure && (joint=(;joint...,failure))
     return trial,history,(;peak,coeff,repair...,joint)
 end

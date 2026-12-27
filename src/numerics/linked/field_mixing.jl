@@ -90,6 +90,49 @@ function _field_clip!(X,workers)
     return (;clipped=sum(clipped),amount=sqrt(sum(amount)))
 end
 
+# Первая попытка повторяет штатное решение в том же порядке действий.
+# Конечный пик свыше 50 по-прежнему возвращает последнюю пробу и
+# исходный пик. Это ограничение экстраполяции, без повторного решения.
+function _field_anderson_attempt(G,ridge)
+    a = G+ridge*I
+    all(isfinite,a) || return nothing
+    coeff = try
+        a\ones(size(G,1))
+    catch e
+        _field_singular(e) || rethrow()
+        return nothing
+    end
+    total = sum(coeff)
+    isfinite(total) && !iszero(total) || return nothing
+    coeff ./= total
+    peak = maximum(abs,coeff)
+    isfinite(peak) || return nothing
+    if peak>50.
+        fill!(coeff,0.)
+        coeff[end] = 1.
+    end
+    return (;peak,coeff,ridge,failure=false)
+end
+
+# В окне (v,v,0) нижняя граница 10⁻⁴² может исчезнуть при сложении
+# с ‖v‖². Только после численного отказа повторяем решение с поправкой
+# по старшей норме. Совместная метрика и повторное чтение используют
+# ту же последовательность попыток, включая последний прямой шаг.
+function _field_anderson_solution(G)
+    m = size(G,1)
+    m==size(G,2)>0 || throw(DimensionMismatch("нужна непустая квадратная матрица Грама"))
+    all(isfinite,G) || throw(ArgumentError("нечисловая метрика Андерсона"))
+    ridge = max(1e-42,minimum(diag(G))*1e-12)
+    result = _field_anderson_attempt(G,ridge)
+    isnothing(result) || return result
+    ridge = max(ridge,maximum(abs,G)*1e-12)
+    result = _field_anderson_attempt(G,ridge)
+    isnothing(result) || return result
+    coeff = zeros(m)
+    coeff[end] = 1.
+    return (;peak=1.,coeff,ridge,failure=true)
+end
+
 function _field_trial!(history,X,Y,workers;depth=10,blend=.75,clip! = _field_clip!)
     a = history.gram
     buffers = nothing
@@ -109,14 +152,7 @@ function _field_trial!(history,X,Y,workers;depth=10,blend=.75,clip! = _field_cli
         end
     end
     history.gram = b
-    ridge = max(1e-42,minimum(diag(b))*1e-12)
-    coeff = (b+ridge*I)\ones(n)
-    coeff ./= sum(coeff)
-    peak = maximum(abs,coeff)
-    if !isfinite(peak) || peak>50.
-        fill!(coeff,0.)
-        coeff[end] = 1.
-    end
+    (;peak,coeff,failure) = _field_anderson_solution(b)
     out = similar(v)
     N._production_worker_ranges!(length(v),min(workers,length(v));nested=true) do _,lo,hi
         for i in lo:1024:hi
@@ -132,5 +168,7 @@ function _field_trial!(history,X,Y,workers;depth=10,blend=.75,clip! = _field_cli
     end
     trial = _field_unpack(out,X)
     repair = clip!(trial,workers)
-    return trial,(;peak,coeff,repair...)
+    report = (;peak,coeff,repair...)
+    failure && (report=(;report...,failure))
+    return trial,report
 end
