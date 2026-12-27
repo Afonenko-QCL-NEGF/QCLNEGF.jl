@@ -184,6 +184,11 @@ function linked_modular_failures(m,shift)
     function check(name,x,limit)
         isfinite(x) && x<=limit || push!(failed,name)
     end
+    _modular_step_checks(check,m,shift)
+    return failed
+end
+
+function _modular_step_checks(check,m,shift)
     check(:direct_number,abs(m.I-1.),1.e-10)
     check(:poisson,m.rP,1.e-9)
     check(:mean,abs(m.mean),1.e-10)
@@ -201,7 +206,7 @@ function linked_modular_failures(m,shift)
         check(key,abs(m[key]),5.e-5)
     end
     check(:window,m.window,1.e-3)
-    return failed
+    return nothing
 end
 
 function _modular_preready(m)
