@@ -28,11 +28,12 @@ function _modular_cell_guard_bytes(nz,ne,nk,pad,workers,order)::Int
     return _modular_cell_guard_layout(nz,ne,nk,pad,workers,order).extra
 end
 
-function _modular_cell_guard_input(q,x,order)
+function _modular_cell_guard_input(q,x,order,moments::Bool=false)
     (;op,line,pad,workers) = q
     (;nz,ne,nk,en,step) = op
     layout = _modular_cell_guard_layout(nz,ne,nk,pad,workers,order)
     required = big(q.storage.required_bytes)+layout.extra
+    moments && (required+=(32big(nz)^2+8)*ne*nk)
     0<q.storage.required_bytes && required<=min(q.max_bytes,typemax(Int)) ||
         throw(ArgumentError("для контроля ячеек нужно $required байт при бюджете $(q.max_bytes)"))
     (;shift,d,h,counts,spaces) = line
@@ -166,9 +167,30 @@ function _modular_cell_guard_sigma!(fft)
     return sigma
 end
 
+# Моменты измеряются в той же ячейке. На дуге t комплексное,
+# поэтому степени входят в вес до выделения спектральной части.
+@inline function _modular_cell_guard_weights(data,u,w,height)
+    isnothing(data) && return nothing
+    t = 2u-1
+    return (;data...,w1=w*t,w2=w*t^2,height)
+end
+
+# Каждый из двух ближайших к граням узлов даёт положительное ядро
+# Пуассона η²/((E−Re z)²+η²). Здесь нет веса квадратуры или 1/(2π).
+@inline function _modular_cell_guard_edge!(mom,G,e,k)
+    (isnothing(mom) || iszero(mom.height)) && return nothing
+    value = 0.
+    @inbounds for i in axes(G,1)
+        value -= mom.height*imag(G[i,i])
+    end
+    isfinite(value) && value>=0 || error("нарушена положительность краевого отклика")
+    mom.edge[e,k] += value
+    return nothing
+end
+
 # Для Ванье и полной Γ передаём все блоки, включая оба запаса.
 # Прямой путь всегда вызывает полное обращение на той же цепи.
-function _modular_cell_guard_resolvent!(mass,buffer,space,solve,q,x,fft,k,origin,centres,E,w)
+function _modular_cell_guard_resolvent!(mass,buffer,space,solve,q,x,fft,k,origin,centres,E,w,mom)
     (;nz,pad,sigma,diagonal) = fft
     (;shift,voltage) = q.line
     S = view(buffer,:,:,1:space.periods)
@@ -188,6 +210,11 @@ function _modular_cell_guard_resolvent!(mass,buffer,space,solve,q,x,fft,k,origin
         v.offset==m || error("изменился порядок физических блоков")
         e = origin+m*shift
         _modular_field_add!(view(mass,:,:,e,k),v.G,w)
+        if !isnothing(mom)
+            _modular_field_add!(view(mom.m1,:,:,e,k),v.G,mom.w1)
+            _modular_field_add!(view(mom.m2,:,:,e,k),v.G,mom.w2)
+            _modular_cell_guard_edge!(mom,v.G,e,k)
+        end
         dyson = max(dyson,v.residual)
     end
     return dyson
@@ -195,7 +222,7 @@ end
 
 # Невязка на всём выбранном блоке после исключения левой и правой
 # полуцепей. Открытые швы входят в два диагональных элемента.
-function _modular_cell_guard_residual!(mass,G,D,H,base,e,k,w,left,right)
+function _modular_cell_guard_residual!(mass,G,D,H,base,e,k,w,left,right,mom)
     nz = size(G,1)
     defect = normB = normG = 0.
     @inbounds for i in 1:nz
@@ -214,10 +241,15 @@ function _modular_cell_guard_residual!(mass,G,D,H,base,e,k,w,left,right)
             # При диагональной Σ и вещественной БДД G комплексно
             # симметрична. Возвращаем каждый элемент матрицы массы.
             mass[i,j,e,k] -= 2imag(w*g)
+            if !isnothing(mom)
+                mom.m1[i,j,e,k] -= 2imag(mom.w1*g)
+                mom.m2[i,j,e,k] -= 2imag(mom.w2*g)
+            end
         end
     end
     scale = sqrt(normB)*sqrt(normG)
     isfinite(scale) && isfinite(defect) || error("нечисловая невязка диагональной БДД")
+    _modular_cell_guard_edge!(mom,G,e,k)
     return sqrt(defect)/max(1.,scale)
 end
 
@@ -225,7 +257,7 @@ end
 # поверхностных G. После соединения на узле i получаем столбец выше
 # диагонали переносом от i к 1. Вне рабочего окна нужны только
 # граничные отклики. Расстояния до стенок одинаковы для всего класса.
-function _modular_cell_guard_scalar!(mass,ws,space,H,line,fft,k,origin,E,w)
+function _modular_cell_guard_scalar!(mass,ws,space,H,line,fft,k,origin,E,w,mom)
     (;D,L,G) = ws
     (;nz,pad,sigma,span) = fft
     (;shift,h) = line
@@ -269,14 +301,14 @@ function _modular_cell_guard_scalar!(mass,ws,space,H,line,fft,k,origin,E,w)
         end
         if observe
             wallL = abs2(H.ev[base])*L[base]
-            residual = _modular_cell_guard_residual!(mass,G,D,H,base,e,k,w,wallL,wallR)
+            residual = _modular_cell_guard_residual!(mass,G,D,H,base,e,k,w,wallL,wallR,mom)
             dyson = max(dyson,residual)
         end
     end
     return dyson
 end
 
-function _modular_cell_guard_range!(mass,q,x,fft,u,w,lo,hi,::Val{scalar}) where scalar
+function _modular_cell_guard_range!(mass,q,x,fft,u,w,mom,lo,hi,::Val{scalar}) where scalar
     (;line) = q
     (;nz,d,N,shift,voltage,spaces,counts) = line
     longest = maximum(s->s.periods,spaces)
@@ -302,9 +334,9 @@ function _modular_cell_guard_range!(mass,q,x,fft,u,w,lo,hi,::Val{scalar}) where 
                 H = _modular_open_hamiltonian(space,k,x.U,voltage)
                 previous = (block,k)
             end
-            r = _modular_cell_guard_scalar!(mass,ws,space,H,line,fft,k,origin,E,w)
+            r = _modular_cell_guard_scalar!(mass,ws,space,H,line,fft,k,origin,E,w,mom)
         else
-            r = _modular_cell_guard_resolvent!(mass,S,space,solve,q,x,fft,k,origin,centres,E,w)
+            r = _modular_cell_guard_resolvent!(mass,S,space,solve,q,x,fft,k,origin,centres,E,w,mom)
         end
         dyson = max(dyson,r)
     end
@@ -312,7 +344,7 @@ function _modular_cell_guard_range!(mass,q,x,fft,u,w,lo,hi,::Val{scalar}) where 
 end
 
 """
-    linked_modular_cell_guard(q,x; order::Int=8)
+    linked_modular_cell_guard(q,x; order::Int=8,moments::Bool=false)
 
 Независимый интеграл i(Gᴿ−Gᴿ†) dE/(2π) на каждой исходной
 энергетической ячейке и каждом кольце. Оси `mass` — (z,z,E,k) в
@@ -324,15 +356,23 @@ end
 Две половины верхней дуги имеют по `order` узлов Гаусса (2…128).
 `points` — число общих комплексных фаз на ячейку, `dyson` — наибольшая
 нормированная невязка обращения. `required_bytes` включает основной
-план задачи, один массив результата и рабочие буферы. Удержание
+план задачи, массивы результата и рабочие буферы. Удержание
 результатов других порядков учитывает вызывающая сторона.
+
+При `moments=true` на тех же узлах возвращаются полные матрицы `m1`
+и `m2` в мере `mass` с множителями t и t², где t=2(E−Eᵢ)/ΔE.
+В `edge[e,k]` суммируются −η Im tr G по двум зеркальным узлам,
+ближайшим к левой и правой граням. Высота этих точек η в E₀ записана
+в `edge_height`. Это индикатор концентрации массы у границ. Верхней
+границы ошибки всего интеграла он сам по себе не даёт. Дополнительная
+память равна двум матрицам размера `mass` и 8 ne nk байтам для `edge`.
 
 Квадратура не проверяет полноту по всей оси или точность шага
 самосогласования. Нужна независимая проверка разрешения пиков, в
 частности при полюсе на границе ячейки.
 """
-function linked_modular_cell_guard(q,x;order::Int=8)
-    layout = _modular_cell_guard_input(q,x,order)
+function linked_modular_cell_guard(q,x;order::Int=8,moments::Bool=false)
+    layout = _modular_cell_guard_input(q,x,order,moments)
     (;nz,ne,nk,required_bytes) = layout
     (;line) = q
     fft = _modular_cell_guard_fft(x,layout)
@@ -346,9 +386,13 @@ function linked_modular_cell_guard(q,x;order::Int=8)
     end
     rule = gauss_rule(order)
     mass = zeros(ComplexF64,nz,nz,ne,nk)
+    data = moments ? (;m1=zero(mass),m2=zero(mass),edge=zeros(ne,nk)) : nothing
+    edge_height = 0.
     residual = zeros(line.slots)
     for (node,weight) in zip(rule.nodes,rule.weights)
         u,w = _modular_cell_guard_arc(node,weight,line.step)
+        height = node==first(rule.nodes) ? imag(u)*line.step : 0.
+        node==first(rule.nodes) && (edge_height=height)
         _modular_cell_guard_kernel!(fft,u)
         for side in 1:2
             if side==2
@@ -360,13 +404,18 @@ function linked_modular_cell_guard(q,x;order::Int=8)
                 end
             end
             _modular_cell_guard_sigma!(fft)
+            mom = _modular_cell_guard_weights(data,u,w,height)
             N._production_worker_ranges!(line.d*nk,line.slots;nested=true) do slot,lo,hi
-                v = _modular_cell_guard_range!(mass,q,x,fft,u,w,lo,hi,Val(scalar))
+                v = _modular_cell_guard_range!(mass,q,x,fft,u,w,mom,lo,hi,Val(scalar))
                 residual[slot] = max(residual[slot],v)
             end
         end
     end
     dyson = maximum(residual)
     isfinite(dyson) && all(isfinite,mass) || error("нечисловая спектральная масса ячеек")
-    return (;mass,order,points=2order,dyson,required_bytes)
+    out = (;mass,order,points=2order,dyson,required_bytes)
+    isnothing(data) && return out
+    all(A->all(isfinite,A),data) && 0<edge_height<Inf ||
+        error("нечисловые моменты или высота краевого отклика")
+    return (;out...,data...,edge_height)
 end
