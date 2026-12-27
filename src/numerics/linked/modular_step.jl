@@ -126,7 +126,8 @@ function _modular_linear_check(q,used,fresh,data)
 end
 
 """
-    linked_modular_step(problem, used; audit=true, check_pairs=false)
+    linked_modular_step(problem, used; audit=true, check_pairs=false,
+        quadrature=:centres,cell_level=4,guard_order=8)
 
 Одна прямая подстановка. Обе инжекции из `used` участвуют независимо.
 Возвращаются измеренные G,L,P, прямые токи и профиль, новая пара источников
@@ -134,9 +135,16 @@ end
 проверяется после шага. Никакой коррекции числа здесь нет. При `audit=true`
 дополнительно измеряются спектр в окне, положительность и локальный баланс
 с вкладом отброшенных мод. `check_pairs=true` включает независимый подсчёт
-обмена энергией через пары переходов.
+обмена энергией через пары переходов. При `quadrature=:adaptive` всегда
+выполняется полный контроль средних и центров, см. `linked_modular_cell_integral`.
 """
-function linked_modular_step(q,used;audit::Bool=true,check_pairs::Bool=false)
+function linked_modular_step(q,used;audit::Bool=true,check_pairs::Bool=false,
+        quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8)
+    plan = _modular_cell_selection(q,quadrature,cell_level,guard_order)
+    if !isnothing(plan)
+        _modular_validate_state(q,used)
+        return _modular_cell_finish(q,used,plan,check_pairs)
+    end
     data = _modular_response(q,used;balance=audit)
     return _modular_complete_step(q,used,data;audit,check_pairs)
 end

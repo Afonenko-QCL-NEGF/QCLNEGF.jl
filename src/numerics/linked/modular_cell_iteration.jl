@@ -1,0 +1,37 @@
+# Оператор на выбранной мере линеен по направлению при данной Γ.
+# Подстановка вспомогательных n,p в дисперсию изменила бы сам оператор.
+function _modular_cell_direction(q,x,n,p,rule)
+    out = (;L=zero(n),P=zero(p))
+    for (phase,weight) in zip(rule.nodes,rule.weights)
+        if ndims(n)==3
+            sigma = _modular_cell_diagonal_sigma(q,x,phase)
+            value = _modular_cell_diagonal(q,(;n,p,x.U,x.mu),phase;sigma)
+        else
+            sigma = _modular_sigma(x.n,x.p;q.pad,q.workers,q.max_bytes,phase)
+            shifted = _modular_cell_problem(q,phase)
+            value = linked_modular_green(shifted.line,x.U,sigma,n,p)
+        end
+        _modular_cell_add!(out,value,weight)
+    end
+    return out
+end
+
+function _modular_cell_prepare(q,x,mode,plan)
+    (;high,witness) = _modular_cell_quadrature(q,x,plan)
+    response = high.data
+    if mode===:thermal
+        fresh,m = _modular_thermal(q,x;response)
+    elseif mode in (:charge,:transfer)
+        direction(n,p) = _modular_cell_direction(q,x,n,p,high.rule)
+        fresh,m = _modular_charge_trial(q,x;extend=mode===:transfer,response,direction)
+    else
+        fresh,m = _modular_damped_response(q,x,response)
+    end
+    return fresh,m,witness
+end
+
+function _modular_cell_selection(q,quadrature,level,order)
+    quadrature===:centres && return nothing
+    quadrature===:adaptive || throw(ArgumentError("неизвестная энергетическая квадратура"))
+    return _modular_cell_admission(q,level,order)
+end

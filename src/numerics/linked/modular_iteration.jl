@@ -34,6 +34,10 @@ end
 
 function _modular_damped_pair(q,x)
     data = _modular_prepare_green(q,_modular_prepare_sigma(q,x),x.n,x.p,x.U)
+    return _modular_damped_response(q,x,data)
+end
+
+function _modular_damped_response(q,x,data)
     profile = _modular_charge(q,data.L)
     U,g = _field_poisson(q.el,x.U,q.units.target_dimless,profile)
     src = _modular_prepare_scatter(q,data.L,data.P)
@@ -55,10 +59,11 @@ end
 # На тепловой подготовке отклик на μ измеряется при фиксированной Γ.
 # L+P после двух независимых обращений положительна даже там, где
 # сложение G и −G† приводит к потере значащих цифр.
-function _modular_thermal(q,x)
+function _modular_thermal(q,x;response=nothing)
     iszero(q.line.shift) || throw(ArgumentError("тепловой корень допустим только при нуле"))
     (;op,units,el) = q
-    (;L,P) = _modular_prepare_green(q,_modular_prepare_sigma(q,x),x.n,x.p,x.U)
+    (;L,P) = isnothing(response) ?
+        _modular_prepare_green(q,_modular_prepare_sigma(q,x),x.n,x.p,x.U) : response
     spectrum = zeros(op.ne)
     for k in 1:op.nk
         factor = units.spin*op.wk[k]*op.step/(2π)
@@ -82,11 +87,13 @@ end
 # переносим долю одной кинетики в другую с сохранением ширины на каждом
 # узле. Убывающий хвост для дефицита определяется Ферми-функцией из нуля.
 # Ответ на это направление вычисляется на той же замороженной Γ.
-function _modular_charge_trial(q,x;extend=false)
+function _modular_charge_trial(q,x;extend=false,response=nothing,direction=nothing)
     (;op,line,units,el) = q
     iszero(line.shift) && throw(ArgumentError("полевой перенос задан при нуле"))
-    sigma = _modular_prepare_sigma(q,x)
-    data = _modular_prepare_green(q,sigma,x.n,x.p,x.U)
+    isnothing(response)==isnothing(direction) ||
+        throw(ArgumentError("разные меры источников и пробного переноса"))
+    sigma = isnothing(response) ? _modular_prepare_sigma(q,x) : nothing
+    data = isnothing(response) ? _modular_prepare_green(q,sigma,x.n,x.p,x.U) : response
     before = sum(_modular_charge(q,data.L))
     amount,extension = 0.,0.
     if abs(before-1.)>1e-14
@@ -99,7 +106,7 @@ function _modular_charge_trial(q,x;extend=false)
             _modular_reoccupy!(op,n,p,x.mu)
             # Один и тот же Gᴿ. Первое решение даёт только направление
             # добавления, второе сохраняет малую незаполненную долю.
-            full = _modular_prepare_green(q,sigma,n,p,x.U)
+            full = isnothing(direction) ? _modular_prepare_green(q,sigma,n,p,x.U) : direction(n,p)
             response = sum(_modular_charge(q,full.L))
             if response>0 && 1. - before<=response*(1+1e-12)
                 amount = -min(1.,(1. - before)/response)
@@ -194,7 +201,8 @@ end
 
 """
     linked_modular_iterate(q,start; prepare=:none,steps=0,free=1,blend=0.5,
-        check_pairs=false,observe=identity,save_step=nothing,accelerator=:none)
+        check_pairs=false,observe=identity,save_step=nothing,accelerator=:none,
+        quadrature=:centres,cell_level=4,guard_order=8)
 
 Подготовка с последующими полностью свободными подстановками.
 `:thermal` находит μ только при нуле. `:damped` смешивает два выхода
@@ -226,10 +234,17 @@ end
 `accelerator=:wannier` исключает повторное обращение для кинетик
 при их построении из положительных амплитуд. Каждый свободный
 шаг выполняется на полной цепи с исходными допусками и всеми токами.
+
+При `quadrature=:adaptive` на каждом шаге, включая подготовку, составляется
+новое правило по текущим инжекциям и потенциалу. Предел уточнения задаёт
+`cell_level`, первая дуга имеет порядок `guard_order`. Непрошедшая проверку
+квадратура прерывает отсчёт свободных шагов. Для всех моделей доступен
+полный путь, для диагональных ядер БДД также компактная подготовка.
+Якобиан на сетке центров для адаптивной подстановки не используется.
 """
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
         blend::Float64=.5,check_pairs::Bool=false,observe=identity,save_step=nothing,
-        accelerator::Symbol=:none)
+        accelerator::Symbol=:none,quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8)
     prepare in (:none,:thermal,:damped,:charge,:transfer,:transfer_newton) &&
         (prepare===:none)==iszero(steps) &&
         0<=steps<=1049 && 1<=free<=1050-steps && 0<blend<=1 &&
@@ -240,6 +255,9 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     accelerator in (:none,:diagonal,:block,:wannier) || throw(ArgumentError("неизвестный метод подготовки"))
     compact = accelerator===:diagonal
     use_newton = prepare===:transfer_newton
+    plan = _modular_cell_selection(q,quadrature,cell_level,guard_order)
+    isnothing(plan) || (!use_newton && accelerator in (:none,:diagonal)) ||
+        throw(ArgumentError("адаптивная мера требует полной или диагональной подготовки без Ньютона"))
     use_newton && _modular_transfer_newton_plan(q,accelerator,steps)
     prep = accelerator===:block ? _modular_block_problem(q) :
         accelerator===:wannier ? _modular_wfast_problem(q) : q
@@ -252,7 +270,7 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
         state,newton = _modular_after_transfer(prep,state,records,steps,observe)
         calls = length(records)+newton.calls
     else
-        state,records = _modular_prepare(prep,initial,prepare,steps,blend,observe)
+        state,records = _modular_prepare(prep,initial,prepare,steps,blend,observe,plan)
         calls = length(records)
     end
     x = iszero(steps) ? start : compact ? _modular_expand(state) : state
@@ -260,11 +278,13 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     result = nothing
     tail = 0
     for i in 1:free
-        result = linked_modular_step(q,x;check_pairs)
+        result = linked_modular_step(q,x;check_pairs,quadrature,cell_level,guard_order)
         failures = linked_modular_failures(result.metrics,q.line.shift)
+        isnothing(plan) || append!(failures,result.cells.info.gates)
         tail = isempty(failures) ? tail+1 : 0
         row = (;step=calls+i,mode=:free,metrics=result.metrics,
             mu=x.mu,failures,tail,current=copy(result.moments.current),profile=copy(result.profile))
+        isnothing(plan) || (row=(;row...,cell=result.cells.info))
         push!(checks,row)
         observe(row)
         isnothing(save_step) || save_step(i,result)
@@ -274,10 +294,12 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     return use_newton ? (;stats...,newton) : stats
 end
 
-function _modular_prepare(q,x,prepare,steps,blend,observe)
+function _modular_prepare(q,x,prepare,steps,blend,observe,plan=nothing)
     records,history = NamedTuple[],nothing
     for i in 1:steps
-        if prepare===:thermal
+        if !isnothing(plan)
+            y,m,cell = _modular_cell_prepare(q,x,prepare,plan)
+        elseif prepare===:thermal
             y,m = _modular_thermal(q,x)
         elseif prepare in (:charge,:transfer)
             y,m = _modular_charge_trial(q,x;extend=prepare===:transfer)
@@ -286,9 +308,10 @@ function _modular_prepare(q,x,prepare,steps,blend,observe)
         end
         x,history,info = _modular_trial(q,x,y,history,blend,prepare===:thermal)
         row = (;step=i,mode=prepare,metrics=m,mu=x.mu,mixing=info)
+        isnothing(plan) || (row=(;row...,cell))
         push!(records,row)
         observe(row)
-        _modular_preready(m) && break
+        _modular_preready(m) && (isnothing(plan) || cell.reason===:consistent) && break
     end
     return x,records
 end

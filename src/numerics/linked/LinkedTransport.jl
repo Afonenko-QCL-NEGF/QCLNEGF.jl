@@ -215,5 +215,10 @@ include("modular_offset.jl")
 include("modular_cell_phase.jl")
 include("modular_cell_probe.jl")
 include("modular_cell_guard.jl")
+include("modular_cell_rules.jl")
+include("modular_cell_coverage.jl")
+include("modular_cell_collect.jl")
+include("modular_cell_integral.jl")
+include("modular_cell_iteration.jl")
 
 end
