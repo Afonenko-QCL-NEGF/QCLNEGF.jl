@@ -17,13 +17,16 @@ function _modular_response(q,x;balance=false)
     return linked_modular_green(line,x.U,sigma,x.n,x.p;balance)
 end
 
+@inline _modular_local(L::AbstractArray{T,4},i,e,k) where {T} = real(L[i,i,e,k])
+@inline _modular_local(L::AbstractArray{Float64,3},i,e,k) = L[i,e,k]
+
 @views function _modular_charge(q,L)
     (;op,units) = q
     profile = zeros(op.nz)
     for k in 1:op.nk
         factor = units.spin*op.wk[k]*op.step/(2π*units.target_dimless)
         for e in 1:op.ne, i in 1:op.nz
-            profile[i] += factor*real(L[i,i,e,k])
+            profile[i] += factor*_modular_local(L,i,e,k)
         end
     end
     return profile
@@ -98,10 +101,14 @@ end
     return (;by_ring,variation,trace=real(tr(project)))
 end
 
+_modular_blocks(A::AbstractArray{T,4}) where {T} = A
+_modular_blocks(A::AbstractArray{Float64,3}) = reshape(A,1,1,:,size(A,3))
+
 function _modular_pair_errors(op,used,fresh)
-    wn = _field_norm_ratio(used.n,fresh.n,op.wk)
-    wp = _field_norm_ratio(used.p,fresh.p,op.wk)
-    width = _field_norm_ratio(used.n+used.p,fresh.n+fresh.p,op.wk)
+    distance(a,b) = _field_norm_ratio(_modular_blocks(a),_modular_blocks(b),op.wk)
+    wn = distance(used.n,fresh.n)
+    wp = distance(used.p,fresh.p)
+    width = distance(used.n+used.p,fresh.n+fresh.p)
     return (;wn,wp,width)
 end
 

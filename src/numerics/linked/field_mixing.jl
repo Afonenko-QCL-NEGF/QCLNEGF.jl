@@ -90,7 +90,7 @@ function _field_clip!(X,workers)
     return (;clipped=sum(clipped),amount=sqrt(sum(amount)))
 end
 
-function _field_trial!(history,X,Y,workers;depth=10,blend=.75)
+function _field_trial!(history,X,Y,workers;depth=10,blend=.75,clip! = _field_clip!)
     a = history.gram
     buffers = nothing
     if length(history.trial)>=depth
@@ -131,6 +131,6 @@ function _field_trial!(history,X,Y,workers;depth=10,blend=.75)
         end
     end
     trial = _field_unpack(out,X)
-    repair = _field_clip!(trial,workers)
+    repair = clip!(trial,workers)
     return trial,(;peak,coeff,repair...)
 end

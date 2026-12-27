@@ -1,14 +1,28 @@
 export linked_modular_iterate, linked_modular_failures
 
 function _modular_reoccupy!(op,n,p,mu)
+    a,beta = reshape(n,:,op.ne,op.nk),reshape(p,:,op.ne,op.nk)
     for e in 1:op.ne
         f,b = _thermal_pair(op.en[e],mu,op.kT)
-        for k in 1:op.nk, j in 1:op.nz, i in 1:op.nz
-            w = n[i,j,e,k]+p[i,j,e,k]
-            n[i,j,e,k],p[i,j,e,k] = f*w,b*w
+        for k in 1:op.nk, i in axes(a,1)
+            w = a[i,e,k]+beta[i,e,k]
+            a[i,e,k],beta[i,e,k] = f*w,b*w
         end
     end
     return nothing
+end
+
+_modular_prepare_sigma(q,x) = _modular_prepare_sigma(q,x,x.n)
+function _modular_prepare_sigma(q,x,::AbstractArray{T,4}) where {T}
+    _modular_validate_state(q,x)
+    return linked_modular_sigma(x.n,x.p;pad=q.pad,workers=q.workers,max_bytes=q.max_bytes)
+end
+_modular_prepare_green(q,S,n,p,U) = linked_modular_green(q.line,U,S,n,p)
+_modular_prepare_scatter(q,L,P) = linked_modular_scatter(q.op,L,P;workers=q.workers,channels=false)
+
+function _modular_damped(q,x,::AbstractArray{T,4}) where {T}
+    step = linked_modular_step(q,x;audit=false)
+    return step.fresh,step.metrics
 end
 
 # На тепловой подготовке отклик на μ измеряется при фиксированной Γ.
@@ -16,13 +30,13 @@ end
 # сложение G и −G† приводит к потере значащих цифр.
 function _modular_thermal(q,x)
     iszero(q.line.shift) || throw(ArgumentError("тепловой корень допустим только при нуле"))
-    (;op,units,el,workers) = q
-    (;L,P) = _modular_response(q,x)
+    (;op,units,el) = q
+    (;L,P) = _modular_prepare_green(q,_modular_prepare_sigma(q,x),x.n,x.p,x.U)
     spectrum = zeros(op.ne)
     for k in 1:op.nk
         factor = units.spin*op.wk[k]*op.step/(2π)
         for e in 1:op.ne, j in 1:op.nz
-            spectrum[e] += factor*real(L[j,j,e,k]+P[j,j,e,k])
+            spectrum[e] += factor*(_modular_local(L,j,e,k)+_modular_local(P,j,e,k))
         end
     end
     mu,_ = _thermal_number(op.en,spectrum,op.kT,units.target_dimless)
@@ -30,7 +44,7 @@ function _modular_thermal(q,x)
     profile = _modular_charge(q,L)
     abs(sum(profile)-1.)<=1e-10 || error("не воспроизведено тепловое число")
     U,g = _field_poisson(el,x.U,units.target_dimless,profile)
-    src = linked_modular_scatter(op,L,P;workers,channels=false)
+    src = _modular_prepare_scatter(q,L,P)
     fresh = (;src.n,src.p,U,mu)
     err = _modular_pair_errors(op,x,fresh)
     m = (;I=sum(profile),err...,rP=g.r_P,dU=g.delta_U,mean=g.mean,dmu=abs(mu-x.mu))
@@ -42,11 +56,10 @@ end
 # узле. Убывающий хвост для дефицита определяется Ферми-функцией из нуля.
 # Ответ на это направление вычисляется на той же замороженной Γ.
 function _modular_charge_trial(q,x;extend=false)
-    (;op,line,units,el,workers) = q
+    (;op,line,units,el) = q
     iszero(line.shift) && throw(ArgumentError("полевой перенос задан при нуле"))
-    _modular_validate_state(q,x)
-    sigma = linked_modular_sigma(x.n,x.p;pad=q.pad,workers,max_bytes=q.max_bytes)
-    data = linked_modular_green(line,x.U,sigma,x.n,x.p)
+    sigma = _modular_prepare_sigma(q,x)
+    data = _modular_prepare_green(q,sigma,x.n,x.p,x.U)
     before = sum(_modular_charge(q,data.L))
     amount,extension = 0.,0.
     if abs(before-1.)>1e-14
@@ -55,15 +68,11 @@ function _modular_charge_trial(q,x;extend=false)
             data.P .+= amount .* data.L
             data.L ./= before
         else
-            n,p = similar(x.n),copy(x.p)
-            for e in 1:op.ne
-                f,b = _thermal_pair(op.en[e],x.mu,op.kT)
-                @views n[:,:,e,:] .= f .* p[:,:,e,:]
-                @views p[:,:,e,:] .*= b
-            end
+            n,p = zero(x.n),copy(x.p)
+            _modular_reoccupy!(op,n,p,x.mu)
             # Один и тот же Gᴿ. Первое решение даёт только направление
             # добавления, второе сохраняет малую незаполненную долю.
-            full = linked_modular_green(line,x.U,sigma,n,p)
+            full = _modular_prepare_green(q,sigma,n,p,x.U)
             response = sum(_modular_charge(q,full.L))
             if response>0 && 1. - before<=response*(1+1e-12)
                 amount = -min(1.,(1. - before)/response)
@@ -87,7 +96,7 @@ function _modular_charge_trial(q,x;extend=false)
     profile = _modular_charge(q,data.L)
     abs(sum(profile)-1.)<=1e-10 || error("не воспроизведена проба коррекции числа")
     U,g = _field_poisson(el,x.U,units.target_dimless,profile)
-    src = linked_modular_scatter(op,data.L,data.P;workers,channels=false)
+    src = _modular_prepare_scatter(q,data.L,data.P)
     fresh = (;src.n,src.p,U,x.mu)
     err = _modular_pair_errors(op,x,fresh)
     return fresh,(;I=before,after=sum(profile),amount,extension,err...,rP=g.r_P,dU=g.delta_U,mean=g.mean)
@@ -96,7 +105,12 @@ end
 # В метрике Андерсона участвуют Γ и обе инжекции. Дополнительная
 # независимая верхняя линия здесь отсутствует. Γ в следующем шаге
 # всегда заново берётся из фактически выбранных n и p.
-_modular_mix_state(x) = (;r=x.n+x.p,x.n,x.p,h=ComplexF64[],x.U)
+function _modular_mix_state(x)
+    n,p = _modular_blocks(x.n),_modular_blocks(x.p)
+    return (;r=n+p,n,p,h=ComplexF64[],x.U)
+end
+_modular_clipper(::AbstractArray{T,4}) where {T} = _field_clip!
+_modular_unmix(a,::AbstractArray{T,4}) where {T} = a
 
 function _modular_trial(q,x,y,history,blend,thermal)
     depth = q.storage.history
@@ -107,8 +121,8 @@ function _modular_trial(q,x,y,history,blend,thermal)
     else
         X,Y = _modular_mix_state(x),_modular_mix_state(y)
         isnothing(history) && (history=_field_history(X))
-        trial,info = _field_trial!(history,X,Y,q.workers;depth,blend)
-        z = (;trial.n,trial.p,trial.U,y.mu)
+        trial,info = _field_trial!(history,X,Y,q.workers;depth,blend,clip! = _modular_clipper(x.n))
+        z = (;n=_modular_unmix(trial.n,x.n),p=_modular_unmix(trial.p,x.p),trial.U,y.mu)
     end
     thermal && _modular_reoccupy!(q.op,z.n,z.p,z.mu)
     return z,history,info
@@ -153,7 +167,7 @@ end
 
 """
     linked_modular_iterate(q,start; prepare=:none,steps=0,free=1,blend=0.5,
-        check_pairs=false,observe=identity,save_step=nothing)
+        check_pairs=false,observe=identity,save_step=nothing,accelerator=:none)
 
 Подготовка с последующими полностью свободными подстановками.
 `:thermal` находит μ только при нуле. `:damped` смешивает два выхода
@@ -166,33 +180,25 @@ end
 `:none` требует нуля подготовительных шагов. `save_step(i,result)` получает
 каждый свободный шаг до перехода к следующему. Данные не должны изменяться
 обработчиком. Число шагов и все поправки видны в истории.
+При `accelerator=:diagonal` подготовка в координатах с диагональными
+источниками решает только требуемые диагонали L,P. Каждый свободный
+шаг выполняется на полной цепи с исходными допусками и всеми токами.
 """
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
-        blend::Float64=.5,check_pairs::Bool=false,observe=identity,save_step=nothing)
+        blend::Float64=.5,check_pairs::Bool=false,observe=identity,save_step=nothing,
+        accelerator::Symbol=:none)
     prepare in (:none,:thermal,:damped,:charge,:transfer) && (prepare===:none)==iszero(steps) &&
         0<=steps<=1049 && 1<=free<=1050-steps && 0<blend<=1 &&
         (prepare!==:thermal || iszero(q.line.shift)) &&
         (!(prepare in (:charge,:transfer)) || !iszero(q.line.shift)) ||
         throw(ArgumentError("неверный план подготовки или свободной серии"))
     _modular_validate_state(q,start)
-    records,checks = NamedTuple[],NamedTuple[]
-    x,history = start,nothing
-    for i in 1:steps
-        if prepare===:thermal
-            y,m = _modular_thermal(q,x)
-        elseif prepare in (:charge,:transfer)
-            y,m = _modular_charge_trial(q,x;extend=prepare===:transfer)
-        else
-            step = linked_modular_step(q,x;audit=false)
-            y,m = step.fresh,step.metrics
-        end
-        x,history,info = _modular_trial(q,x,y,history,blend,prepare===:thermal)
-        row = (;step=i,mode=prepare,metrics=m,mu=x.mu,mixing=info)
-        push!(records,row)
-        observe(row)
-        _modular_preready(m) && break
-    end
-    history = nothing
+    accelerator in (:none,:diagonal) || throw(ArgumentError("неизвестный метод подготовки"))
+    compact = accelerator===:diagonal
+    initial = compact ? _modular_compact(q,start) : start
+    state,records = _modular_prepare(q,initial,prepare,steps,blend,observe)
+    x = iszero(steps) ? start : compact ? _modular_expand(state) : state
+    checks = NamedTuple[]
     result = nothing
     tail = 0
     for i in 1:free
@@ -207,4 +213,23 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
         x = result.fresh
     end
     return (;result,preparation=records,checks,tail,steps=length(records)+free)
+end
+
+function _modular_prepare(q,x,prepare,steps,blend,observe)
+    records,history = NamedTuple[],nothing
+    for i in 1:steps
+        if prepare===:thermal
+            y,m = _modular_thermal(q,x)
+        elseif prepare in (:charge,:transfer)
+            y,m = _modular_charge_trial(q,x;extend=prepare===:transfer)
+        else
+            y,m = _modular_damped(q,x,x.n)
+        end
+        x,history,info = _modular_trial(q,x,y,history,blend,prepare===:thermal)
+        row = (;step=i,mode=prepare,metrics=m,mu=x.mu,mixing=info)
+        push!(records,row)
+        observe(row)
+        _modular_preready(m) && break
+    end
+    return x,records
 end
