@@ -34,7 +34,7 @@ end
 
 @testset "Две одинаковые невязки и одна нулевая" begin
     for a in (2.0^-30,1.,2.0^30), order in ([1,2,3],[3,1,2],[1,3,2])
-        G = [a a 0.; a a 0.; 0. 0.][order,order]
+        G = [a a 0.; a a 0.; 0. 0. 0.][order,order]
         original_G = copy(G)
         result = LT._field_anderson_solution(G)
         (;peak,coeff,ridge,failure) = result
