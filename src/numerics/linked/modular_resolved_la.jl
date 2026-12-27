@@ -1,7 +1,7 @@
 export linked_modular_resolved_la_plan, linked_modular_resolved_la
 
-# Один дополнительный полный шаг. Для LA считаем обе меры, исходные
-# пары колец до группировки, снимки сгруппированных ядер и таблицы нулей.
+# Два дополнительных полных шага. Для LA считаем обе меры, исходные
+# пары колец до группировки, снимки ядер и таблицы нулей.
 # Квадратуры строятся последовательно. В _modular_la_group_setup у обоих
 # правил одна группа, так что одновременно нужны один блок z² и Y[z,256].
 function _modular_resolved_cost(axis,old,storage,coarse_shifts,fine_shifts,max_bytes)
@@ -17,14 +17,19 @@ function _modular_resolved_cost(axis,old,storage,coarse_shifts,fine_shifts,max_b
     f = big(fine_shifts)+1
     kernels = 8z*(z+256+8*f*(pairs+1))
     tables = (8192+512pairs)*f+128big(ne)+2^21
-    extra = 12big(matrix)+kernels+tables
+    # В каждой мере есть ещё нулевая оболочка. Помимо рабочего пика
+    # сборки резервируем сами пары, их независимую копию и описи масок.
+    shells = big(coarse_shifts)+1+f
+    raw = 8z*pairs*shells
+    meta = (4096+512pairs)*shells+2^20
+    extra = 24big(matrix)+kernels+tables+2*(raw+meta)
     # Дополнительная опись ядер. Кроме LA у M8 до трёх пар групп LO
-    # и по одной диагонали примесей, IFR и сплава. Запись шага отдельно.
-    disk = 8z*(f+6)+4096*f+2^20
+    # и по одной диагонали примесей, IFR и сплава. Записи шагов отдельно.
+    disk = 8z*(f+6)+4096*f+2^20+raw+meta
     total = big(required_bytes)+extra
     total<=min(max_bytes,typemax(Int)) && disk<=typemax(Int) ||
-        throw(ArgumentError("для уточнённой LA и дополнительного шага нужно $total байт при лимите $max_bytes"))
-    return (;coarse_shifts,fine_shifts,step,extra_bytes=Int(extra),disk_bytes=Int(disk))
+        throw(ArgumentError("для уточнённой LA и двух контрольных шагов нужно $total байт при лимите $max_bytes"))
+    return (;coarse_shifts,fine_shifts,step,extra_bytes=Int(extra),disk_bytes=Int(disk),pair_version=1)
 end
 
 function _modular_resolved_estimate(axis,old,storage,model,p,scales,options,workers,max_bytes)
@@ -47,8 +52,9 @@ end
 План поверх `linked_modular_offgrid_plan`. Сетки `grids` относятся к исходным
 центрам. `coarse_shifts` и `fine_shifts` считают положительные сдвиги до
 округлённой вверх отсечки без нулевой оболочки. `step` дан в E₀.
+При `pair_version=1` сохраняются также обе меры до группировки и их маски.
 `extra_bytes` прибавляется к `plan.required_bytes`, `disk_bytes` оценивает
-дополнительные ядра и их опись. Запись контрольного шага учитывается отдельно.
+дополнительные ядра и их опись. Запись двух контрольных шагов учитывается отдельно.
 """
 function linked_modular_resolved_la_plan(plan,model,p,scales,grids;
         la_options::NamedTuple,workers::Int=1,max_bytes::Int)
@@ -74,16 +80,37 @@ function _modular_resolved_snapshot(op)
     return (;t.shifts,t.emission,t.absorption,t.covariance,op.la_opened_pairs)
 end
 
+# Проверяем каждую исходную пару. Изменения двух ковариаций могут
+# компенсировать друг друга в среднем, поэтому сверяем и независимый снимок.
+function _modular_resolved_pairs(op,raw,support,saved,axis,nangle)
+    rings = _ModularRings(op.wk,op.nk)
+    grouped = only(t for t in op.terms if t.channel===:acoustic)
+    raw isa _ModularTerm && raw.channel===:acoustic && isnothing(raw.probes) &&
+        raw.rings.blocks==rings.blocks && raw.rings.group==rings.group &&
+        raw.rings.relative==rings.relative &&
+        size(raw.covariance)==(op.nz,1,length(grouped.shifts),_modular_pairs(op.nk)) &&
+        all(v->0<=v<Inf,raw.covariance) && isequal(saved,raw.covariance) ||
+        throw(ArgumentError("изменены исходные пары колец или ковариации LA"))
+    # Та же сумма по обоим порядкам радиусов, что и у измерителя LA.
+    mask = _modular_la_group_mask(op,grouped,raw,op.la_opened_pairs,axis)
+    isequal(mask,support) || throw(ArgumentError("изменены маски или веса пар LA"))
+    _modular_la_replay_angles(op,mask,raw.covariance,axis,nangle)
+    return nothing
+end
+
 function _modular_resolved_validate(inherited,q)
     !hasproperty(inherited,:la_sampling) && hasproperty(inherited,:offgrid) &&
         get(q,:la_sampling,nothing)===:resolved && hasproperty(q,:la_audit) &&
+        hasproperty(q,:la_pairs) && q.la_pairs isa NamedTuple &&
+        keys(q.la_pairs)==(:original_rings,:fine_rings,:original_support,:fine_support,:hv) &&
         hasproperty(q,:la_plan) && q.offgrid==inherited.offgrid && q.model==inherited.model &&
         q.storage==inherited.storage && q.max_bytes==inherited.max_bytes ||
         throw(ArgumentError("нужна пара унаследованной и уточнённой задач одного плана"))
     a,b = inherited.op,q.op
     s = q.offgrid.factor
     c,f = length(a.la_opened_pairs)-1,length(b.la_opened_pairs)-1
-    q.la_plan==_modular_resolved_cost(b,q.offgrid,q.storage,c,f,q.max_bytes) ||
+    hasproperty(q.la_plan,:pair_version) && q.la_plan.pair_version===1 &&
+        q.la_plan==_modular_resolved_cost(b,q.offgrid,q.storage,c,f,q.max_bytes) ||
         throw(ArgumentError("изменён план уточнённой LA"))
     for name in fieldnames(LinkedModularKernels)
         name in (:terms,:shifts,:la_opened_pairs) && continue
@@ -106,6 +133,14 @@ function _modular_resolved_validate(inherited,q)
     isequal(q.la_audit.original,_modular_resolved_snapshot(a)) &&
         isequal(q.la_audit.fine,_modular_resolved_snapshot(b)) ||
         throw(ArgumentError("изменены коэффициенты LA или счётчики открытых пар"))
+    witness,audit = q.la_pairs,q.la_audit
+    (;hv,cap,nangle) = audit
+    witness.hv===hv && 0<hv<Inf && 0<cap<Inf && nangle>0 ||
+        throw(ArgumentError("изменены скорость звука, отсечка или угловая мера LA"))
+    _modular_resolved_pairs(a,witness.original_rings,witness.original_support,
+        audit.original_rings,(;hv,cap,step=q.offgrid.step),nangle)
+    _modular_resolved_pairs(b,witness.fine_rings,witness.fine_support,
+        audit.fine_rings,(;hv,cap,step=b.step),nangle)
     return nothing
 end
 
@@ -121,7 +156,12 @@ end
 Функция возвращает новую задачу с `la_sampling=:resolved` и отдельным
 `la_plan`. Ядра остальных каналов и электронная линия общие для чтения.
 Для дальнейшего шага используются только инжекции из переданного состояния
-и новый оператор. Снимки `la_audit` служат для сверки контрольных шагов.
+и новый оператор. В `la_pairs` сохранены исходные диагонали по парам
+колец `original_rings` и `fine_rings`, их маски `original_support` и
+`fine_support` и общий `hv = ħ v_s/(L₀ E₀)`. При умножении на разность
+радиусов в единицах 1/L₀ получается минимальная энергия в E₀.
+Сдвиги обеих мер заданы в шагах электрона. Номера оболочек `native_shift`
+относятся к собственной мере. Снимки `la_audit` служат для повторной сверки.
 """
 function linked_modular_resolved_la(q,p;la_options::NamedTuple)
     hasproperty(q,:offgrid) && !hasproperty(q,:la_sampling) &&
@@ -140,11 +180,12 @@ function linked_modular_resolved_la(q,p;la_options::NamedTuple)
     # Он сверяет исходную LA побитово по значениям и проверяет обе
     # маски до усреднения, включая нули дискретной угловой квадратуры.
     setup = _modular_la_group_setup(q,p,la_options,q.workers)
+    (;hv,cap,scale) = setup.fine.a
+    coarse = setup.coarse.a
+    hv==coarse.hv && cap==coarse.cap && scale==coarse.scale ||
+        throw(ArgumentError("при смене шага изменилась физическая мера LA"))
     trial = _modular_la_group_terms(q,setup)
-    for raw in (trial.original_rings,trial.fine_rings)
-        all(v->0<=v<Inf,raw.covariance) ||
-            throw(ArgumentError("отрицательная или неконечная ковариация раздельных колец LA"))
-    end
+    la_pairs = (;trial.original_rings,trial.fine_rings,trial.original_support,trial.fine_support,hv)
     opened = [r.opened_count for r in trial.fine_support.rows]
     terms = [t.channel===:acoustic ? trial.fine : t for t in a.terms]
     shifts = sort!(unique([t.shifts[r] for t in terms for r in eachindex(t.shifts)
@@ -153,8 +194,10 @@ function linked_modular_resolved_la(q,p;la_options::NamedTuple)
         a.stride,a.channels,shifts,a.la,a.covariance,a.lo_groups,a.other_groups,opened,terms)
     active = isempty(shifts) ? [0] : shifts
     groups = _field_energy_groups(a.ne,q.line.shift,active,trues(length(active)))
-    la_audit = deepcopy((;original=_modular_resolved_snapshot(a),fine=_modular_resolved_snapshot(op)))
-    out = (;q...,op,groups,la_sampling=:resolved,la_plan,la_audit)
+    la_audit = deepcopy((;original=_modular_resolved_snapshot(a),fine=_modular_resolved_snapshot(op),
+        original_rings=trial.original_rings.covariance,fine_rings=trial.fine_rings.covariance,
+        hv,cap,nangle=get(la_options,:nangle,32)))
+    out = (;q...,op,groups,la_sampling=:resolved,la_plan,la_audit,la_pairs)
     _modular_resolved_validate(q,out)
     return out
 end

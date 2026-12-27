@@ -50,6 +50,8 @@ function _modular_resolved_control_axes(base,inherited,q)
         (:line,:el,:units,:storage,:radial,:workers,:pad,:dispersion,:offgrid)) ||
         throw(ArgumentError("смена меры LA затронула электронную задачу"))
     _modular_resolved_validate(inherited,q)
+    hasproperty(q,:la_pairs) && get(q.la_plan,:pair_version,nothing)===1 ||
+        throw(ArgumentError("для контроля обеих мер на фактическом входе нужен план пар версии 1"))
     d = inherited.offgrid
     s = d.factor
     a,b = base.op,inherited.op
@@ -135,22 +137,40 @@ function _modular_resolved_control_result(q,r)
     return nothing
 end
 
+# Замена только акустического ядра на одном и том же входе. У обеих
+# сборок общие G,L,P, но своя свежая пара, её невязки и мощность.
+function _modular_resolved_shared(a,b)
+    common = (:I,:rP,:mean,:dU,:jump,:dyson,:current_mean,:window,:continuity_max,:projected_loss)
+    a.used===b.used && a.data===b.data && a.profile==b.profile &&
+        a.fresh.U==b.fresh.U && a.fresh.mu==b.fresh.mu && a.gauss==b.gauss &&
+        a.moments.current==b.moments.current && a.window==b.window &&
+        all(k->a.metrics[k]==get(b.metrics,k,nothing),common) &&
+        all(c->c===:acoustic || a.channels[c]==b.channels[c],keys(a.channels)) ||
+        throw(ArgumentError("замена меры LA изменила общие наблюдаемые или сопутствующие каналы"))
+    return nothing
+end
+
 """
     linked_modular_resolved_control(base,inherited,q,result;check_pairs=true)
 
-Сопоставить на M5 или M8 четыре меры одного полного шага. `base` —
+Сопоставить на M5 или M8 две меры LA и два входа на подузлах. `base` —
 задача на исходных центрах, `inherited` — `linked_modular_offgrid(base,s)`,
 `q` — результат `linked_modular_resolved_la(inherited,p;la_options)`.
 `result` должен быть полным шагом этой последней задачи.
 
 `integral` сравнивает `centres` с переносом `transfer` на подузлы.
 В нуле переносится ширина с разделением на каждой энергии, в поле обе
-инжекции из центра. `exchange` выделяет только замену меры LA на том же
-входе. У `transfer` и `rebuilt` общие `used` и `data`, доступны только
-для чтения. `sources` сравнивает `rebuilt` и исходный `result` при новой
-мере LA. `dispersion` относится к этой же последней паре входов.
+инжекции из центра. На перенесённом входе Y замена LA измерена в
+`exchange` (от `transfer` до `rebuilt`), на фактическом входе X в
+`exchange_actual` (от `retained` до `result`). Внутри каждой из этих
+пар общие `used` и `data` доступны только для чтения.
 
-Изменение числа имеет знак новой меры минус старая. Отклонение профиля
+Переход от Y к X при уточнённой LA даёт `sources` (от `rebuilt` до
+`result`), при унаследованной LA даёт `sources_inherited` (от `transfer`
+до `retained`). Для обоих переходов дисперсия меняется одинаково.
+
+Изменение числа имеет знак конца перехода минус начало. Расстояния
+и модули изменений, включая `power`, по путям не складывают. Отклонение профиля
 берётся по модулю до сложения по кольцам и энергиям, в долях N₀, ток и
 мощность — в А/см² и Вт/см², потенциал — в E₀. Влияние новых инжекций
 на следующий отклик требует отдельного свободного шага.
@@ -163,17 +183,19 @@ function linked_modular_resolved_control(base,inherited,q,result;check_pairs::Bo
     centres = linked_modular_step(base,x;check_pairs)
     transfer = linked_modular_step(inherited,y;check_pairs)
     rebuilt = _modular_complete_step(q,y,transfer.data;check_pairs)
-    transfer.profile==rebuilt.profile && transfer.fresh.U==rebuilt.fresh.U &&
-        transfer.moments.current==rebuilt.moments.current && transfer.window==rebuilt.window &&
-        all(c->c===:acoustic || transfer.channels[c]==rebuilt.channels[c],q.op.channels) ||
-        error("замена меры LA изменила общие наблюдаемые или сопутствующие каналы")
+    retained = _modular_complete_step(inherited,result.used,result.data;check_pairs)
+    _modular_resolved_shared(transfer,rebuilt)
+    _modular_resolved_shared(retained,result)
     integral = _modular_offgrid_gap(q,centres,transfer,s)
     exchange = _modular_offgrid_gap(q,transfer,rebuilt,1)
     sources = _modular_offgrid_gap(q,rebuilt,result,1)
+    exchange_actual = _modular_offgrid_gap(q,retained,result,1)
+    sources_inherited = _modular_offgrid_gap(inherited,transfer,retained,1)
     dispersion = _field_norm_ratio(_modular_offgrid_dispersion(q,y),
         _modular_offgrid_dispersion(q,result.used),q.op.wk)
-    all(g->all(isfinite,g),(integral,exchange,sources)) && isfinite(dispersion) ||
+    all(g->all(isfinite,g),(integral,exchange,sources,exchange_actual,sources_inherited)) &&
+        isfinite(dispersion) ||
         error("неконечная ошибка интеграла, обмена или переноса")
-    info = (;integral,exchange,sources,dispersion)
-    return (;centres,transfer,rebuilt,info)
+    info = (;integral,exchange,sources,dispersion,exchange_actual,sources_inherited)
+    return (;centres,transfer,rebuilt,retained,info)
 end

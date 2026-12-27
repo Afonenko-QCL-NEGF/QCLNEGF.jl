@@ -53,13 +53,38 @@ function check_gap(q,g,a,b)
     @test g.profile≈area*op.step*units.spin/(2π*units.target_dimless) rtol=2.e-12
 end
 
+# Знаковая мощность замены LA непосредственно из обеих разностей инжекций
+# на общем отклике. При тепловом заполнении она может быть почти нулевой,
+# поэтому оцениваем округление до вычитания встречных потоков.
+function signed_exchange(q,a,b)
+    (;op,line,units) = q
+    @test a.data===b.data && a.used===b.used
+    power = scale = 0.
+    for k in 1:op.nk,e in 1:op.ne,i in 1:op.nz
+        w = units.spin*op.wk[k]*op.step*units.current_scale/(2π)
+        w *= (op.en[e]-line.voltage/2)*units.energy_scale_eV
+        j = CartesianIndex(i,i,e,k)
+        L,P = real(a.data.L[j]),real(a.data.P[j])
+        dn = real(b.fresh.n[j]-a.fresh.n[j])
+        dp = real(b.fresh.p[j]-a.fresh.p[j])
+        power += w*(dn*P-dp*L)
+        scale += abs(w)*((abs(a.fresh.n[j])+abs(b.fresh.n[j]))*abs(P)+
+                         (abs(a.fresh.p[j])+abs(b.fresh.p[j]))*abs(L))
+    end
+    rounding = 16eps(Float64)*op.nz*op.ne*op.nk*scale
+    @test abs(power-(b.metrics.fresh-a.metrics.fresh))<=rounding
+    @test abs(power-(b.channels.acoustic.power-a.channels.acoustic.power))<=rounding
+    return power,rounding
+end
+
 @testset "Разделение меры, LA и источников на одном физическом окне" begin
     for (id,m,s) in ((:M5,0,3),(:M8,0,5),(:M5,4,5),(:M8,-4,3))
         (;base,inherited,q,r) = fixture(id,m,s)
-        saved = deepcopy((r.used,r.fresh,r.profile,r.data))
-        (;centres,transfer,rebuilt,info) = compare_la(base,inherited,q,r)
-        @test saved==(r.used,r.fresh,r.profile,r.data)
-        @test keys(info)==(:integral,:exchange,:sources,:dispersion)
+        saved = deepcopy(r)
+        (;centres,transfer,rebuilt,retained,info) = compare_la(base,inherited,q,r)
+        @test saved==r
+        @test keys(info)==(:integral,:exchange,:sources,:dispersion,:exchange_actual,:sources_inherited)
+        @test q.la_plan.pair_version===1
         @test q.line.shift==s*m && q.pad==s*base.pad
         @test q.groups.groups==1 && inherited.groups.groups==s
         # Прежний контроль на том же входе и полный независимый шаг
@@ -70,8 +95,8 @@ end
         @test centres==ref.centres && transfer==ref.transfer
         @test info.integral==ref.info.integral && info.dispersion==ref.info.dispersion
         @test info.dispersion>0
-        @test rebuilt==direct
-        @test transfer.data===rebuilt.data && transfer.used===rebuilt.used
+        @test rebuilt==direct && retained==unmodified
+        @test info.sources_inherited==ref.info.sources
         @test transfer.used.U==r.used.U==centres.used.U
         @test transfer.profile==rebuilt.profile && transfer.moments.current==rebuilt.moments.current
         @test transfer.window==rebuilt.window && transfer.fresh.U==rebuilt.fresh.U
@@ -79,17 +104,37 @@ end
         @test unmodified.fresh.U==r.fresh.U
         for c in q.op.channels
             @test (transfer.channels[c]==rebuilt.channels[c])==(c!==:acoustic)
+            @test (retained.channels[c]==r.channels[c])==(c!==:acoustic)
         end
         for key in (:number,:profile,:current,:potential,:G,:L,:P,:used_n,:used_p)
             @test iszero(info.exchange[key])
+            @test iszero(info.exchange_actual[key])
+            @test info.sources_inherited[key]==info.sources[key]
         end
         @test info.exchange.fresh_n>0 && info.exchange.fresh_p>0
+        @test info.exchange_actual.fresh_n>0 && info.exchange_actual.fresh_p>0
         @test info.sources.used_n>0 && info.sources.used_p>0
         check_gap(q,info.exchange,transfer,rebuilt)
         check_gap(q,info.sources,rebuilt,r)
+        check_gap(q,info.exchange_actual,unmodified,r)
+        check_gap(q,info.sources_inherited,transfer,unmodified)
+
+        # По двум путям от исходной LA на Y до новой LA на X складываются
+        # сами приращения. Нормы пар и модуль мощности такой связи не имеют.
+        @test info.exchange.number+info.sources.number==
+            info.sources_inherited.number+info.exchange_actual.number
+        for key in (:n,:p)
+            a,b,c,d = map(t->t.fresh[key],(transfer,rebuilt,retained,r))
+            @test norm(((b-a)+(d-b))-((c-a)+(d-c)))<=8eps(Float64)*sum(norm,(a,b,c,d))
+        end
+        dy,ey = signed_exchange(q,transfer,rebuilt)
+        dx,ex = signed_exchange(q,retained,r)
+        first_la = dy+(r.metrics.fresh-rebuilt.metrics.fresh)
+        last_la = (retained.metrics.fresh-transfer.metrics.fresh)+dx
+        @test abs(first_la-last_la)<=ey+ex
         @test transfer.data.G[:,:,s÷2+1:s:end,:]≈centres.data.G rtol=2.e-10
         if iszero(m)
-            @test maximum(a->a.metrics.kms,(centres,transfer,rebuilt,r))<=1.e-10
+            @test maximum(a->a.metrics.kms,(centres,transfer,rebuilt,retained,r))<=1.e-10
             width = repeat(centres.used.n+centres.used.p;inner=(1,1,s,1))
             @test transfer.used.n+transfer.used.p≈width rtol=2.e-15
         else
@@ -123,6 +168,8 @@ end
     @test_throws ArgumentError compare_la(base,inherited,q,(;r...,radial=(;)))
     @test_throws ArgumentError compare_la(base,inherited,q,(;r...,window=nothing))
     @test_throws ArgumentError compare_la(base,inherited,q,(;r...,fresh=(;r.fresh...,mu=0.)))
+    @test_throws ArgumentError compare_la(base,inherited,q,
+        (;r...,metrics=(;r.metrics...,current_mean=r.metrics.current_mean+1.)))
     for key in (:used,:fresh)
         tamper = deepcopy(r)
         tamper[key].U[1] += .1
@@ -150,6 +197,7 @@ end
 
     for bad in ((;q...,pad=q.pad+1),(;q...,dispersion=:truncated),
                 (;q...,line=(;q.line...,shift=-q.line.shift)),(;q...,units=(;q.units...,spin=4.)),
+                (;q...,la_plan=(;q.la_plan...,pair_version=true)),
                 (;q...,la_plan=(;q.la_plan...,fine_shifts=q.la_plan.fine_shifts+1)))
         @test_throws ArgumentError compare_la(base,inherited,bad,r)
     end
