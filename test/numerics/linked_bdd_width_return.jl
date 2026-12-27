@@ -31,6 +31,40 @@ include("../support/bdd_joint.jl")
             end
         end
     end
+    @testset "Смешанные участки прямой свёртки" begin
+        # Вторая часть из 63 или 65 энергий имеет и целый блок
+        # из 32 строк, и хвост. Оба используют динамический сдвиг.
+        kT=args.thermal_energy
+        base,_,_=LT._field_contour(thermal,p,chain,args.electrostatics,kT,args.phonon_energy,1)
+        op=LT._matsubara_scattering(p,args.phonon_energy,kT)
+        for n in (319,321)
+            rule=(;base...,length=n)
+            w=LT._field_split_weights(rule,mu,kT,0)
+            step=LT._field_radial_tile(n,rule.pad)
+            @test step==256
+            dims=(p.r,p.r,length(w.lower),p.nk)
+            G=reshape([cis(0.37i)*exp(-i/3000) for i in 1:prod(dims)],dims)
+            direct=LT._field_scatter_plan(op,rule,w.lower,mu,kT;tile=step)
+            for key in (:n,:p)
+                ref=LT._field_scatter(direct,op,G,nothing,key,1)
+                for tile in (32,57,255,n-1)
+                    m=LT._bdd_workrows(rule,tile)
+                    @test min(tile,step)<=m<=min(step,tile+62)
+                    plan=LT._field_scatter_plan(op,rule,w.lower,mu,kT;tile=m)
+                    fill!(plan.work,complex(NaN,NaN))
+                    @test isequal(LT._bdd_transfer_scatter(plan,op,rule,G,key,1,tile),ref)
+                end
+            end
+        end
+        # Участок длины 258 начинается со своей фазы. Первый блок
+        # следующего участка также сохраняет динамическую реализацию.
+        @test LT._bdd_strip_block(520,258,257,300,64)==(;head=0,m=2,span=2,fixed=false)
+        @test LT._bdd_strip_block(520,258,259,290,64)==(;head=0,m=32,span=32,fixed=false)
+        @test LT._bdd_strip_block(319,256,1,7,32)==(;head=0,m=7,span=32,fixed=true)
+        @test LT._bdd_strip_block(319,256,257,288,32)==(;head=0,m=32,span=32,fixed=false)
+        @test LT._bdd_strip_block(319,256,317,319,32)==(;head=28,m=3,span=31,fixed=false)
+        @test_throws ArgumentError LT._bdd_strip_block(319,256,32,63,31)
+    end
     options=(;args...,stride=1,workers=1)
     function source(name,j,k)
         name in (:fresh_n,:fresh_p) && 1<=j<=48 && 1<=k<=p.nk || error("неверный вход")
