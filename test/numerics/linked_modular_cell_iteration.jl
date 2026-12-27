@@ -244,6 +244,36 @@ end
     compare_state(states...)
 end
 
+@testset "Кубическое расстояние до логарифмического края" begin
+    old = LT._modular_cell_fejer(1)
+    for level in 2:8
+        fine = LT._modular_cell_fejer(level,:edge_cubic)
+        @test fine.nodes[2:2:end]==old.nodes
+        @test fine.nodes==-reverse(fine.nodes)
+        for r in (fine,LT._modular_cell_shifted(level,:edge_cubic))
+            @test minimum(r.weights)>0 && sum(r.weights)≈1
+            @test all(>(0),diff(r.nodes)) && maximum(abs,r.nodes)<.5
+            if level>=4
+                @test dot(r.weights,r.nodes.^2)≈1/12 atol=5e-14
+            end
+        end
+        old = fine
+    end
+    c = fixture([1,1,1])
+    q = problem(c,:M5,-4)
+    x = sample(q)
+    v = LT.linked_modular_iterate(q,x;adaptive...,prepare=:damped,steps=1,free=1,
+        accelerator=:diagonal,cell_rule=:edge_cubic)
+    t = v.result
+    r = LT.linked_modular_cell_integral(q,t.used;level=2,guard_order=2,cell_rule=:edge_cubic)
+    @test t.cells.info.nodes==LT._modular_cell_fejer(2,:edge_cubic).nodes
+    @test t.cells.info.nodes!=LT._modular_cell_fejer(2).nodes
+    compare_state(r.fresh,t.fresh)
+    @test isequal(r.cells.direct,t.cells.direct)
+    @test_throws ArgumentError LT.linked_modular_step(q,x;cell_rule=:edge_cubic)
+    @test_throws ArgumentError LT.linked_modular_step(q,x;adaptive...,cell_rule=:bad)
+end
+
 @testset "Ограничения адаптивной подстановки" begin
     c = fixture([1,1,1])
     q = problem(c,:M5,4)

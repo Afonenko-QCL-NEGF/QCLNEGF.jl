@@ -202,7 +202,7 @@ end
 """
     linked_modular_iterate(q,start; prepare=:none,steps=0,free=1,blend=0.5,
         check_pairs=false,observe=identity,save_step=nothing,accelerator=:none,
-        quadrature=:centres,cell_level=4,guard_order=8)
+        quadrature=:centres,cell_level=4,guard_order=8,cell_rule=:fejer2)
 
 Подготовка с последующими полностью свободными подстановками.
 `:thermal` находит μ только при нуле. `:damped` смешивает два выхода
@@ -246,7 +246,8 @@ end
 """
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
         blend::Float64=.5,check_pairs::Bool=false,observe=identity,save_step=nothing,
-        accelerator::Symbol=:none,quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8)
+        accelerator::Symbol=:none,quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,
+        cell_rule::Symbol=:fejer2)
     prepare in (:none,:thermal,:damped,:charge,:transfer,:transfer_newton) &&
         (prepare===:none)==iszero(steps) &&
         0<=steps<=1049 && 1<=free<=1050-steps && 0<blend<=1 &&
@@ -257,7 +258,7 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     accelerator in (:none,:diagonal,:block,:wannier) || throw(ArgumentError("неизвестный метод подготовки"))
     compact = accelerator===:diagonal
     use_newton = prepare===:transfer_newton
-    plan = _modular_cell_selection(q,quadrature,cell_level,guard_order)
+    plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule)
     isnothing(plan) || (!use_newton && accelerator in (:none,:diagonal)) ||
         throw(ArgumentError("адаптивная мера требует полной или диагональной подготовки без Ньютона"))
     use_newton && _modular_transfer_newton_plan(q,accelerator,steps)
@@ -280,7 +281,7 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     result = nothing
     tail = 0
     for i in 1:free
-        result = linked_modular_step(q,x;check_pairs,quadrature,cell_level,guard_order,
+        result = linked_modular_step(q,x;check_pairs,quadrature,cell_level,guard_order,cell_rule,
             accelerator=isnothing(plan) ? :none : accelerator)
         failures = linked_modular_failures(result.metrics,q.line.shift)
         isnothing(plan) || append!(failures,result.cells.info.gates)

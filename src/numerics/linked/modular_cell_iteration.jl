@@ -30,8 +30,11 @@ function _modular_cell_prepare(q,x,mode,plan)
     return fresh,m,witness
 end
 
-function _modular_cell_selection(q,quadrature,level,order)
-    quadrature===:centres && return nothing
+function _modular_cell_selection(q,quadrature,level,order,cell_rule=:fejer2)
+    if quadrature===:centres
+        cell_rule===:fejer2 || throw(ArgumentError("правило фаз требует адаптивной меры"))
+        return nothing
+    end
     quadrature===:adaptive || throw(ArgumentError("неизвестная энергетическая квадратура"))
-    return _modular_cell_admission(q,level,order)
+    return _modular_cell_admission(q,level,order,cell_rule)
 end

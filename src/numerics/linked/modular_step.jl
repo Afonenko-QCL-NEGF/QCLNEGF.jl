@@ -127,7 +127,7 @@ end
 
 """
     linked_modular_step(problem, used; audit=true, check_pairs=false,
-        quadrature=:centres,cell_level=4,guard_order=8,accelerator=:none)
+        quadrature=:centres,cell_level=4,guard_order=8,accelerator=:none,cell_rule=:fejer2)
 
 Одна прямая подстановка. Обе инжекции из `used` участвуют независимо.
 Возвращаются измеренные G,L,P, прямые токи и профиль, новая пара источников
@@ -139,8 +139,9 @@ end
 выполняется полный контроль средних и центров, см. `linked_modular_cell_integral`.
 """
 function linked_modular_step(q,used;audit::Bool=true,check_pairs::Bool=false,
-        quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,accelerator::Symbol=:none)
-    plan = _modular_cell_selection(q,quadrature,cell_level,guard_order)
+        quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,accelerator::Symbol=:none,
+        cell_rule::Symbol=:fejer2)
+    plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule)
     if !isnothing(plan)
         _modular_validate_state(q,used)
         return _modular_cell_finish(q,used,plan,check_pairs;accelerator)

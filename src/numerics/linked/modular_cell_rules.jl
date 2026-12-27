@@ -3,12 +3,31 @@ export linked_modular_cell_plan
 # Одна фаза для всех E, k и направлений каждой пары. Открытое правило
 # Фейера II не ставит узел на логарифмическую особенность края. При
 # удвоении знаменателя веса старых узлов тоже необходимо пересчитать.
-function _modular_cell_fejer(level::Int)
+function _modular_cell_fejer(level::Int,rule::Symbol=:fejer2)
     1<=level<=8 || throw(ArgumentError("неверный уровень квадратуры"))
     n = 1<<level
     nodes = [-.5cospi(j/n) for j in 1:n-1]
     nodes[n÷2] = 0.
     weights = [(2/n)*sinpi(j/n)*sum(sinpi(k*j/n)/k for k in 1:2:n-1) for j in 1:n-1]
+    return _modular_cell_measure(nodes,weights,rule)
+end
+
+# В Γ есть скачок на общей грани, в дисперсии — логарифм расстояния
+# до неё. После замены φ=(15u-10u³+3u⁵)/16, u=2t, расстояние до грани
+# убывает кубически. Вычисляем его отдельно. Множитель 2 от u=2t
+# входит в якобиан. При малых порядках сумма весов после замены
+# не обязана равняться единице, сохраняем интеграл константы явно.
+function _modular_cell_measure(nodes,weights,rule)
+    rule===:fejer2 && return _modular_cell_rule(nodes,weights)
+    rule===:edge_cubic || throw(ArgumentError("неизвестное правило фаз"))
+    for j in eachindex(nodes)
+        u = 2nodes[j]
+        d = 1-abs(u)
+        gap = (d^3/16)*(20+d*(3*d-15))
+        nodes[j] = copysign(.5-gap,u)
+        weights[j] *= (15/8)*(d*(1+abs(u)))^2
+    end
+    weights ./= sum(weights)
     return _modular_cell_rule(nodes,weights)
 end
 
@@ -21,16 +40,16 @@ end
 
 # Как в _resonance_panel, стык вынесен из середины. Эта проверка
 # независима от общей сетки узлов Фейера, но сама по себе может пропустить пик.
-function _modular_cell_shifted(level::Int)
+function _modular_cell_shifted(level::Int,rule::Symbol=:fejer2)
     2<=level<=8 || throw(ArgumentError("неверный сдвинутый порядок"))
     g = gauss_rule(1<<(level-1))
     u,v = 7/32,9/32
     nodes = vcat(u.*g.nodes .- v,v.*g.nodes .+ u)
-    return _modular_cell_rule(nodes,vcat(u.*g.weights,v.*g.weights))
+    return _modular_cell_measure(nodes,vcat(u.*g.weights,v.*g.weights),rule)
 end
 
 """
-    linked_modular_cell_plan(nz,ne,nk,pad,workers; level=4,guard_order=8)
+    linked_modular_cell_plan(nz,ne,nk,pad,workers; level=4,guard_order=8,cell_rule=:fejer2)
 
 Верхняя оценка дополнительной памяти и числа вещественных и комплексных
 фаз за один шаг адаптации. Включает прямой контроль, все зафиксированные
@@ -38,7 +57,9 @@ end
 `max_real` не включает второй отклик на пробу заряда при подготовке.
 Там используется уже выбранная положительная мера из `max_nodes` узлов.
 """
-function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order::Int=8)
+function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order::Int=8,
+        cell_rule::Symbol=:fejer2)
+    cell_rule in (:fejer2,:edge_cubic) || throw(ArgumentError("неизвестное правило фаз"))
     2<=level<=8 && 2<=guard_order<=64 ||
         throw(ArgumentError("уровень Фейера 2…8 и порядок контура 2…64"))
     contour = _modular_cell_guard_bytes(nz,ne,nk,pad,workers,2guard_order)
@@ -51,14 +72,14 @@ function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order:
     max_nodes = (1<<level)-1
     max_real = 1+sum((1<<(j+1))-2 for j in 2:level)
     return (;level,guard_order,max_nodes,max_real,max_complex=6guard_order,
-        extra_bytes=Int(extra),rule=:fejer2,check=:split_gauss_7_16)
+        extra_bytes=Int(extra),rule=cell_rule,check=:split_gauss_7_16)
 end
 
-function _modular_cell_admission(q,level,guard_order)
+function _modular_cell_admission(q,level,guard_order,cell_rule=:fejer2)
     q.dispersion===:causal && q.line.margin==0 && q.line.M==q.line.N==q.op.ne ||
         throw(ArgumentError("для адаптации нужна причинная дисперсия и общая сетка"))
     (;nz,ne,nk) = q.op
-    plan = linked_modular_cell_plan(nz,ne,nk,q.pad,q.workers;level,guard_order)
+    plan = linked_modular_cell_plan(nz,ne,nk,q.pad,q.workers;level,guard_order,cell_rule)
     bytes = big(q.storage.required_bytes)+plan.extra_bytes
     bytes<=q.max_bytes || throw(ArgumentError("адаптивные фазы требуют до $bytes байт"))
     return plan

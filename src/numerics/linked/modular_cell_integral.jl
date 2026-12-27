@@ -14,8 +14,8 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
     history = NamedTuple[]
     count = 1
     for level in 2:plan.level
-        high = project(_modular_cell_fejer(level))
-        other = project(_modular_cell_shifted(level))
+        high = project(_modular_cell_fejer(level,plan.rule))
+        other = project(_modular_cell_shifted(level,plan.rule))
         count += length(high.rule.nodes)-1+length(other.rule.nodes)
         change = _modular_cell_distance(q,high,low)
         shifted = _modular_cell_distance(q,high,other)
@@ -66,13 +66,17 @@ function _modular_cell_finish(q,x,plan,check_pairs;accelerator=:none)
 end
 
 """
-    linked_modular_cell_integral(q,x; level=4,guard_order=8,check_pairs=false,accelerator=:none)
+    linked_modular_cell_integral(q,x; level=4,guard_order=8,check_pairs=false,
+        accelerator=:none,cell_rule=:fejer2)
 
 Адаптивная подстановка на исходных энергетических ячейках с общими
 фазами для полевых и фононных сдвигов. Ширина и обе исходные инжекции
 постоянны на ячейке. Дисперсия меняется с абсолютной энергией. Средние
 по фазе G,L,P и токи возвращаются в прежних осях. Используются открытые
 правила Фейера с 3, 7, …, 2^level−1 узлами и независимый сдвинутый Гаусс.
+Опция `cell_rule=:edge_cubic` у обоих правил сгущает узлы к границам
+ячейки для разрешения логарифмических особенностей. Базовое правило
+`:fejer2` оставляет исходные координаты.
 На каждом новом состоянии сравниваются две контурные массы на каждой
 ячейке. Даже согласие двух оценок не гарантирует полноты спектра.
 
@@ -86,8 +90,8 @@ end
 прямой путь с теми же границами открытой цепи.
 """
 function linked_modular_cell_integral(q,x;level::Int=4,guard_order::Int=8,
-        check_pairs::Bool=false,accelerator::Symbol=:none)
+        check_pairs::Bool=false,accelerator::Symbol=:none,cell_rule::Symbol=:fejer2)
     _modular_validate_state(q,x)
-    plan = _modular_cell_admission(q,level,guard_order)
+    plan = _modular_cell_admission(q,level,guard_order,cell_rule)
     return _modular_cell_finish(q,x,plan,check_pairs;accelerator)
 end
