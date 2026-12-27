@@ -195,10 +195,10 @@ linked_modular_direct_plan() = (;extra_bytes=2^24,disk_bytes=2^24)
 
 function _modular_newton_log_bytes(q,acceptance)
     acceptance===:raw && return 0
-    acceptance===:direct && q.model.id in (:M5,:M6,:M7,:M8) &&
+    acceptance===:direct && _modular_la_profile(q.model) &&
         q.dispersion===:causal && q.pad==q.line.h*abs(q.line.shift) && iszero(q.line.margin) &&
         !hasproperty(q,:offgrid) && !hasproperty(q,:la_sampling) ||
-        throw(ArgumentError("прямая проверка Ньютона требует M5…M8 с причинным дополнением на центрах"))
+        throw(ArgumentError("прямая проверка Ньютона требует БДД M5…M8 или S с причинным дополнением на центрах"))
     return linked_modular_direct_plan().extra_bytes
 end
 
@@ -258,9 +258,9 @@ end
 
 # Проверяем до разогрева, даже если его первых шагов могло бы хватить.
 function _modular_transfer_newton_plan(q,accelerator,steps;newton_acceptance=:raw)
-    accelerator===:diagonal && q.model.id in (:M5,:M6,:M7,:M8) &&
+    accelerator===:diagonal && _modular_la_profile(q.model) &&
         !iszero(q.line.shift) && q.line.backend===:band && q.groups.groups==1 ||
-        throw(ArgumentError("transfer_newton требует поля, M5…M8 и полосной диагональной подготовки с одной группой"))
+        throw(ArgumentError("transfer_newton требует поля, M5…M8 или S и полосной диагональной подготовки с одной группой"))
     (;nz,ne,nk) = q.op
     extra = _modular_transfer_newton_bytes(nz,ne,nk,steps)
     peak = big(q.storage.required_bytes)

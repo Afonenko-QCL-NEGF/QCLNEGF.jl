@@ -1,23 +1,42 @@
 export linked_modular_model, linked_modular_problem, linked_modular_seed
 
+const _MODULAR_S_IDS = (:S0,:S1,:S2,:S3,:S4,:S5)
+const _MODULAR_S_WANNIER = (:S0,:S1,:S2,:S3)
+
+function _modular_s_model(name,representation)
+    rep = isnothing(representation) ? :bdd_coordinates : representation
+    rep===:bdd_coordinates || (name in _MODULAR_S_WANNIER && (rep===:wannier_5 || rep===:wannier_8)) ||
+        throw(ArgumentError("для S0…S3 доступны БДД, W5, W8, для S4 и S5 только БДД"))
+    return (;id=name,representation=rep,lo=name in (:S0,:S2) ? :off : :bulk_single_mode,
+        la=:inelastic_paired,impurity=name in (:S2,:S3,:S4,:S5),alloy=name in (:S4,:S5),
+        ifr=name===:S5,covariance=:D,groups=:one_per_channel)
+end
+
 """
     linked_modular_model(id; representation=nothing)
 
-Профили одного метода E0, M1…M10. В упругом контроле E0 можно выбрать
+Профили одного метода E0, M1…M10, S0…S5. В упругом контроле E0 можно выбрать
 `:wannier_5`, `:wannier_8` или `:bdd_coordinates`. Вариант M1 добавляет
 LO. Затем последовательно меняются базис, усреднение LO, тип LA, примеси,
 сплав, IFR, пространственная ковариация и разрешение пар колец.
+
+Во всех S неупругая LA, диагональная пространственная ковариация и одна
+радиальная группа на канал. S0 содержит только LA, S1 добавляет LO,
+S2 добавляет к S0 примеси, S3 включает оба механизма вместе с LA.
+У S4 добавлен сплав, у S5 ещё и IFR. Донорный лист в Пуассоне неизменен.
+По умолчанию в S используется БДД. Для S0…S3 доступны также W5 и W8.
 """
 function linked_modular_model(id;representation=nothing)
     ids = (:E0,:M1,:M2,:M3,:M4,:M5,:M6,:M7,:M8,:M9,:M10)
-    id isa Union{String,Symbol} && Symbol(id) in ids ||
-        throw(ArgumentError("неизвестный вариант переноса"))
+    id isa Union{String,Symbol} || throw(ArgumentError("неизвестный вариант переноса"))
     name = Symbol(id)
+    name in _MODULAR_S_IDS && return _modular_s_model(name,representation)
+    name in ids || throw(ArgumentError("неизвестный вариант переноса"))
     i = findfirst(==(name),ids)-1
     rep = i<2 ? :wannier_5 : i==2 ? :wannier_8 : :bdd_coordinates
     if !isnothing(representation)
         i==0 && representation in (:wannier_5,:wannier_8,:bdd_coordinates) ||
-            throw(ArgumentError("смена представления предусмотрена для E0"))
+            throw(ArgumentError("для профилей M представление задано самим профилем"))
         rep = representation
     end
     return (;id=name,representation=rep,lo=iszero(i) ? :off : :bulk_single_mode,
@@ -26,9 +45,15 @@ function linked_modular_model(id;representation=nothing)
             (i<10 ? :two_lo_one_elsewhere : :all_rings))
 end
 
+# Допуск координатных диагностик. У всех этих профилей исходная
+# конфигурация БДД, а явные рамы Ванье не проходят сравнение целиком.
+_modular_diagonal_profile(model) = hasproperty(model,:id) &&
+    (model.id in (:M3,:M4,:M5,:M6,:M7,:M8) || model.id in _MODULAR_S_IDS) &&
+    model==linked_modular_model(model.id)
+
 function _modular_choice(model,nk)
-    canonical = linked_modular_model(model.id;
-        representation=model.id===:E0 ? model.representation : nothing)
+    variable = model.id===:E0 || model.id in _MODULAR_S_IDS
+    canonical = linked_modular_model(model.id;representation=variable ? model.representation : nothing)
     isequal(canonical,model) || throw(ArgumentError("изменён именованный профиль"))
     modes = model.representation===:wannier_5 ? 5 : model.representation===:wannier_8 ? 8 : 0
     lo_groups = model.groups===:all_rings ? nk : model.groups===:two_lo_one_elsewhere ? 2 : 1
@@ -36,6 +61,28 @@ function _modular_choice(model,nk)
     covariance = model.covariance===:D ? :diagonal : :full
     return (;modes,options=(;lo=model.lo!==:off,model.la,model.impurity,model.alloy,
         model.ifr,covariance,lo_groups,other_groups))
+end
+
+# В одной группе различны входные G,L,P, но сумма по входному кольцу
+# выполняется в том же порядке с теми же весами для всех выходных k.
+# Проверяем обе свежие инжекции. На стартовую пару ограничений здесь нет.
+function _modular_s_sources(q,terms)
+    hasproperty(q,:model) && hasproperty(q.model,:id) && q.model.id in _MODULAR_S_IDS ||
+        return nothing
+    modes = _modular_choice(q.model,q.op.nk).modes
+    all(space->space.plan.modes==modes,q.line.spaces) ||
+        throw(ArgumentError("рама S не совпадает с заявленным представлением"))
+    (;nz,ne,nk) = q.op
+    size(terms.n)==size(terms.p)==(nz,nz,ne,nk) ||
+        throw(DimensionMismatch("ожидались полные свежие инжекции S на всех кольцах"))
+    s = hasproperty(q,:offgrid) && !hasproperty(q,:la_sampling) ? q.offgrid.factor : 1
+    _modular_phase_transfers(q,s)
+    for X in (terms.n,terms.p)
+        first = selectdim(X,4,1)
+        all(k->isequal(first,selectdim(X,4,k)),2:nk) ||
+            throw(ArgumentError("свежая инжекция S зависит от выходного кольца"))
+    end
+    return nothing
 end
 
 # Проверяем до выделения массивов. В момент измерения могут оставаться

@@ -3,7 +3,17 @@ export linked_modular_cell_integral
 # Полная пара дуг принадлежит этому входу, включая Γ и U.
 # В журнале оставляем только выбранные интервалы и признаки отказа.
 function _modular_resonance_measure(q,control,plan)
-    (;candidates,summary) = _modular_cell_candidates(q,control)
+    # В плане хранится уже ограниченная ёмкость. Повторный отбор не
+    # должен молча вернуться к стандартным 4096 или выйти за смету.
+    limit = get(plan,:candidate_capacity,nothing)
+    limit isa Int && get(plan,:rule,nothing)===:resonance &&
+        get(plan,:cell_moments,false)===true ||
+        throw(ArgumentError("для отбора нужен план панелей с моментами и ёмкостью списка"))
+    (;nz,ne,nk) = q.op
+    cost = linked_modular_cell_candidates_plan(nz,ne,nk;cell_candidate_limit=limit)
+    limit==cost.capacity && get(plan,:candidate_bytes,nothing)===cost.extra_bytes ||
+        throw(ArgumentError("ёмкость или стоимость списка не совпала с осями"))
+    (;candidates,summary) = _modular_cell_candidates(q,control;cell_candidate_limit=limit)
     p = _modular_cell_panels(candidates;max_nodes=plan.max_nodes)
     p.max_real<=plan.max_real || error("превышен бюджет фаз")
     panels = (;summary,p.bounds,p.orders,chosen=candidates[p.chosen],
@@ -15,6 +25,15 @@ end
 
 function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
     accelerator in (:none,:diagonal) || throw(ArgumentError("неизвестный решатель фаз"))
+    resonance = plan.rule===:resonance
+    if resonance
+        # Подготовка может повторно использовать план. До расчёта дуг
+        # проверяем стоимость всего шага, включая массивы пилота.
+        limit = get(plan,:candidate_capacity,nothing)
+        limit isa Int && plan===_modular_cell_admission(q,plan.level,plan.guard_order,
+            :resonance,true,get(plan,:cell_support,:none);cell_candidate_limit=limit) ||
+            throw(ArgumentError("несогласованный план панелей на текущем входе"))
+    end
     compact = ndims(x.n)==3
     short = !compact && accelerator===:diagonal ? _modular_compact(q,x) : nothing
     # В каждом состоянии полностью обновляем две дуги и исходную фазу.
@@ -23,7 +42,6 @@ function _modular_cell_quadrature(q,x,plan;check_pairs=false,accelerator=:none)
     audit = hasproperty(plan,:cell_support)
     refine = get(plan,:cell_support,:none)===:refine
     control = _modular_cell_guard_pair(q,x,plan.guard_order;moments)
-    resonance = plan.rule===:resonance
     selection = resonance ? _modular_resonance_measure(q,control,plan) : nothing
     # Кэш принадлежит только этой подстановке. Оставляем второй половине
     # плана обе массы, аккумуляторы, центр, журнал и временные разности.
@@ -161,13 +179,16 @@ end
 
 """
     linked_modular_cell_integral(q,x; level=4,guard_order=8,check_pairs=false,
-        accelerator=:none,cell_rule=:fejer2,cell_moments=false,cell_support=:none)
+        accelerator=:none,cell_rule=:fejer2,cell_moments=false,cell_support=:none,
+        cell_candidate_limit=4096)
 
 Адаптивная подстановка на исходных энергетических ячейках с общими
 фазами для полевых и фононных сдвигов. Ширина и обе исходные инжекции
 постоянны на ячейке. Дисперсия меняется с абсолютной энергией. Средние
 по фазе G,L,P и токи возвращаются в прежних осях. Используются открытые
 правила Фейера с 3, 7, …, 2^level−1 узлами и независимый сдвинутый Гаусс.
+На панелях `:resonance` предел `cell_candidate_limit` относится к отбору
+по дугам. Счётчик `count` в `panels.summary` учитывает и отброшенные метки.
 Опция `cell_rule=:edge_cubic` у обоих правил сгущает узлы к границам
 ячейки для разрешения логарифмических особенностей. Базовое правило
 `:fejer2` оставляет исходные координаты. Правило `:resonance` после
@@ -210,8 +231,9 @@ end
 """
 function linked_modular_cell_integral(q,x;level::Int=4,guard_order::Int=8,
         check_pairs::Bool=false,accelerator::Symbol=:none,cell_rule::Symbol=:fejer2,
-        cell_moments::Bool=false,cell_support::Symbol=:none)
+        cell_moments::Bool=false,cell_support::Symbol=:none,cell_candidate_limit::Int=4096)
     _modular_validate_state(q,x)
-    plan = _modular_cell_admission(q,level,guard_order,cell_rule,cell_moments,cell_support)
+    plan = _modular_cell_admission(q,level,guard_order,cell_rule,cell_moments,cell_support;
+        cell_candidate_limit)
     return _modular_cell_finish(q,x,plan,check_pairs;accelerator)
 end

@@ -50,7 +50,7 @@ end
 
 """
     linked_modular_cell_plan(nz,ne,nk,pad,workers; level=4,guard_order=8,
-        cell_rule=:fejer2,cell_moments=false,cell_support=:none)
+        cell_rule=:fejer2,cell_moments=false,cell_support=:none,cell_candidate_limit=4096)
 
 Верхняя оценка дополнительной памяти и числа вещественных и комплексных
 фаз за один шаг адаптации. Включает прямой контроль, все зафиксированные
@@ -60,6 +60,9 @@ end
 `max_nodes` узлов. Правило `:resonance` использует два вложенных порядка
 на панелях и независимое разбиение Гаусса при `cell_moments=true`
 и уровне 5…8. Дополнительная память включает отбор по текущим дугам.
+`cell_candidate_limit` ограничивает число сохраняемых отметок на панелях.
+`candidate_capacity` учитывает также число возможных отметок на данных
+осях. Увеличение списка не меняет `max_nodes` и `max_real`.
 Для этих панелей `cell_support=:audit` резервирует также экстремумы
 спектра на фактических узлах. Число обращений остаётся прежним.
 При `cell_support=:refine` сохраняются также невзвешенные
@@ -67,9 +70,12 @@ end
 Изменение опоры не увеличивает число вызовов функции Грина.
 """
 function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order::Int=8,
-        cell_rule::Symbol=:fejer2,cell_moments::Bool=false,cell_support::Symbol=:none)
+        cell_rule::Symbol=:fejer2,cell_moments::Bool=false,cell_support::Symbol=:none,
+        cell_candidate_limit::Int=4096)
     cell_rule in (:fejer2,:edge_cubic,:resonance) || throw(ArgumentError("неизвестное правило фаз"))
     panels = cell_rule===:resonance
+    panels || cell_candidate_limit==4096 ||
+        throw(ArgumentError("изменять предел числа отметок можно только при cell_rule=:resonance"))
     !panels || (cell_moments && level>=5) ||
         throw(ArgumentError("панелям по резонансам нужны моменты и уровень от 5 до 8"))
     cell_support===:none || (cell_support in (:audit,:refine) && panels) ||
@@ -93,7 +99,7 @@ function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order:
         options = (;cell_moments,moment_bytes=Int(moments))
     end
     if panels
-        c = linked_modular_cell_candidates_plan(nz,ne,nk)
+        c = linked_modular_cell_candidates_plan(nz,ne,nk;cell_candidate_limit)
         extra += c.extra_bytes
         options = (;options...,candidate_capacity=c.capacity,candidate_bytes=c.extra_bytes)
     end
@@ -125,12 +131,12 @@ function linked_modular_cell_plan(nz,ne,nk,pad,workers;level::Int=4,guard_order:
 end
 
 function _modular_cell_admission(q,level,guard_order,cell_rule=:fejer2,cell_moments=false,
-        cell_support=:none)
+        cell_support=:none;cell_candidate_limit::Int=4096)
     q.dispersion===:causal && q.line.margin==0 && q.line.M==q.line.N==q.op.ne ||
         throw(ArgumentError("для адаптации нужна причинная дисперсия и общая сетка"))
     (;nz,ne,nk) = q.op
     plan = linked_modular_cell_plan(nz,ne,nk,q.pad,q.workers;
-        level,guard_order,cell_rule,cell_moments,cell_support)
+        level,guard_order,cell_rule,cell_moments,cell_support,cell_candidate_limit)
     bytes = big(q.storage.required_bytes)+plan.extra_bytes
     bytes<=q.max_bytes || throw(ArgumentError("адаптивные фазы требуют до $bytes байт"))
     return plan

@@ -7,14 +7,14 @@ function _modular_phase_transfers(q,s)
     (;op,model) = q
     (;nz,ne,nk) = op
     options = _modular_choice(model,nk).options
-    channels = [:LO,:acoustic]
+    channels = options.lo ? [:LO,:acoustic] : [:acoustic]
     model.impurity && push!(channels,:impurity)
     model.ifr && push!(channels,:IFR)
     model.alloy && push!(channels,:alloy)
-    op.channels==Tuple(channels)==Tuple(t.channel for t in op.terms) &&
+    s isa Int && s>0 && op.channels==Tuple(channels)==Tuple(t.channel for t in op.terms) &&
         op.covariance===:diagonal && op.la===model.la &&
         op.lo_groups==options.lo_groups && op.other_groups==options.other_groups &&
-        0<op.stride<ne && op.stride%s==0 ||
+        (options.lo ? 0<op.stride<ne && op.stride%s==0 : iszero(op.stride)) ||
         throw(ArgumentError("не совпали профиль фаз, каналы, группы колец или передача LO"))
     active = Int[]
     for t in op.terms
@@ -50,9 +50,9 @@ end
 function _modular_phase_start_axes(q)
     (;op,line,storage,units) = q
     (;nz,ne,nk) = op
-    hasproperty(q,:offgrid) && q.model.id in (:M3,:M4,:M5,:M6,:M7,:M8) &&
+    hasproperty(q,:offgrid) && _modular_diagonal_profile(q.model) &&
         line.backend===:band && q.dispersion===:causal && !iszero(line.shift) ||
-        throw(ArgumentError("нужны полевые подцентры M3…M8 с причинным продолжением и полосной БДД"))
+        throw(ArgumentError("нужны полевые подцентры M3…M8 или S с причинным продолжением и полосной БДД"))
     a = q.offgrid
     s = a.factor
     s isa Int && s in 3:2:15 && a.ne==ne÷s && ne%s==0 && -a.ne<a.shift<a.ne &&
@@ -131,7 +131,7 @@ end
 """
     linked_modular_phase_start(q,x;mode::Symbol)
 
-Подготовить независимое состояние для прямого полевого шага M3…M8
+Подготовить независимое состояние для прямого полевого шага БДД M3…M8 или S
 на подцентрах задачи `linked_modular_offgrid`. На входе полные свежие
 инжекции предка (z,z,E,k), его обновлённый U и прежний μ. Порядок
 подцентров и принадлежность исходных файлов проверяет вызывающая сторона.

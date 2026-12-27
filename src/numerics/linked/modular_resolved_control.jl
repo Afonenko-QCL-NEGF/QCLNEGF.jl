@@ -43,7 +43,7 @@ function _modular_resolved_control_axes(base,inherited,q)
         hasproperty(inherited,:offgrid) && !hasproperty(inherited,:la_sampling) &&
         hasproperty(q,:la_sampling) && q.la_sampling===:resolved &&
         _modular_la_profile(q.model) && base.model==inherited.model==q.model ||
-        throw(ArgumentError("нужны исходная, унаследованная и уточнённая задачи M5…M8"))
+        throw(ArgumentError("нужны исходная, унаследованная и уточнённая задачи БДД M5…M8 или S"))
     # Для вычисления двух опор по одному G всё, кроме ядра акустики
     # и вытекающего из него графа переходов, должно быть тем же самым.
     all(k->hasproperty(q,k) && q[k]===inherited[k],
@@ -108,10 +108,11 @@ function _modular_resolved_control_result(q,r)
         throw(DimensionMismatch("ожидались полные физические матрицы, токи и локальный баланс"))
     Base.require_one_based_indexing(data.G,data.L,data.P,data.face_current)
     all(A->all(isfinite,A),data) || throw(ArgumentError("неконечный отклик"))
+    _modular_s_sources(q,r.fresh)
     saved = _modular_compact(q,r.fresh)
     actual,channels = _modular_thermal_phase_sources(q,data.L,data.P;balances=true)
     _modular_phase_ratios(actual,saved,op.wk)
-    for name in (:LO,:acoustic)
+    for name in keys(channels)
         a,b = channels[name],r.channels[name]
         current = max(a.gain,a.loss)
         energy = current*(maximum(abs,op.en)+abs(q.line.voltage)/2)*q.units.energy_scale_eV
@@ -153,7 +154,7 @@ end
 """
     linked_modular_resolved_control(base,inherited,q,result;check_pairs=true)
 
-Сопоставить на M5…M8 две меры LA и два входа на подузлах. `base` —
+Сопоставить на БДД M5…M8 и S две меры LA и два входа на подузлах. `base` —
 задача на исходных центрах, `inherited` — `linked_modular_offgrid(base,s)`,
 `q` — результат `linked_modular_resolved_la(inherited,p;la_options)`.
 `result` должен быть полным шагом этой последней задачи.

@@ -38,7 +38,7 @@ function _modular_resolved_estimate(axis,old,storage,model,p,scales,options,work
         all(k->k in (:cutoff,:vertex,:order,:nangle,:phase_limit,:workers),keys(options)) &&
         get(options,:vertex,:cell)===:cell && order isa Int && 2<=order<=128 &&
         nangle isa Int && nangle>0 && limit isa Real && 0<limit<Inf ||
-        throw(ArgumentError("нужны M5…M8, общая температура и клеточная LA с исходной квадратурой"))
+        throw(ArgumentError("нужны БДД M5…M8 или S, общая температура и клеточная LA с исходной квадратурой"))
     cutoff = get(options,:cutoff,19u"meV")
     coarse = _la_parameters(p,scales,old.step,cutoff)
     fine = _la_parameters(p,scales,axis.step,cutoff)
@@ -57,11 +57,12 @@ end
 """
 function linked_modular_resolved_la_plan(plan,model,p,scales,grids;
         la_options::NamedTuple,workers::Int=1,max_bytes::Int)
-    hasproperty(plan,:offgrid) && !hasproperty(plan,:la_sampling) ||
-        throw(ArgumentError("нужен исходный план подцентров"))
+    hasproperty(plan,:offgrid) && !hasproperty(plan,:la_sampling) && _modular_la_profile(model) ||
+        throw(ArgumentError("нужен исходный план подцентров БДД M5…M8 или S"))
     old = plan.offgrid
     (;nz,nk,step,shift,periods) = plan
-    h,_ = _thermal_spacing(grids.ε,N.scaled_value(p.ħωᴸᴼ,scales,:energy))
+    phonon = model.lo===:off ? nothing : N.scaled_value(p.ħωᴸᴼ,scales,:energy)
+    h,_ = _modular_spacing(grids.ε,phonon)
     old.ne==length(grids.ε) && nz==length(grids.x) && nk==length(grids.κ)==length(grids.wᵏ) &&
         h==old.step && -old.ne<old.shift<old.ne && shift==big(old.shift)*old.factor &&
         plan.voltage==shift*step && plan.modes==0 && isodd(periods) && periods>=3 &&
@@ -147,7 +148,7 @@ end
 """
     linked_modular_resolved_la(q,p;la_options)
 
-Собрать неупругую LA на шаге электрона `h/s` для M5…M8 при `s=3` или `5`.
+Собрать неупругую LA на шаге электрона `h/s` для БДД M5…M8 и S при `s=3` или `5`.
 Входная `q` получена через `linked_modular_offgrid` с передачами LA на `s*m`
 ячеек. До замены проверяются исходная мера, физические грани, веса Бозе
 и кинематические нули раздельных колец. На новой сетке пересчитываются

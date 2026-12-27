@@ -128,7 +128,7 @@ end
 """
     linked_modular_step(problem, used; audit=true, check_pairs=false,
         quadrature=:centres,cell_level=4,guard_order=8,accelerator=:none,cell_rule=:fejer2,
-        cell_moments=false,cell_support=:none,
+        cell_moments=false,cell_support=:none,cell_candidate_limit=4096,
         radial_rule=:original,radial_order=8,radial_nodes=256,radial_rank=256,radial_inertia=false)
 
 Одна прямая подстановка. Обе инжекции из `used` участвуют независимо.
@@ -145,9 +145,11 @@ end
 function linked_modular_step(q,used;audit::Bool=true,check_pairs::Bool=false,
         quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,accelerator::Symbol=:none,
         cell_rule::Symbol=:fejer2,cell_moments::Bool=false,cell_support::Symbol=:none,
+        cell_candidate_limit::Int=4096,
         radial_rule::Symbol=:original,
         radial_order::Int=8,radial_nodes::Int=256,radial_rank::Int=256,radial_inertia::Bool=false)
-    plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule,cell_moments,cell_support)
+    plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule,cell_moments,
+        cell_support;cell_candidate_limit)
     radial = _modular_radial_selection(q,radial_rule,radial_order,radial_nodes,radial_rank,plan,accelerator,radial_inertia)
     !isnothing(radial) && return _modular_radial_quadrature(q,used,radial;check_pairs)
     if !isnothing(plan)
@@ -164,6 +166,7 @@ end
 function _modular_complete_step(q,used,data;audit::Bool=true,check_pairs::Bool=false)
     (;op,line,units,el,workers) = q
     terms = linked_modular_scatter(op,data.L,data.P;workers)
+    _modular_s_sources(q,terms)
     profile = _modular_charge(q,data.L)
     U,gauss = _field_poisson(el,used.U,units.target_dimless,profile)
     fresh = (;terms.n,terms.p,U,used.mu)

@@ -218,7 +218,7 @@ end
         check_pairs=false,observe=identity,save_step=nothing,accelerator=:none,anderson=:fixed,
         save_history=nothing,resume_history=nothing,newton_acceptance=:raw,
         quadrature=:centres,cell_level=4,guard_order=8,cell_rule=:fejer2,cell_moments=false,
-        cell_support=:none,
+        cell_support=:none,cell_candidate_limit=4096,
         radial_rule=:original,radial_order=8,radial_nodes=256,radial_rank=256,radial_inertia=false)
 
 Подготовка с последующими полностью свободными подстановками.
@@ -227,7 +227,7 @@ end
 ширине. `:transfer` при нехватке теплового направления дополнительно
 переносит долю остальных незанятых источников. Параметр `extension`
 показывает эту долю даже при неудачном начальном приближении.
-`:transfer_newton` доступен для M5…M8 с `accelerator=:diagonal`,
+`:transfer_newton` доступен для БДД M5…M8 и S0…S5 с `accelerator=:diagonal`,
 ненулевым полем и одной связной группой. Начальные n и p должны
 быть неотрицательны и обе иметь ненулевую массу. Первые 224 шага
 или весь меньший бюджет отданы `:transfer`. При `newton_acceptance=:raw`
@@ -264,7 +264,7 @@ end
 При `accelerator=:diagonal` подготовка в координатах с диагональными
 источниками решает только требуемые диагонали L,P. Для M9 и M10
 `accelerator=:block` использует два блочных прохода и свёртку по
-пространственным парам с полной ковариацией. Для Ванье в E0, M1, M2
+пространственным парам с полной ковариацией. Для Ванье в E0, M1, M2 и S0…S3
 `accelerator=:wannier` исключает повторное обращение для кинетик
 при их построении из положительных амплитуд. Каждый свободный
 шаг выполняется на полной цепи с исходными допусками и всеми токами.
@@ -287,6 +287,8 @@ end
 Якобиан на сетке центров для адаптивной подстановки не используется.
 При `cell_moments=true` каждый уровень учитывает M₁ и M₂, с проверкой
 обеих кинетик и риска потери массы около граней энергетических ячеек.
+`cell_candidate_limit` задаёт один предел списка для подготовки и свободных
+шагов на панелях `:resonance`. Список обновляется на каждом входе.
 На панелях `cell_rule=:resonance` опция `cell_support=:audit` проверяет
 достижимость массы на каждой новой паре инжекций и потенциале. В журнале
 сохраняется сводка, в свободном ответе также массивы экстремумов.
@@ -305,6 +307,7 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
         newton_acceptance::Symbol=:raw,
         quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,
         cell_rule::Symbol=:fejer2,cell_moments::Bool=false,cell_support::Symbol=:none,
+        cell_candidate_limit::Int=4096,
         radial_rule::Symbol=:original,
         radial_order::Int=8,radial_nodes::Int=256,radial_rank::Int=256,radial_inertia::Bool=false)
     prepare in (:none,:thermal,:damped,:charge,:transfer,:transfer_newton) &&
@@ -320,7 +323,8 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     newton_acceptance===:raw || (newton_acceptance===:direct && use_newton &&
         check_pairs && free==8 && _MODULAR_TRANSFER_WARMUP<steps<=1042 && anderson===:fixed) ||
         throw(ArgumentError("неверный план прямой проверки Ньютона"))
-    plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule,cell_moments,cell_support)
+    plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule,cell_moments,
+        cell_support;cell_candidate_limit)
     radial = _modular_radial_selection(q,radial_rule,radial_order,radial_nodes,radial_rank,plan,accelerator,radial_inertia)
     joint = _modular_history_admission(q,steps,anderson,plan,radial)
     previous = 0
@@ -365,7 +369,7 @@ function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free:
     tail = 0
     for i in 1:free
         result = linked_modular_step(q,x;check_pairs,quadrature,cell_level,guard_order,cell_rule,cell_moments,
-            cell_support,
+            cell_support,cell_candidate_limit,
             radial_rule,radial_order,radial_nodes,radial_rank,radial_inertia,
             accelerator=isnothing(plan) ? :none : accelerator)
         if i==1 && newton_acceptance===:direct

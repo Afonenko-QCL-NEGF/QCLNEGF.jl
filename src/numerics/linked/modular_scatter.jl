@@ -76,6 +76,15 @@ struct LinkedModularKernels
     terms::Vector{_ModularTerm}
 end
 
+# При отключённой LO проверяем только равномерность оси. Шаг проверки
+# не должен превращаться в фиктивный сдвиг на одну ячейку.
+function _modular_spacing(en,phonon)
+    !isnothing(phonon) && return _thermal_spacing(en,phonon)
+    length(en)>=2 || throw(ArgumentError("нужны хотя бы два узла энергии"))
+    step,_ = _thermal_spacing(en,(last(en)-first(en))/(length(en)-1))
+    return step,0
+end
+
 function _modular_axes(x,widths,radii,en,wk,kT,phonon)
     nz,nk,ne = length(x),length(wk),length(en)
     nz==length(widths)>0 && nk==length(radii)>0 && ne>=2 ||
@@ -84,11 +93,10 @@ function _modular_axes(x,widths,radii,en,wk,kT,phonon)
         all(t->isfinite(t) && t>=0,radii) && all(i->radii[i]>radii[i-1],2:nk) &&
         all(t->isfinite(t) && t>0,wk) && isfinite(sum(wk)) && isfinite(kT) && kT>0 ||
         throw(ArgumentError("неверная мера ячеек, колец или температура"))
-    # Без LO проверяем только равномерность, даже если окно уже энергии LO.
-    step,n = _thermal_spacing(en,isnothing(phonon) ? (last(en)-first(en))/(ne-1) : phonon)
+    step,stride = _modular_spacing(en,phonon)
     return (;nz,nk,ne,x=collect(Float64,x),widths=collect(Float64,widths),
         radii=collect(Float64,radii),en=collect(Float64,en),wk=collect(Float64,wk),
-        kT=Float64(kT),step=Float64(step),stride=isnothing(phonon) ? 0 : n)
+        kT=Float64(kT),step=Float64(step),stride)
 end
 
 function _modular_modes(axes,lo,la,impurity,alloy,ifr,covariance,lo_groups,other_groups)

@@ -19,7 +19,7 @@ _ModularWFastProblem(q,separate) = _ModularWFastProblem(q.model,q.op,q.line,q.el
 """
     _modular_wfast_problem(q)
 
-Пробный путь подготовки E0 в раме Ванье, M1 и M2. Передавать результат
+Пробный путь подготовки E0, M1, M2 и S0…S3 в раме Ванье. Передавать результат
 в `_modular_prepare` с полным состоянием. Для свободного шага и всех
 измерений оставлять исходную q. Используется тот же полный бюджет
 полосного пути. Выбранное обращение требуется лишь для Gᴿ, поскольку
@@ -29,7 +29,7 @@ _ModularWFastProblem(q,separate) = _ModularWFastProblem(q.model,q.op,q.line,q.el
 function _modular_wfast_problem(q)
     (;model,op,line) = q
     modes = _modular_choice(model,op.nk).modes
-    model.id in (:E0,:M1,:M2) && modes in (5,8) && op.covariance===:diagonal &&
+    modes in (5,8) && op.covariance===:diagonal &&
         all(t->isnothing(t.probes) && size(t.covariance,2)==1,op.terms) ||
         throw(ArgumentError("нужны W5 или W8 и диагональные физические ядра"))
     line.backend===:band && iszero(line.margin) && line.M==line.N==op.ne &&

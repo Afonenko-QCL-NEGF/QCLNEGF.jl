@@ -3,9 +3,9 @@
 function _modular_subcell_axes(base,q)
     !hasproperty(base,:offgrid) && hasproperty(q,:offgrid) &&
         !hasproperty(base,:la_sampling) && !hasproperty(q,:la_sampling) &&
-        !hasproperty(q,:block) && q.model==base.model && q.model.id in (:M3,:M4,:M5,:M6,:M7,:M8) &&
+        !hasproperty(q,:block) && q.model==base.model && _modular_diagonal_profile(q.model) &&
         base.storage.history==q.storage.history==0 && q.workers==base.workers ||
-        throw(ArgumentError("нужны исходная БДД M3…M8 и её подцентры с прежней LA без истории"))
+        throw(ArgumentError("нужны исходная БДД M3…M8 или S и её подцентры с прежней LA без истории"))
     s = q.offgrid.factor
     s isa Int && s in (3,5) || throw(ArgumentError("ожидались 3 или 5 подцентров"))
     _modular_resolved_axis(base)
@@ -28,7 +28,7 @@ function _modular_subcell_axes(base,q)
     return nothing
 end
 
-function _modular_subcell_measure(q,c)
+function _modular_subcell_measure(q,c;cell_candidate_limit::Int=4096)
     c isa NamedTuple && all(k->hasproperty(c,k),(:info,:direct,:low,:high)) ||
         throw(ArgumentError("нужны две дуги и прямой шаг по подцентрам"))
     w = c.info
@@ -45,7 +45,12 @@ function _modular_subcell_measure(q,c)
     # достигнутый уровень, запрошенный максимум проверен при входе в шаг.
     rule = hasproperty(w,:panels) ? :resonance : :fejer2
     support = hasproperty(w,:refinement) ? :refine : hasproperty(w,:support) ? :audit : :none
-    plan = _modular_cell_admission(q,w.level,w.guard.points÷6,rule,hasproperty(c,:moments),support)
+    plan = _modular_cell_admission(q,w.level,w.guard.points÷6,rule,hasproperty(c,:moments),support;
+        cell_candidate_limit)
+    if rule===:resonance
+        candidates = hasproperty(c,:pilot) ? c.pilot.candidates : nothing
+        _modular_candidate_record(w.panels.summary,plan.candidate_capacity,candidates;op=q.op)
+    end
     _modular_cell_rule(w.nodes,w.weights)
     1<length(w.nodes)==length(w.rows)<=plan.max_nodes && length(w.rows)<=w.count<=plan.max_real &&
         all(i->w.nodes[i]==w.rows[i].phase && w.weights[i]==w.rows[i].weight,eachindex(w.rows)) ||
@@ -62,11 +67,11 @@ end
 
 # Оси и цена адаптивной части не зависят от того, на каком шаге собрана
 # акустика. Согласованность самих ядер проверяет выбранный контроль LA.
-function _modular_subcell_admit(base,inherited,result,check_pairs)
+function _modular_subcell_admit(base,inherited,result,check_pairs;cell_candidate_limit::Int=4096)
     check_pairs && result isa NamedTuple && hasproperty(result,:cells) ||
         throw(ArgumentError("нужен адаптивный шаг с проверкой встречных пар"))
     _modular_subcell_axes(base,inherited)
-    return _modular_subcell_measure(inherited,result.cells)
+    return _modular_subcell_measure(inherited,result.cells;cell_candidate_limit)
 end
 
 function _modular_subcell_pair(q,result)
@@ -111,11 +116,12 @@ function _modular_subcell_within(q,result)
 end
 
 """
-    linked_modular_subcell_control(base,q,result;check_pairs=true)
+    linked_modular_subcell_control(base,q,result;check_pairs=true,cell_candidate_limit=4096)
 
-Сопоставить на БДД M3…M8 перенос в 3 или 5 подцентров и интегрирование
+Сопоставить на БДД M3…M8 или S перенос в 3 или 5 подцентров и интегрирование
 внутри каждой подъячейки. Нужен полный шаг с `quadrature=:adaptive` и
-проверкой встречных пар на `q=linked_modular_offgrid(base,s)`.
+проверкой встречных пар на `q=linked_modular_offgrid(base,s)`. Для правила
+`:resonance` передайте тот же `cell_candidate_limit`, что и в шаге.
 
 В `info` прежние `integral`, `sources` и `dispersion` относятся к прямым
 центрам `result.cells.direct`. Переход `within` идёт от этих же центров
@@ -126,8 +132,9 @@ end
 в `result.cells.info.energy`. При нуле поля заполнение внутри подъячейки
 постоянно, проверка КМС на каждой физической энергии требуется отдельно.
 """
-function linked_modular_subcell_control(base,q,result;check_pairs::Bool=true)
-    _modular_subcell_admit(base,q,result,check_pairs)
+function linked_modular_subcell_control(base,q,result;check_pairs::Bool=true,
+        cell_candidate_limit::Int=4096)
+    _modular_subcell_admit(base,q,result,check_pairs;cell_candidate_limit)
     _modular_subcell_pair(q,result)
     _modular_resolved_control_result(q,result.cells.direct)
     within = _modular_subcell_within(q,result)

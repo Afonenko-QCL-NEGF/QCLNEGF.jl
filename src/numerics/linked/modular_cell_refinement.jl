@@ -2,6 +2,7 @@
 # входу U,n,p. При изменении входа ни метки, ни оценки не переносятся.
 function _modular_cell_refine(q,x,plan,control,selection,compact;first,short,cache)
     p,candidates = selection.initial,selection.candidates
+    _modular_candidate_record(selection.panels.summary,plan.candidate_capacity,candidates;op=q.op)
     length(p.low.nodes)<=plan.pilot_nodes || error("превышен размер пробной опоры")
     values = _modular_cell_pilot(q,x,p.low,compact;first,short,cache)
     stats = linked_modular_cell_limits(control.low,control.high,control.guard.scale,p,values)

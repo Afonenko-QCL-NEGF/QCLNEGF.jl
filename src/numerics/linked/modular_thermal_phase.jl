@@ -5,12 +5,12 @@ export linked_modular_thermal_phase
 function _modular_thermal_phase_axes(q)
     (;op,line,storage,units) = q
     (;nz,ne,nk) = op
-    hasproperty(q,:offgrid) && q.model.id in (:M3,:M4,:M5,:M6,:M7,:M8) &&
+    hasproperty(q,:offgrid) && _modular_diagonal_profile(q.model) &&
         q.dispersion===:causal && line.backend===:band &&
         line.shift==line.voltage==line.margin==q.pad==0 && line.h>=1 &&
         line.N==line.M==line.d==ne && line.nz==nz && line.nk==nk &&
         line.counts==[1] && length(line.spaces)==1 ||
-        throw(ArgumentError("нужны подцентры M3…M8 при нуле поля на полосной БДД"))
+        throw(ArgumentError("нужны подцентры M3…M8 или S при нуле поля на полосной БДД"))
     a = q.offgrid
     s = a.factor
     s isa Int && s in 3:2:15 && a.shift==a.pad==0 && a.ne==a.classes==ne÷s &&
@@ -107,7 +107,7 @@ function _modular_thermal_phase_split!(X,G,occupation,wk,compare)
     return sqrt(d/max(a,b,floatmin(Float64)))
 end
 
-# Для M3…M8 при диагональных ядрах нужны только диагональные элементы
+# Для БДД M3…M8 и S при диагональных ядрах нужны только диагональные элементы
 # проверенных полных кинетик. Каналы складываются в том же порядке, что
 # и в обычном шаге. Для LO и LA дополнительно считаем встречные потоки
 # по исходным парам, до вычитания почти одинаковых чисел.
@@ -128,14 +128,16 @@ function _modular_thermal_phase_sources(q,A,B;balances)
         all(isfinite,pairs) || throw(ArgumentError("неконечный обмен по парам $(t.channel)"))
         return (;direct...,pairs)
     end
-    LO = add!(op.terms[1])
-    acoustic = add!(op.terms[2])
-    for j in 3:length(op.terms)
-        add!(op.terms[j])
+    LO = acoustic = nothing
+    for t in op.terms
+        record = add!(t)
+        t.channel===:LO && (LO=record)
+        t.channel===:acoustic && (acoustic=record)
     end
     all(isfinite,total.n) && all(isfinite,total.p) ||
         throw(ArgumentError("неконечное рассеяние в контроле фаз"))
-    return total,(;LO,acoustic)
+    channels = :LO in op.channels ? (;LO,acoustic) : (;acoustic)
+    return total,channels
 end
 
 # KMS использует тот же масштаб max(1,‖Γ‖) на каждом (E,k), что
@@ -185,7 +187,7 @@ end
 """
     linked_modular_thermal_phase(q,r)
 
-Контроль KMS при нуле поля для `linked_modular_offgrid` на M3…M8.
+Контроль KMS при нуле поля для `linked_modular_offgrid` на БДД M3…M8 и S.
 Достаточно `r=(;used,fresh,data=(;G,L,P))` от одного полного шага.
 Читающая сторона сверяет родителя, оси, Γ, U и происхождение G.
 Здесь нет нового решения Дайсона, Пуассона или уравнения на μ.
@@ -193,7 +195,7 @@ end
 Для одного A = i(G−G†) сравниваются `actual` с f(E) каждого подузла
 и `centre` с f исходного центра. В обоих случаях L = fA, P = (1−f)A.
 Заново считаются обе свежие инжекции из этих кинетик, число и профиль
-в долях N₀, баланс LO и LA в А/см² и Вт/см². Знак `difference`
+в долях N₀, баланс активных LO и LA в А/см² и Вт/см². Знак `difference`
 для числа и профиля — actual минус centre. Для L,P и свежих n,p,n+p
 возвращаются относительные нормы Фробениуса с весами колец.
 `check` сопоставляет actual с сохранённым шагом и показывает его

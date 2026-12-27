@@ -4,20 +4,25 @@ const _ModularCellCandidate = NamedTuple{(:phase,:spread,:score,:e,:k,:kind),
     Tuple{Float64,Float64,Float64,Int,Int,Symbol}}
 
 """
-    linked_modular_cell_candidates_plan(nz,ne,nk)
+    linked_modular_cell_candidates_plan(nz,ne,nk;cell_candidate_limit=4096)
 
 Лимит списка опасных фаз и дополнительная рабочая память в байтах.
 Две полные дуги уже хранятся у вызывающего кода. Последовательно
 разбираем одну пару (ячейка, кольцо), включая эрмитову задачу размера
 2nz. В списке до трёх отметок на направление и двух краевых на пару.
-В бюджет входят двойной буфер списка, сортировка и сводка.
+Положительный `cell_candidate_limit` ограничивает число сохранённых
+отметок сверху. Реальная ёмкость `C = min(cell_candidate_limit,(3nz+2)*ne*nk)`.
+В бюджет входят двойной буфер списка, сортировка и сводка. Для N отметок
+отсечка требует O(N log(C+1)) сравнений и O(C) дополнительного хранения.
 """
-function linked_modular_cell_candidates_plan(nz::Integer,ne::Integer,nk::Integer)
+function linked_modular_cell_candidates_plan(nz::Integer,ne::Integer,nk::Integer;
+        cell_candidate_limit::Int=4096)
     all(a->!(a isa Bool) && a>0,(nz,ne,nk)) ||
         throw(ArgumentError("неверные размеры отбора фаз ячеек"))
+    cell_candidate_limit>0 || throw(ArgumentError("нужен положительный предел числа отметок"))
     z = big(nz)
     count = (3z+2)*ne*nk
-    capacity = min(4096,count)
+    capacity = min(big(cell_candidate_limit),count)
     extra = 2^20 + 16*(64z^2+512z) + 1024capacity
     max(count,extra,16z^2*ne*nk)<=typemax(Int) ||
         throw(ArgumentError("переполнение бюджета отбора фаз ячеек"))
@@ -25,6 +30,37 @@ function linked_modular_cell_candidates_plan(nz::Integer,ne::Integer,nk::Integer
 end
 
 _modular_candidate_key(c) = (-c.score,c.phase,c.spread,c.e,c.k,c.kind)
+
+# В кратком журнале видна только вершина списка. Для пилота есть
+# возможность дополнительно сверить длину и порядок всех сохранённых меток.
+function _modular_candidate_record(summary,capacity,candidates=nothing;op=nothing)
+    capacity isa Int && capacity>0 && summary isa NamedTuple &&
+        all(k->get(summary,k,nothing) isa Int,(:count,:retained,:dropped,:status)) &&
+        0<=summary.retained==min(summary.count,capacity) &&
+        summary.dropped==summary.count-summary.retained &&
+        0<=summary.status<32 && iszero(summary.status & 8)==iszero(summary.dropped) &&
+        get(summary,:top,nothing) isa AbstractVector &&
+        length(summary.top)==min(8,summary.retained) ||
+        throw(ArgumentError("число сохранённых и отброшенных отметок не совпало с планом"))
+    if !isnothing(op)
+        cells = big(op.ne)*op.nk
+        get(summary,:cells,nothing)==cells && max(summary.count,capacity)<=(3big(op.nz)+2)*cells ||
+            throw(ArgumentError("число отметок несовместимо с осями"))
+    end
+    points = isnothing(candidates) ? summary.top : candidates
+    points isa AbstractVector && firstindex(points)==1 &&
+        all(c->c isa _ModularCellCandidate && -.5<c.phase<.5 && 0<c.spread<=.5 &&
+            0<c.score<Inf && c.e>=1 && c.k>=1 && c.kind in (:line,:split,:edge) &&
+            (isnothing(op) || (c.e<=op.ne && c.k<=op.nk)),points) &&
+        issorted(points;by=_modular_candidate_key) ||
+        throw(ArgumentError("неверные отметки или порядок отбора"))
+    get(summary,:score_max,nothing)==(isempty(points) ? 0. : first(points).score) ||
+        throw(ArgumentError("не совпала максимальная оценка отбора"))
+    isnothing(candidates) || (length(points)==summary.retained &&
+        summary.top==view(points,1:length(summary.top))) ||
+        throw(ArgumentError("список пилота расходится со сводкой отбора"))
+    return nothing
+end
 
 # В фазе φ=t/2 оба конца открыты. В частности, масса ровно на грани
 # не должна порождать запрос G на соседнем торце или в самом полюсе.
@@ -150,7 +186,7 @@ function _modular_candidate_limit!(out,capacity)
 end
 
 """
-    _modular_cell_candidates(q,control)
+    _modular_cell_candidates(q,control;cell_candidate_limit=4096)
 
 Отбор для общей сетки фаз φ=(E−Eᵢ)/ΔE по полным матричным моментам
 двух дуг текущего входа. На следующем входе отбор выполняется заново.
@@ -163,18 +199,23 @@ end
 линии на вещественной оси или полноту списка.
 
 В summary поля count, score_sum, score_max учитывают все отметки до
-отсечки, top содержит первые восемь. excluded_mass суммирует малые
+отсечки, top содержит до восьми первых сохранённых. excluded_mass суммирует малые
 положительные собственные значения M₀ без деления на ‖Π‖. Биты status
 обозначают недопустимые старшие дуги (1), неоднозначные направления
 (2), краевой риск (4), превышение ёмкости (8) и расхождение дуг по
 любой матрице больше 10⁻⁵‖Π‖ (16). invalid, ambiguous, edge считают
 пары (ячейка, кольцо). Независимые проверки интеграла остаются нужны.
 """
-function _modular_cell_candidates(q,control)
+function _modular_cell_candidates(q,control;cell_candidate_limit::Int=4096)
     (;nz,ne,nk,step) = q.op
     (;low,high,guard) = control
     scale = guard.scale
-    (;capacity) = linked_modular_cell_candidates_plan(nz,ne,nk)
+    (;capacity,extra_bytes) = linked_modular_cell_candidates_plan(nz,ne,nk;cell_candidate_limit)
+    if hasproperty(q,:max_bytes)
+        used = hasproperty(q,:storage) ? q.storage.required_bytes : 0
+        big(used)+extra_bytes<=q.max_bytes ||
+            throw(ArgumentError("недостаточно памяти для отбора $capacity отметок"))
+    end
     0<scale<Inf && 0<step<Inf ||
         throw(ArgumentError("нужны положительные норма проектора и шаг ячейки"))
     shape = (nz,nz,ne,nk)

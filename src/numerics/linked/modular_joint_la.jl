@@ -33,12 +33,12 @@ function linked_modular_joint_plan(plan;max_bytes::Int=typemax(Int))
     return (;version=1,extra_bytes=Int(extra))
 end
 
-function _modular_joint_admit(base,inherited,q,result,check_pairs)
+function _modular_joint_admit(base,inherited,q,result,check_pairs;cell_candidate_limit::Int=4096)
     _modular_la_profile(q.model) && get(q,:la_sampling,nothing)===:resolved &&
         hasproperty(q,:la_plan) && !hasproperty(q,:block) &&
         q.storage==inherited.storage && q.max_bytes==inherited.max_bytes ||
-        throw(ArgumentError("нужны согласованные унаследованная и уточнённая LA на M5…M8"))
-    cell = _modular_subcell_admit(base,inherited,result,check_pairs)
+        throw(ArgumentError("нужны согласованные унаследованная и уточнённая LA на БДД M5…M8 или S"))
+    cell = _modular_subcell_admit(base,inherited,result,check_pairs;cell_candidate_limit)
     # Память подцентров уже учтена в storage. Прямой вызов
     # Solver учитывает только рабочие данные. Журналы добавляет Runner.
     (;nz,ne,nk,step) = inherited.op
@@ -48,13 +48,14 @@ function _modular_joint_admit(base,inherited,q,result,check_pairs)
 end
 
 """
-    linked_modular_joint_control(base,inherited,q,result;check_pairs=true)
+    linked_modular_joint_control(base,inherited,q,result;check_pairs=true,cell_candidate_limit=4096)
 
 Сопоставить меру LA и интегрирование внутри каждой из 3 или 5 подъячеек
-на одном полном входе M5…M8. `inherited` сохраняет старые передачи в
+на одном полном входе БДД M5…M8 или S. `inherited` сохраняет старые передачи в
 единицах нового шага. В `q=linked_modular_resolved_la(inherited,p;la_options)`
 частоты и кинематические маски LA заново разрешены на этой же оси.
 Нужен шаг `result` при `quadrature=:adaptive` и `check_pairs=true`.
+Для `:resonance` передайте тот же `cell_candidate_limit`, что и в шаге.
 
 Все сравнения `linked_modular_resolved_control` относятся к прямым центрам
 `result.cells.direct`. Опора `held` использует средние G,L,P из `result`
@@ -70,8 +71,9 @@ end
 При нуле внутри подъячейки n,p постоянны. Проверка теплового заполнения
 на действительной энергии и следующая подстановка проводятся отдельно.
 """
-function linked_modular_joint_control(base,inherited,q,result;check_pairs::Bool=true)
-    _modular_joint_admit(base,inherited,q,result,check_pairs)
+function linked_modular_joint_control(base,inherited,q,result;check_pairs::Bool=true,
+        cell_candidate_limit::Int=4096)
+    _modular_joint_admit(base,inherited,q,result,check_pairs;cell_candidate_limit)
     _modular_subcell_pair(inherited,result)
     old = linked_modular_resolved_control(base,inherited,q,result.cells.direct;check_pairs)
     within = _modular_subcell_within(q,result)

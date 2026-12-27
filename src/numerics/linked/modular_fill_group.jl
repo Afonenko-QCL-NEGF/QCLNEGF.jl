@@ -10,7 +10,7 @@ export linked_modular_fill_group, linked_modular_fill_group_bytes
 """
 function linked_modular_fill_group_bytes(nz::Int,ne::Int,nk::Int)
     state = _modular_fill_start_bytes(nz,ne,nk)
-    # У M3…M8 не более ne оболочек LA, по одной у остальных каналов.
+    # У M3…M8 и S не более ne оболочек LA, по одной у остальных каналов.
     # Лес содержит ne*nk индексов, каждый вектор групп не длиннее ne.
     bytes = state+8big(ne)*(4big(nz)*nk+nk+96)+1024
     bytes<=typemax(Int) || throw(ArgumentError("переполнение плана группового старта"))
@@ -20,12 +20,11 @@ end
 function _modular_fill_group_labels(q,a,b)
     (;op,line,units) = q
     (;grids,profiles) = q.el
-    q.model.id in (:M3,:M4,:M5,:M6,:M7,:M8) &&
-        q.model==linked_modular_model(q.model.id) &&
+    _modular_diagonal_profile(q.model) &&
         q.dispersion===:causal && q.pad==line.h*abs(line.shift) &&
         all(x->isfinite(x) && x>0,units) && all(x->isfinite(x) && x>0,op.wk) &&
         isapprox(dot(grids.wˣ,profiles.Nᴰ),units.target_dimless;rtol=128eps(Float64)*op.nz) ||
-        throw(ArgumentError("нужны M3…M8, причинная полоса и исходная мера заряда"))
+        throw(ArgumentError("нужны БДД M3…M8 или S, причинная полоса и исходная мера заряда"))
     if iszero(line.shift)
         # У общего полевого старта нуль запрещён. Здесь он нужен для
         # независимой проверки возмущения готового теплового состояния.
@@ -139,7 +138,7 @@ end
 """
     linked_modular_fill_group(q,x; a::Int,b::Int,sign::Int,fraction::Float64=0.01)
 
-Один из двух стартов на графе фактических переходов M3…M8 в координатной
+Один из двух стартов на графе фактических переходов M3…M8 или S в координатной
 полосной БДД. `a,b` — разные компоненты от 1, `sign` равен +1, −1 или 0.
 В поле сначала одна общая коррекция числа при неизменных Γ,U. При нуле
 используется уже нормированная опора без этой коррекции. Знак 0 возвращает
