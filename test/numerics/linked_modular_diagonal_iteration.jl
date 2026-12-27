@@ -3,17 +3,25 @@ include("../support/common.jl")
 import QCLNEGF.LinkedTransport as LT
 include("../support/bdd_joint.jl")
 
-function fixture(shift;depth=0,id=:M5,backend=:band)
+function fixture(shift;depth=0,id=:M5,backend=:band,target=nothing)
     (;phys,n,s,g,profiles) = joint_grid()
+    if !isnothing(target)
+        # Тестовая трёхслойная структура. Меняем одновременно источник
+        # Пуассона и требуемое число, как в linked_modular_preparation.
+        donor = target/(phys.f_ion*s.L₀_m^2)*u"m^-2"
+        phys = PhysicalParameters((k===:N_dop²ᴰ ? donor : getproperty(phys,k)
+            for k in fieldnames(PhysicalParameters))...)
+        profiles = build_profiles(phys,n,s,g)
+    end
     model = LT.linked_modular_model(id;representation=id===:E0 ? :bdd_coordinates : nothing)
     return LT.linked_modular_problem(phys,n,s,g,profiles,model;
         shift,periods=3,workers=2,max_bytes=2^26,history=depth,backend,
         la_options=(;cutoff=3.5u"meV",order=20,phase_limit=6.,nangle=8))
 end
 
-function compare(q,x,mode)
+function compare(q,x,mode;steps_count=3)
     initial = deepcopy(x)
-    opts = (;prepare=mode,steps=3,free=2,blend=.55,check_pairs=true)
+    opts = (;prepare=mode,steps=steps_count,free=2,blend=.55,check_pairs=true)
     full = LT.linked_modular_iterate(q,x;opts...)
     steps = NamedTuple[]
     cp = LT.linked_modular_iterate(q,x;opts...,accelerator=:diagonal,
@@ -53,7 +61,35 @@ end
         for shift in (-3,3)
             f = fixture(shift;depth=d,id=model)
             compare(f,z.result.fresh,:damped)
-            compare(f,z.result.fresh,:transfer)
+            if model===:M3 && shift==-3
+                # 9346. В узком окне для прямой ветви уже не хватает
+                # всей массы спектра. Оба алгоритма должны отказать.
+                for accelerator in (:none,:diagonal)
+                    err = try
+                        LT.linked_modular_iterate(f,z.result.fresh;accelerator,
+                            prepare=:transfer,steps=3,free=2,blend=.55)
+                        nothing
+                    catch e
+                        e
+                    end
+                    @test err isa ArgumentError
+                    @test occursin("полного спектра недостаточно",sprint(showerror,err))
+                end
+            end
+        end
+    end
+end
+@testset "Перенос при известной ёмкости спектра в M5" begin
+    for shift in (-3,3)
+        q = fixture(shift)
+        x = LT.linked_modular_seed(q;width=.04)
+        raw = LT._modular_response(q,x)
+        N = sum(LT._modular_charge(q,raw.L))*q.units.target_dimless
+        H = sum(LT._modular_charge(q,raw.P))*q.units.target_dimless
+        for target in (.9N,N+.2H)
+            f = fixture(shift;target,depth=2)
+            cp = compare(f,x,:transfer;steps_count=1)
+            @test first(cp.preparation).metrics.after≈1. atol=1e-10
         end
     end
 end
