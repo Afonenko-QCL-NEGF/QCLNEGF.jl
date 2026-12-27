@@ -42,6 +42,21 @@ import QCLNEGF.LinkedTransport as LT
         @test iszero(h0[:,:,e,k]-h0[:,:,e,k]')
     end
     @test h0==LT._contour_regular(G,μ,ω,moment,complex.(axis))
+    # В нуле с действительной рамой регулярное слагаемое не должно
+    # вносить мнимую часть при переходе к пространственным координатам.
+    sample(A) = (;G=A,mu=μ,omega=ω,moment)
+    noise = copy(G[:,:,:,2:2])
+    noise[1,2,1,1] += 1.e-14
+    prior = LT._contour_regular(noise,μ,ω,moment,axis)
+    @test 0 < maximum(abs,imag.(prior)) < 1.e-12
+    clean = LT._field_zero_regular(sample(noise),axis)
+    @test clean==real.(prior)
+    @test all(isreal,clean)
+    @test all(e->issymmetric(clean[:,:,e,1]),eachindex(axis))
+    @test_throws ArgumentError LT._field_zero_regular(sample(G),axis)
+    @test_throws ArgumentError LT._field_zero_regular(sample(noise),z)
+    noise[1,2,1,1] += 8.e-11
+    @test_throws ErrorException LT._field_zero_regular(sample(noise),axis)
     @test_throws DimensionMismatch LT._contour_regular(G[:,1:1,:,:],μ,ω,moment,z)
     # Регулярный вклад в обе полевые линии до преобразования дисперсии.
     z0 = fill(0.13+0.07im,size(direct))

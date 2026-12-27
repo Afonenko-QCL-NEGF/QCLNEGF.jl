@@ -100,6 +100,20 @@ function _field_zero_trial!(history,X,Y,h,workers)
     return out,minimum(accepted)
 end
 
+# При вещественной раме в нуле тепловая резольвента взаимна. На
+# действительной оси регулярное слагаемое тогда одновременно эрмитово
+# и симметрично. До умножения на Q берём его вещественную симметричную
+# часть. Иначе округление мнимой кососимметричной части при Q R Qᵀ
+# создаёт ширину в почти пустых ячейках. Саму Σ и её знак не исправляем.
+function _field_zero_regular(thermal,z)
+    all(isreal,z) || throw(ArgumentError("ожидалась вещественная ось нижней линии"))
+    _contour_triangle_check(thermal.G)
+    regular = _contour_regular(thermal.G,thermal.mu,thermal.omega,thermal.moment,z)
+    all(v->abs(imag(v))<=1.e-12,regular) || error("регулярный член в нуле не вещественный")
+    regular .= real.(regular)
+    return regular
+end
+
 function _field_zero_real(p,chain,thermal,op,rule,kT,seed,steps,workers;observe=identity)
     seed>0 && isfinite(seed) && steps>0 || throw(ArgumentError("неверный старт нижней линии"))
     (;pad,step) = rule
@@ -107,8 +121,7 @@ function _field_zero_real(p,chain,thermal,op,rule,kT,seed,steps,workers;observe=
     z = w.lower
     basis = _field_frame(chain)
     plan = _contour_plan(op,rule,z,thermal.mu,kT)
-    regular = _contour_regular(thermal.G,thermal.mu,thermal.omega,thermal.moment,z)
-    maximum(abs,imag.(regular))<=1e-12 || error("регулярный член в нуле не вещественный")
+    regular = _field_zero_regular(thermal,z)
     S = zeros(ComplexF64,p.r,p.r,rule.length,p.nk)
     for k in 1:p.nk, e in 1:rule.length, i in 1:p.r
         S[i,i,e,k] = -im*seed
