@@ -155,7 +155,9 @@ function check_integral(q,x,r)
         @test row.current≈direct_phase.moments.current rtol=2.e-9 atol=1.e-5
         @test row.profile≈direct_phase.profile rtol=2.e-10 atol=2.e-12
         @test row.balance==direct_phase.moments.balance
-        @test row.pair_error==maximum(c.pairs.power_error for c in direct_phase.channels)
+        # Расхождение в канале имеет знак. В журнале фиксируется
+        # наибольшая абсолютная ошибка, включая отрицательные расхождения.
+        @test row.pair_error==maximum(abs(c.pairs.power_error) for c in direct_phase.channels)
         for (i,key) in pairs(q.op.channels)
             powers[i] += w*direct_phase.channels[key].power
         end
