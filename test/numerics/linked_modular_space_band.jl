@@ -119,4 +119,46 @@ end
     @test_throws ArgumentError LT.linked_modular_band_resolvent(space,2,.61,U,.031,σ,n,p;centres=[0,5])
     @test_throws DimensionMismatch LT.linked_modular_band_resolvent(space,2,.61,U,.031,σ[:,:,1:7])
 end
+
+@testset "Координатный шов против общей полосы с единичной рамой" begin
+    c = fixture()
+    space = LT.linked_modular_band_space(c;periods=4)
+    U = collect(range(-.023,.019;length=17))
+    @test all(isone,space.metric.diag)
+    @test all(iszero,space.metric.upper) && all(iszero,space.metric.lower)
+    @test_throws ArgumentError LT._modular_band_metric((;space...,kernel=zero(space.kernel)))
+    broken = deepcopy(space)
+    broken.metric.diag[2][1,1] = 2.
+    @test_throws ArgumentError LT.linked_modular_band_resolvent(broken,2,.571,U,0.,
+        zeros(ComplexF64,17,17,4))
+    # Та же I в общем алгоритме произвольной рамы. Повторяем исходные
+    # произведения и блочные дополнения Шура, включая обе строки баланса.
+    plain = (;space...,plan=(;space.plan...,modes=space.nz))
+    metric,_ = LT._modular_band_metric(plain)
+    plain = (;plain...,metric)
+    frames = (nothing,c.frame,[cispi(2*(i-1)*(j-1)/17)/sqrt(17) for i in 1:17,j in 1:13])
+    for (frame,V) in zip(frames,(0.,-.031,.031))
+        r = isnothing(frame) ? space.nz : size(frame,2)
+        (;σ,n,p) = injection(r,space.periods)
+        input = deepcopy((σ,n,p))
+        centres = [1,-2,0,-1]
+        args = (2,.571,U,V,σ,n,p)
+        for balance in (false,true)
+            obs = LT.linked_modular_band_resolvent(space,args...;frame,centres,balance)
+            ref = LT.linked_modular_band_resolvent(plain,args...;frame,centres,balance)
+            foreach(compare,obs,ref)
+            @test all(a->!Base.mightalias(a.G,σ),obs)
+            @test (σ,n,p)==input
+        end
+        upper = (2,.571+.027im,U,V,σ)
+        obs = LT.linked_modular_band_resolvent(space,upper...;frame,centres)
+        ref = LT.linked_modular_band_resolvent(plain,upper...;frame,centres)
+        foreach(compare,obs,ref)
+        if r==space.nz
+            H = LT._modular_open_hamiltonian(space,2,U,V)
+            ops = LT._modular_band_operators(space,.571,H,σ,n,p,frame,true)
+            @test ops.Σ===σ && ops.N===n && ops.P===p
+        end
+    end
+end
 end

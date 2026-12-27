@@ -5,6 +5,8 @@ end
 
 function _modular_band_operators(space,energy,H0,sigma,n,p,frame,balance)
     (;nz,periods,plan) = space
+    iszero(plan.modes) &&
+        return _modular_coordinate_operators(space,energy,H0,sigma,n,p,frame,balance)
     (;block) = plan
     H = _modular_band_empty(plan)
     Σ = _modular_band_empty(plan)
@@ -62,8 +64,10 @@ end
 function _modular_band_output(space,m,ops,H0,chosen,voltage,residual)
     (;nz,offsets,geometry) = space
     j = m-first(offsets)+1
-    cols,R = _modular_band_rows(space,j)
-    expand(key) = R*_modular_band_slice(space,chosen,key,cols,cols)*R'
+    coordinate = ops isa _ModularBandCoordinates
+    cols,R = coordinate ? (nothing,nothing) : _modular_band_rows(space,j)
+    expand(key) = coordinate ? getproperty(chosen.diag[j],key) :
+        R*_modular_band_slice(space,chosen,key,cols,cols)*R'
     G = expand(:b)
     all(isfinite,G) || error("нечисловая развёртка полосной резольвенты")
     anti = diag(G,1)-diag(G,-1)
@@ -72,15 +76,21 @@ function _modular_band_output(space,m,ops,H0,chosen,voltage,residual)
         return (;data...,L=nothing,P=nothing,A=nothing,density=nothing,density_p=nothing,
             flow=nothing,flow_p=nothing,current=nothing,jump=nothing,balance=nothing)
     end
-    occupied = _modular_band_population(space,chosen,:n,j,cols,R)
-    empty = _modular_band_population(space,chosen,:p,j,cols,R)
+    population(key) = coordinate ? _modular_coordinate_population(space,chosen,key,j) :
+        _modular_band_population(space,chosen,key,j,cols,R)
+    occupied = population(:n)
+    empty = population(:p)
     L,P = occupied.local_block,empty.local_block
     A = im .* (G-G')
     jump = norm(A-L-P)/max(norm(A),floatmin(Float64))
     (;density,flow) = occupied
     current = 2 .* [-flow[1];geometry.links .* flow[2:end-1];flow[end]]
     all(isfinite,current) && isfinite(jump) || error("нечисловые ток или скачок")
-    balance = if ops.balance
+    balance = if !ops.balance
+        nothing
+    elseif coordinate
+        _modular_coordinate_balance(ops,chosen,j,current,L,flow)
+    else
         # Вычисляем физическую часть непосредственно из H и блока L,
         # включая швы. Проецированная часть взята из строк 1 и 2 системы.
         physical = 2 .* imag.(diag(_modular_band_cell(H0,nz,j)*L))
@@ -89,8 +99,6 @@ function _modular_band_output(space,m,ops,H0,chosen,voltage,residual)
         collision = 2 .* imag.(diag(expand(:c)))
         excluded = physical - 2 .* imag.(diag(expand(:d)))
         _modular_continuity(current,collision,excluded)
-    else
-        nothing
     end
     return (;data...,L,P,A,density,density_p=empty.density,flow,flow_p=empty.flow,current,jump,balance)
 end

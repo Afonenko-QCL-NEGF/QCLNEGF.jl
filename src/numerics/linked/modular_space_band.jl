@@ -97,12 +97,23 @@ end
 # Проверяем строгую положительность S−δI блочным разложением Холецкого.
 # Эта проверка действует на всей цепи. Отдельных норм столбцов недостаточно.
 function _modular_band_metric(space)
+    floor = 128eps(Float64)*space.plan.block
+    if iszero(space.plan.modes)
+        # У единичной рамы S−δI=(1−δ)I. Для каждого периода
+        # достаточно диагоналей, без произведений и факторизаций.
+        isone(space.kernel) && floor<1 ||
+            throw(ArgumentError("неверная координатная рама БДД"))
+        count = space.periods
+        identity = [Diagonal(ones(ComplexF64,space.nz)) for _ in 1:count]
+        seams() = [Diagonal(zeros(ComplexF64,space.nz)) for _ in 1:count-1]
+        return (;diag=identity,upper=seams(),lower=seams()),
+            (;gram_floor=floor,minimum_retained_weight=1.)
+    end
     S = _modular_band_empty(space.plan)
     for j in 1:space.periods
         cols,R = _modular_band_rows(space,j)
         _modular_band_add!(S,space.plan.block,cols,cols,R'*R)
     end
-    floor = 128eps(Float64)*space.plan.block
     correction = nothing
     for i in eachindex(S.diag)
         D = S.diag[i]-floor*I
@@ -138,6 +149,7 @@ function linked_modular_band_space(chain;kwargs...)
 end
 
 include("modular_space_band_inverse.jl")
+include("modular_space_band_coordinates.jl")
 include("modular_space_band_step.jl")
 
 # Отдельный случай выбранного обращения для метрики без источников.

@@ -77,6 +77,21 @@ function _modular_band_dense(x)
     return NamedTuple{keys(x)}(map(a->a isa Matrix ? a : Matrix(a),values(x)))
 end
 
+function _modular_band_pivot(ops,i,previous)
+    u = _modular_band_block(ops,i-1,i)
+    l = _modular_band_block(ops,i,i-1)
+    schur = _modular_band_mul(_modular_band_mul(l,previous),u)
+    return _modular_band_sub(_modular_band_block(ops,i,i),schur)
+end
+
+function _modular_band_adjacent(ops,i,x,y)
+    u = _modular_band_mul(x,_modular_band_block(ops,i,i+1))
+    l = _modular_band_mul(_modular_band_block(ops,i+1,i),x)
+    upper = _modular_band_neg(_modular_band_mul(u,y))
+    lower = _modular_band_neg(_modular_band_mul(y,l))
+    return _modular_band_sub(x,_modular_band_mul(upper,l)),upper,lower
+end
+
 function _modular_band_selected(ops)
     count = length(ops.S.diag)
     first = _modular_band_dense(_modular_band_inv(_modular_band_block(ops,1,1),1))
@@ -84,20 +99,19 @@ function _modular_band_selected(ops)
     diag[1] = first
     upper,lower = similar(diag,count-1),similar(diag,count-1)
     for i in 2:count
-        u = _modular_band_block(ops,i-1,i)
-        l = _modular_band_block(ops,i,i-1)
-        schur = _modular_band_mul(_modular_band_mul(l,diag[i-1]),u)
-        pivot = _modular_band_sub(_modular_band_block(ops,i,i),schur)
+        pivot = _modular_band_pivot(ops,i,diag[i-1])
         diag[i] = _modular_band_dense(_modular_band_inv(pivot,i))
     end
     for i in count-1:-1:1
-        u = _modular_band_mul(diag[i],_modular_band_block(ops,i,i+1))
-        l = _modular_band_mul(_modular_band_block(ops,i+1,i),diag[i])
-        upper[i] = _modular_band_neg(_modular_band_mul(u,diag[i+1]))
-        lower[i] = _modular_band_neg(_modular_band_mul(diag[i+1],l))
-        diag[i] = _modular_band_sub(diag[i],_modular_band_mul(upper[i],l))
+        diag[i],upper[i],lower[i] = _modular_band_adjacent(ops,i,diag[i],diag[i+1])
     end
     return (;diag,upper,lower)
+end
+
+function _modular_band_residual_term!(check,ops,i,j,G)
+    B = _modular_band_retarded(ops,i,j)
+    mul!(check,B,G,1.,1.)
+    return norm(B)*norm(G)
 end
 
 # Невязка на диагонали произведения B G. Это доступные без развёртки
@@ -110,10 +124,8 @@ function _modular_band_residual(ops,chosen)
         check = zeros(ComplexF64,r,r)
         scale = 0.
         for j in max(1,i-1):min(count,i+1)
-            B = _modular_band_retarded(ops,i,j)
             G = _modular_band_get(chosen,j,i).b
-            mul!(check,B,G,1.,1.)
-            scale += norm(B)*norm(G)
+            scale += _modular_band_residual_term!(check,ops,i,j,G)
         end
         residual = max(residual,norm(check-I)/max(scale,1.))
     end
