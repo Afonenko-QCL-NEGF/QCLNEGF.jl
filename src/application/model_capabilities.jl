@@ -10,6 +10,11 @@ function model_capabilities(problem::NEGFProblem, algorithms::AlgorithmOptions)
     limits = Dict{String,Any}[]
     note(code, message) = push!(limits, Dict("code"=>code, "message"=>message))
     localization = problem.basis.localization
+    checks = problem.kernels.assembly_checks
+    if checks !== nothing && !checks["all_accepted"]
+        note("KERNEL_LOOKUP_NOT_ACCEPTED",
+            "A lookup table missed its declared tolerance and was used with strict=false.")
+    end
     if localization in (:pzp,)
         note(
             "BASIS_CELL_CLIPPING",
@@ -55,7 +60,7 @@ function model_capabilities(problem::NEGFProblem, algorithms::AlgorithmOptions)
             "LO angular and longitudinal quadratures require their own convergence study.",
         )
     end
-    if problem.scattering.impurity && !(algorithms.kernel_build in (:adaptive_direct,:adaptive_all_angles))
+    if problem.scattering.impurity && !(problem.kernels.kernel_build in (:adaptive_direct,:adaptive_all_angles))
         note(
             "IMPURITY_ANGLE_FINITE",
             "Finite-angle agreement or zero interpolation error does not certify the continuum forward-scattering integral.",
@@ -90,6 +95,16 @@ function model_capabilities(problem::NEGFProblem, algorithms::AlgorithmOptions)
         "BARE_BUBBLE_OPTICS",
         "Optical response has no conserving vertex correction and is not a certified absolute experimental gain prediction.",
     )
+    models = problem.models
+    active = problem.kernels.enabled
+    hot = :LO in active && models.lo_population === :rate_balance
+    density_screening = models.screening === :density_temperature
+    elastic = any(name -> name in (:acoustic, :impurity, :IFR, :alloy), active)
+    reconstruct = algorithms.retarded_real_part !== :drop
+    uses_hilbert = reconstruct && (
+        (elastic && algorithms.elastic_retarded === :hilbert) ||
+        :LO in active || :electron_electron in active
+    )
     return Dict{String,Any}(
         "schema"=>"qcl-negf-model-capabilities-v1",
         "localization"=>String(localization),
@@ -98,7 +113,27 @@ function model_capabilities(problem::NEGFProblem, algorithms::AlgorithmOptions)
             algorithms.embedding_periods : nothing,
         "energy_shift"=>String(algorithms.energy_shift),
         "hilbert"=>String(algorithms.hilbert),
-        "kernel_build"=>String(algorithms.kernel_build),
+        "kernel_build"=>String(problem.kernels.kernel_build),
+        "kernel_checks"=>deepcopy(checks),
+        "parameter_applicability"=>Dict(
+            "embedding_periods"=>algorithms.embedding === :finite_chain,
+            "screening_temperature_K"=>density_screening,
+            "screening_mass_ratio"=>density_screening,
+            "nonparabolicity_per_eV"=>models.dispersion === :kane_inplane,
+            "lo_fixed_occupation"=>:LO in active && models.lo_population === :fixed_occupation,
+            "lo_decay_ps"=>hot,
+            "lo_mode_density_per_m3"=>hot,
+            "elastic_retarded"=>elastic && reconstruct,
+            "hilbert"=>uses_hilbert,
+            "transverse_momentum"=>!isempty(active),
+            "include_exchange"=>:electron_electron in active,
+        ),
+        "transverse_momentum"=>String(algorithms.transverse_momentum),
+        "scattering_self_energy_averaged_over_k"=>
+            !isempty(active) && algorithms.transverse_momentum === :averaged,
+        "retarded_real_part"=>String(algorithms.retarded_real_part),
+        "sppa_exchange_retained"=>
+            :electron_electron in active && models.electron_electron.include_exchange,
         "occupation_normalization"=>String(algorithms.occupation_normalization),
         "quantitative_physics_certified"=>false,
         "reference_only_bases"=>["pzp_tails", "bloch_wannier", "wannier_stark"],

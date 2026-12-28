@@ -418,7 +418,6 @@ function _production_negative_part!(
     work::Vector{ComplexF64},
     rwork::Vector{Float64},
     info::Vector{LinearAlgebra.BlasInt};
-    floor::Float64 = 1e-14,
     witness_sink = nothing,
     witness_chunk::Int = 0,
     matrix_kind::Symbol = :none,
@@ -442,7 +441,6 @@ function _production_negative_part!(
         energy_index,
         momentum_index,
         values;
-        floor,
         hermiticity_defect = sqrt(hermiticity_squared)/2,
     )
     if witness_sink !== nothing && witness.ratio > witness_sink[witness_chunk].ratio

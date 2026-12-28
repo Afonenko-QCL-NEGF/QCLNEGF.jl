@@ -515,6 +515,17 @@ function build_configured_scattering_problem(;
 )
     physical = resolve_physical_models(physical, physical_models)
     grids = build_grids(physical, numerical, scales)
+    return _assemble_configured_problem(
+        physical, numerical, scales, scattering, algorithms, kernel_options, grids;
+        solver_backend, validate_static, physical_models,
+    )
+end
+
+function _assemble_configured_problem(
+    physical, numerical, scales, scattering, algorithms, kernel_options, grids;
+    solver_backend, validate_static, physical_models,
+)
+    plan = scattering_numerical_plan(algorithms, kernel_options; solver_backend)
     profiles = build_profiles(physical, numerical, scales, grids)
     basis = build_basis(
         physical,
@@ -527,17 +538,22 @@ function build_configured_scattering_problem(;
     grids, longitudinal = _configured_longitudinal_grid(
         physical,numerical,scales,grids,basis,scattering,kernel_options)
     models = scattering_models(physical, scattering)
-    plan = scattering_numerical_plan(algorithms, kernel_options; solver_backend)
     context = ScatteringAssemblyContext(physical, numerical, scales, grids, profiles, basis)
     assembled = assemble_scattering_kernels(context, models, plan)
     W₊ᴱᵖ, W₋ᴱᵖ, W₊ᴸᴼ, W₋ᴸᴼ, shift_rule =
         _problem_energy_shifts(physical, scales, grids, algorithms, solver_backend)
+    kernels = assembled.kernels
+    kernels.kernel_build === algorithms.kernel_build ||
+        throw(ArgumentError("kernel builder differs from the configured algorithm"))
+    recipe = (; (name=>getfield(kernel_options, name) for name in fieldnames(ProductionKernelOptions))...)
+    diagnostics = _with_longitudinal_diagnostic(assembled.diagnostics, longitudinal)
     augmented_kernels = add_sppa_kernel(
         physical,
         scales,
         grids,
         basis,
-        assembled.kernels,
+        KernelSet(kernels.K, kernels.qᴷ, kernels.Fᴸᴼ, kernels.enabled, kernels.kernel_build,
+            recipe, _kernel_assembly_checks(diagnostics, grids, kernel_options)),
         physical_models.electron_electron,
     )
     problem = NEGFProblem(
@@ -567,7 +583,7 @@ function build_configured_scattering_problem(;
     end
     return (
         problem = problem,
-        kernel_diagnostics = _with_longitudinal_diagnostic(assembled.diagnostics,longitudinal),
+        kernel_diagnostics = diagnostics,
         scattering_evidence_class = assembled.evidence_class,
     )
 end

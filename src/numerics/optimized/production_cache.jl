@@ -750,7 +750,7 @@ function estimate_production_memory(
 end
 
 """
-    build_production_cache(problem; options=ProductionOptions())
+    build_production_cache(problem; options)
 
 Подготовить точные разреженные сдвиги, операторы ядер для BLAS и рабочее
 представление преобразования Гильберта. Узловое БПФ и аналитическое
@@ -758,7 +758,8 @@ end
 с ограниченной памятью. Неравномерная сетка сохраняет плотный оператор.
 Перед выделением копий развёрнутых ядер проверяется верхняя оценка
 пиковой памяти. Для крупных плотных ядер проверьте также
-`kernel_flops_per_candidate`.
+`kernel_flops_per_candidate`. Без явных настроек параметры статической
+сборки берутся из `problem`.
 
 См. [оптимизированный решатель](@ref theory-production),
 [численную стоимость и память](@ref theory-cost)
@@ -766,7 +767,7 @@ end
 """
 function build_production_cache(
     problem::NEGFProblem;
-    options::ProductionOptions = ProductionOptions(),
+    options::ProductionOptions = _default_production_options(problem),
 )
     _check_production_options(options)
     _check_surface_field(problem, options.algorithms)
@@ -848,6 +849,29 @@ function build_production_cache(
     )
 end
 
+_contraction_name(::LiteralProductionKernel) = "literal"
+_contraction_name(::DenseProductionKernel) = "dense_blas"
+_contraction_name(::MomentumIndependentProductionKernel) = "momentum_independent"
+_contraction_name(::_SeparableIFRProductionKernel) = "separable_ifr"
+_contraction_name(::LowRankProductionKernel) = "low_rank"
+
+function _contraction_context(cache::ProductionCache)
+    operators = Dict{String,Any}()
+    for (name, op) in cache.kernels
+        # SPPA bypasses the static cache. Only the operator used by the
+        # scattering map can substantiate a rank or a discarded norm.
+        sppa = name === :electron_electron
+        svd_used = !sppa && op isa LowRankProductionKernel
+        operators[String(name)] = Dict{String,Any}(
+            "method"=>sppa ? "sppa_local" : _contraction_name(op),
+            "low_rank_parameters_applied"=>svd_used,
+            "rank"=>svd_used ? op.rank : nothing,
+            "relative_frobenius_residual"=>svd_used ? op.relative_frobenius_residual : nothing,
+        )
+    end
+    return operators
+end
+
 function _cache_source_contract(cache::ProductionCache, problem::NEGFProblem)
     cache.source_grids === problem.grids || throw(
         ArgumentError(
@@ -872,7 +896,8 @@ function _cache_shift_contract(cache::ProductionCache, problem::NEGFProblem)
     for (label, plan, δ) in zip(("+Ep", "-Ep", "+LO", "-LO"), plans, expected)
         length(plan.valid) == problem.numerical.N_E ||
             throw(DimensionMismatch("production cache $label plan has wrong length"))
-        isapprox(plan.δ, δ; rtol = 256eps(Float64), atol = 0.0) ||
+        # A shift by even one ulp can move a boundary node outside the grid.
+        plan.δ == δ ||
             throw(ArgumentError("production cache $label shift is stale"))
     end
     return nothing

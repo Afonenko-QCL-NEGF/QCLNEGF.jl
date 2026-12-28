@@ -90,8 +90,11 @@ function retarget_problem(
     if :acoustic in problem.kernels.enabled
         qᴷ[:acoustic] *= _kelvin(Tnew) / _kelvin(p.Tᴸ)
     end
-    kernels =
-        KernelSet(problem.kernels.K, qᴷ, problem.kernels.Fᴸᴼ, copy(problem.kernels.enabled))
+    kernels = KernelSet(
+        problem.kernels.K, qᴷ, problem.kernels.Fᴸᴼ, copy(problem.kernels.enabled),
+        problem.kernels.kernel_build, problem.kernels.assembly_options,
+        problem.kernels.assembly_checks,
+    )
     sp = _scaled_physics(pnew, problem.scales)
     ε = problem.grids.ε
     compact =

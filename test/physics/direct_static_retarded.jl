@@ -129,11 +129,27 @@ end
             Dict{Symbol,Any}(:elastic_retarded=>"direct_green"),
             ConvergenceReport(false,Dict{Symbol,Float64}(),String[]),false,:fixture)
         @test BN._algorithm_options_from_solution(solution).elastic_retarded === :direct_green
+        inconsistent = deepcopy(solution)
+        inconsistent.observables[:acceptance_measurement_context] = Dict("backend"=>"production")
+        @test_throws ArgumentError BN._audit_candidate_for_solution(inconsistent)
         metadata = BN.QCLNumerics._acceptance_metric_metadata(:r_roundoff,solution)
         @test metadata["applicability"]["applies"] === false
         audit = BN._audit_candidate_for_solution(solution)
+        reference_fresh = fresh_scba_map(problem, solution.Uᴴ, state)
+        @test_throws ArgumentError certify_solution(solution; backend = :production)
+        direct = AlgorithmOptions(hilbert=:direct, kernel_build=:direct, localization=:none,
+            elastic_retarded=:direct_green)
+        fast_state = SCBAResult(green,ref,embedding,plus,minus,SCBAIteration[],
+            false,:fixture,:unresolved,BN._solver_restart_contract(options,direct))
+        recovered = fresh_scba_map(problem, solution.Uᴴ, fast_state)
+        hilbert = fresh_scba_map(problem, solution.Uᴴ, fast_state; production_options =
+            ProductionOptions(algorithms=AlgorithmOptions(hilbert=:direct,
+                kernel_build=:direct,localization=:none)))
         for name in names
             @test audit.scattering[name].Σᴿ == ref[name].Σᴿ
+            @test reference_fresh.scattering[name].Σᴿ == ref[name].Σᴿ
+            @test recovered.scattering[name].Σᴿ ≈ ref[name].Σᴿ
+            @test !isapprox(hilbert.scattering[name].Σᴿ, ref[name].Σᴿ)
         end
         @test_throws ArgumentError solve_scba(problem,zeros(problem.numerical.N_z);
             options,initial=state)

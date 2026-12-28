@@ -163,6 +163,17 @@ end
     )
     @test production_candidates[:electron_electron].Σᴿ ≈ family.Σᴿ
     @test production_candidates[:electron_electron].Σˡ ≈ family.Σˡ
+    for verify in (false, true)
+        fft = ProductionOptions(algorithms = AlgorithmOptions(hilbert = :fft),
+            worker_count = 1, verify_fft_roundoff = verify)
+        fft_cache = build_production_cache(problem; options = fft)
+        @test isnothing(fft_cache.fft_hilbert_plan.verification) == !verify
+        candidates, roundoff = QCLNEGF.QCLNumerics._scattering_candidate_production(
+            problem, green, fft_cache, fft; return_roundoff = true,
+        )
+        @test candidates[:electron_electron].Σᴿ ≈ family.Σᴿ
+        @test verify ? (0 <= roundoff < 1e-10) : iszero(roundoff)
+    end
 
     conservative = NEGFProblem(
         problem.physical,

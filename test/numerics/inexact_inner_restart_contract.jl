@@ -40,6 +40,21 @@ include("../support/common.jl")
     )
     @test saved[] !== nothing
     @test saved[].restart_contract==BN._solver_restart_contract(base, production.algorithms)
+    @test saved[].working_options == effective
+    U = zeros(problem.numerical.N_z)
+    U[1] = eps()
+    @test_throws ArgumentError solve_scba_production(
+        problem, U; options = effective, restart_options = base, production_options = production,
+        initial = uninterrupted, resume_iterations = true,
+    )
+    U[1] = 0.0
+    changed = SolverOptions(α_Σ = 0.25, max_scba = 3, convergence = effective.convergence)
+    for different in (changed, base)
+        @test_throws ArgumentError solve_scba_production(
+            problem, U; options = different, restart_options = base, production_options = production,
+            initial = saved[], resume_iterations = true,
+        )
+    end
     incomplete = deepcopy(saved[])
     delete!(incomplete.restart_contract["algorithms"], "elastic_retarded")
     @test_throws ArgumentError solve_scba_production(

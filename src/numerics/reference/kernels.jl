@@ -406,7 +406,7 @@ function build_kernels(
         qᴷ[name] = q
         normalized[name] = K[name] ./ q
     end
-    return KernelSet(normalized, qᴷ, Fᴸᴼ, enabled)
+    return KernelSet(normalized, qᴷ, Fᴸᴼ, enabled, :direct, nothing)
 end
 
 """

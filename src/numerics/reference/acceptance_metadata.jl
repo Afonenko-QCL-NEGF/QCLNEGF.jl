@@ -569,6 +569,26 @@ function _acceptance_metric_metadata(name::Symbol, solution::NEGFSolution)
             metadata["equilibrium_current_A_m2"] = t.equilibrium_current_A_m2
         end
     end
+    if name===:r_roundoff
+        measurement = get(solution.observables, :acceptance_measurement_context, Dict())
+        metadata["roundoff_channels"] = deepcopy(get(measurement, "hilbert_roundoff_channels", nothing))
+        method = get(algorithms, "hilbert",
+            get(measurement, "backend", nothing) == "educational" ? "direct" : nothing)
+        metadata["roundoff_comparison"] = if !applicable
+            "not_applicable"
+        elseif !haskey(solution.report.metrics, name) ||
+               get(measurement, "hilbert_roundoff_measured", nothing) === false
+            "not_measured"
+        elseif method == "direct"
+            "reverse_accumulation"
+        elseif method == "fft"
+            "double_zero_padding"
+        elseif method == "product_integration" && haskey(measurement, "product_integration_fft")
+            measurement["product_integration_fft"] ? "double_zero_padding" : "reverse_column_order"
+        else
+            "not_recorded"
+        end
+    end
     if name===:r_roundoff && get(algorithms, "hilbert", nothing)=="product_integration"
         metadata["formula"]="max_enabled_channel ||Lambda1-Lambda2||F/max(||Lambda1||F,eps(Float64))"
         metadata["denominator_floor"]=Dict(

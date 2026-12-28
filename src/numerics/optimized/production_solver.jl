@@ -1,3 +1,45 @@
+function _check_inner_policy(base::SolverOptions, effective::SolverOptions)
+    base === effective && return
+    # Only the diagnostic band may depend on the completed Poisson history.
+    for name in fieldnames(SolverOptions)
+        name in (:max_scba, :max_poisson) && continue
+        if name === :convergence && base.convergence.mode === :adaptive_working &&
+           base.convergence.diagnostic_quality.enabled
+            for key in fieldnames(ConvergencePolicy)
+                key === :diagnostic_quality && continue
+                getfield(base.convergence, key) == getfield(effective.convergence, key) ||
+                    throw(ArgumentError("inner convergence policy differs from restart_options"))
+            end
+            for key in fieldnames(DiagnosticQualityPolicy)
+                key in (:enabled, :keldysh_threshold, :self_energy_threshold,
+                    :normalization_threshold, :observable_threshold, :target_fixed_point_threshold) &&
+                    continue
+                getfield(base.convergence.diagnostic_quality, key) ==
+                    getfield(effective.convergence.diagnostic_quality, key) ||
+                    throw(ArgumentError("inner $key differs from restart_options"))
+            end
+            continue
+        end
+        getfield(base, name) == getfield(effective, name) ||
+            throw(ArgumentError("inner $name differs from restart_options"))
+    end
+end
+
+function _check_scba_restart(state, U, base, algorithms; working_options = nothing)
+    state === nothing && throw(ArgumentError("exact restart requires a saved SCBA state"))
+    _check_exact_restart_contract(state.restart_contract, base, algorithms)
+    state.restart_hartree == U || throw(
+        ArgumentError("exact SCBA restart requires the saved Hartree field"),
+    )
+    if working_options !== nothing
+        saved = state.working_options
+        saved !== nothing && all(
+            getfield(saved, name) == getfield(working_options, name) for
+            name in fieldnames(SolverOptions) if name ∉ (:max_scba, :max_poisson)
+        ) || throw(ArgumentError("effective SCBA restart policy is missing or differs"))
+    end
+end
+
 """
     solve_scba_production(problem, Uᴴ; ...)
 
@@ -14,6 +56,13 @@
 состояния возобновления и разрешает смешивание на месте. По умолчанию
 входные массивы вызывающего кода сохраняются.
 
+`resume_iterations=true` требует прежнего поля Хартри и фактических
+настроек внутреннего цикла. Копия поля и рабочие параметры сохраняются
+в `SCBAResult.restart_hartree` и `SCBAResult.working_options`.
+`restart_options` описывает исходную политику внешнего цикла. В режиме
+`adaptive_working` она допускает изменение рабочей полосы по истории
+Пуассона. Для другого поля можно начать новый цикл с `initial`.
+
 См. [неподвижную точку SCBA](@ref theory-scba),
 [микроскопические ядра](@ref theory-kernels)
 и [оптимизированный решатель](@ref theory-production).
@@ -22,7 +71,7 @@ function solve_scba_production(
     problem::NEGFProblem,
     Uᴴ::AbstractVector{<:Real};
     options::SolverOptions = baseline_options(),
-    production_options::ProductionOptions = ProductionOptions(),
+    production_options::ProductionOptions = _default_production_options(problem),
     cache::Union{Nothing,ProductionCache} = nothing,
     initial::Union{Nothing,SCBAResult} = nothing,
     consume_initial::Bool = false,
@@ -32,7 +81,14 @@ function solve_scba_production(
     restart_options::SolverOptions = options,
 )
     _check_options(options)
-    _check_production_options(production_options)
+    _check_production_problem(problem, production_options)
+    _check_inner_policy(restart_options, options)
+    Uᴴ = copy(Uᴴ)
+    all(isfinite, Uᴴ) || throw(ArgumentError("nonfinite Hartree field"))
+    resume_iterations && _check_scba_restart(
+        initial, Uᴴ, restart_options, production_options.algorithms; working_options = options,
+    )
+    resume_iterations || _check_warm_retarded(initial, production_options.algorithms.elastic_retarded)
     owns_scba_stage = _begin_solver_stage(
         production_options,
         :scba;
@@ -70,13 +126,6 @@ function solve_scba_production(
     end
     completed_iterations <= options.max_scba ||
         throw(ArgumentError("checkpoint exceeds the configured SCBA budget"))
-    if resume_iterations && initial !== nothing
-        _check_exact_restart_contract(
-            initial.restart_contract,
-            restart_options,
-            production_options.algorithms,
-        )
-    end
     residual_jobs = cld(n.N_E * n.N_k, production_options.residual_chunk)
     residual_workers =
         production_options.parallel_backend === :blas ? 1 :
@@ -99,7 +148,6 @@ function solve_scba_production(
             cld(n.N_E, production_options.energy_chunk),
         ) blas_threads=BLAS.get_num_threads()
     end
-    had_initial = initial !== nothing
     initialization_started = time_ns()
     initialization_phase = _production_phase_begin(
         production_options,
@@ -267,7 +315,9 @@ function solve_scba_production(
                 restored_status,
                 restored_quality,
                 initial.restart_contract,
-                initial.mixer_state,
+                initial.mixer_state;
+                restart_hartree = Uᴴ,
+                working_options = options,
             )
         end
     end
@@ -316,7 +366,9 @@ function solve_scba_production(
             transition ? :unresolved :
             initial.quality === :strictly_converged ? :unresolved : initial.quality,
             initial.restart_contract,
-            initial.mixer_state,
+            initial.mixer_state;
+            restart_hartree = Uᴴ,
+            working_options = options,
         )
     end
     witness_retention = _SCBAWitnessRetention(history)
@@ -429,7 +481,7 @@ function solve_scba_production(
     end
     Jprevious = isempty(history) ? nothing : last(history).J
     populations_previous =
-        !had_initial ? nothing :
+        isempty(history) ? nothing :
         real.(diag(_sheet_density_matrix_bar(problem, green.Gˡ))) ./
         _scaled_physics(problem.physical, problem.scales).Nᴰ²ᴰ
     for ν = (completed_iterations+1):options.max_scba
@@ -520,6 +572,7 @@ function solve_scba_production(
                 false,
                 :invalid_candidate,
                 :invalid,
+                restart_contract,
             )
         end
         assembly_started = time_ns()
@@ -653,6 +706,7 @@ function solve_scba_production(
                 false,
                 :nonfinite_metrics,
                 :invalid,
+                restart_contract,
             )
         end
         assessment = scba_convergence_assessment(
@@ -724,7 +778,9 @@ function solve_scba_production(
                 :running,
                 quality,
                 restart_contract,
-                mixer_state(),
+                mixer_state();
+                restart_hartree = Uᴴ,
+                working_options = options,
             )
             iteration_callback(aligned)
         end
@@ -774,7 +830,9 @@ function solve_scba_production(
                 decision.status,
                 decision.quality,
                 restart_contract,
-                mixer_state(),
+                mixer_state();
+                restart_hartree = Uᴴ,
+                working_options = options,
             )
         end
         mixing_started = time_ns()
@@ -863,7 +921,7 @@ end
 function _solve_production(
     problem::NEGFProblem;
     options::SolverOptions = baseline_options(),
-    production_options::ProductionOptions = ProductionOptions(),
+    production_options::ProductionOptions = _default_production_options(problem),
     cache::Union{Nothing,ProductionCache} = nothing,
     initial_Uᴴ::Union{Nothing,AbstractVector{<:Real}} = nothing,
     initial_scba::Union{Nothing,SCBAResult} = nothing,
@@ -878,7 +936,7 @@ function _solve_production(
     history_observer::Union{Nothing,Function} = nothing,
 )
     _check_options(options)
-    _check_production_options(production_options)
+    _check_production_problem(problem, production_options)
     cache === nothing &&
         (cache = build_production_cache(problem; options = production_options))
     cache = _validated_production_cache(cache, problem, production_options)
@@ -886,6 +944,7 @@ function _solve_production(
     Uᴴ = initial_Uᴴ === nothing ? zeros(Float64, Nz) : Float64.(initial_Uᴴ)
     published_U = copy(Uᴴ)
     length(Uᴴ) == Nz || throw(DimensionMismatch("initial Hartree field differs"))
+    all(isfinite, Uᴴ) || throw(ArgumentError("nonfinite initial Hartree field"))
     nprevious = nothing
     previous_scba = initial_scba
     initial_scba = nothing
@@ -900,7 +959,14 @@ function _solve_production(
         throw(ArgumentError("outer restart requires an accepted Hartree/SCBA pair and completed outer history"))
     if resume_outer
         scba_accepted(previous_scba) || throw(ArgumentError("outer restart lacks an accepted SCBA state"))
-        _check_exact_restart_contract(previous_scba.restart_contract, options, production_options.algorithms)
+        _check_scba_restart(previous_scba, Uᴴ, options, production_options.algorithms)
+    elseif resume_scba
+        completed_outer < options.max_poisson ||
+            throw(ArgumentError("checkpoint has no remaining outer iteration for SCBA"))
+        _check_scba_restart(
+            previous_scba, Uᴴ, options, production_options.algorithms;
+            working_options = inner_working_policy(options, outer_history).options,
+        )
     end
     if initial_poisson_streak !== nothing
         0 <= initial_poisson_streak <= completed_outer ||
@@ -1162,10 +1228,8 @@ function _solve_production(
     observables[:warnings] = warnings
     observables[:acceptance_measurement_context] = Dict{String,Any}(
         "backend"=>"production",
-        "hilbert_roundoff_measured"=>production_options.verify_fft_roundoff || all(
-            ==(:electron_electron),
-            problem.kernels.enabled,
-        ),
+        "contractions"=>_contraction_context(cache),
+        "product_integration_fft"=>cache.product_hilbert_operator isa _ProductionPIFFTHilbertPlan,
         "fresh_candidate_required"=>true,
     )
     observables[:inner_working_policy] = Dict{String,Any}(
@@ -1239,27 +1303,17 @@ function _solve_production(
     end
     quality_report =
         _final_quality_report(provisional, outer_converged; candidate, audit_failure)
+    _publish_roundoff_coverage!(
+        observables, problem, quality_report.report, production_options.algorithms;
+        requested = production_options.verify_fft_roundoff,
+    )
     _publish_charge_diagnostics!(observables, quality_report.report)
-    _publish_model_diagnostics!(observables, problem, final_scba, Uᴴ)
+    _publish_model_diagnostics!(observables, problem, final_scba, Uᴴ, options)
     final_warning = _final_validation_warning(provisional, quality_report)
     final_warning === nothing || push!(warnings, final_warning)
     report = quality_report.report
     converged = quality_report.converged
-    final_status = if converged
-        :converged
-    elseif quality_report.approximate
-        :approximate
-    elseif final_scba.status === :research_continue && !outer_converged
-        :outer_limit_with_warning
-    elseif !final_scba.converged && outer_converged
-        :final_scba_failed
-    elseif !final_scba.converged && !startswith(String(status), "scba_")
-        Symbol(status, :_final_scba_, final_scba.status)
-    elseif outer_converged && !report.passed
-        :validation_failed
-    else
-        status
-    end
+    final_status = _outer_termination_status(final_scba, outer_converged, quality_report, status)
     result = NEGFSolution(
         problem,
         options,

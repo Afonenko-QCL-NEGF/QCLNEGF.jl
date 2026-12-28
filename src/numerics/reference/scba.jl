@@ -127,6 +127,27 @@ function _combined_candidate(
     return _total_family(scattering, embedding, shape)
 end
 
+function _check_warm_retarded(initial, elastic_retarded)
+    initial === nothing && return
+    contract = initial.restart_contract
+    saved = contract === nothing ? "hilbert" :
+            get(get(contract, "algorithms", Dict()), "elastic_retarded", "hilbert")
+    saved == String(elastic_retarded) || throw(ArgumentError(
+        "warm state elastic retarded closure differs; start a new run",
+    ))
+end
+
+function _reference_algorithm_options(problem, elastic_retarded)
+    return AlgorithmOptions(;
+        solver_backend = :educational,
+        energy_shift = problem.energy_shift_discretization === :finite_volume_piecewise_constant ?
+            :conservative_pair : :dense,
+        hilbert = :direct, contraction = :literal, localization = problem.basis.localization,
+        kernel_build = problem.kernels.kernel_build === :external ? :direct : problem.kernels.kernel_build,
+        elastic_retarded,
+    )
+end
+
 """
     solve_scba(problem, Uᴴ; options=baseline_options(), initial=nothing)
 
@@ -150,22 +171,11 @@ function solve_scba(
     _check_options(options)
     elastic_retarded in (:hilbert, :direct_green) ||
         throw(ArgumentError("elastic_retarded must be :hilbert or :direct_green"))
-    reference_algorithms = AlgorithmOptions(;
-        solver_backend = :educational, energy_shift = :dense,
-        hilbert = :direct, contraction = :literal, kernel_build = :direct,
-        elastic_retarded,
-    )
+    reference_algorithms = _reference_algorithm_options(problem, elastic_retarded)
     # Preserve the historical default result; explicitly tag the new variant.
     restart_contract = elastic_retarded === :hilbert ? nothing :
                        _solver_restart_contract(options, reference_algorithms)
-    if initial !== nothing
-        saved_mode = initial.restart_contract === nothing ? "hilbert" :
-                     get(get(initial.restart_contract, "algorithms", Dict()),
-                         "elastic_retarded", "hilbert")
-        saved_mode == String(elastic_retarded) || throw(ArgumentError(
-            "reference warm state elastic retarded closure differs; start a new run",
-        ))
-    end
+    _check_warm_retarded(initial, elastic_retarded)
     h = project_hamiltonians(problem, Uᴴ)
     n = problem.numerical
     shape = (n.N_E, n.N_k, n.N_b, n.N_b)
@@ -225,6 +235,7 @@ function solve_scba(
                 catch_backtrace(),
             )
             _record_candidate_failure!(history, problem, h, green, total, plus, ν, λ)
+            history_observer === nothing || history_observer(deepcopy(last(history)))
             return SCBAResult(
                 green,
                 scattering,

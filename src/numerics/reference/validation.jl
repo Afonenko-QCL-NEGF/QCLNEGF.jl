@@ -11,7 +11,6 @@ end
 
 function _negative_part(
     X::AbstractMatrix;
-    floor = 1e-14,
     construction_scale = 1.0,
     construction_error = 0.0,
 )

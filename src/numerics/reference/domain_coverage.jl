@@ -133,8 +133,9 @@ function measured_representation_coverage(
     problem::NEGFProblem,
     scba::SCBAResult,
     hartree::AbstractVector{<:Real};
-    energy_window_fraction = 0.05,
-    momentum_window_fraction = 0.1,
+    options::SolverOptions = baseline_options(),
+    energy_window_fraction = options.energy_tail_window_fraction,
+    momentum_window_fraction = options.momentum_tail_window_fraction,
 )
     coverage = representation_coverage(problem; hartree)
     total_sc = _sum_selfenergies(scba.scattering, size(scba.green.Gᴿ))

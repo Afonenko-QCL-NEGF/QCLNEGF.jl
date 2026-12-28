@@ -220,6 +220,12 @@ function solution_scientific_assessment(solution::NEGFSolution)
             ),
             "enabled_scattering"=>String.(solution.problem.kernels.enabled),
             "physical_models"=>_restart_contract_value(solution.problem.models),
+            "kernel_checks"=>deepcopy(solution.problem.kernels.assembly_checks),
+            "contractions"=>deepcopy(get(
+                get(solution.observables, :acceptance_measurement_context, Dict()),
+                "contractions", nothing,
+            )),
+            "certification"=>deepcopy(get(solution.observables, :certification, nothing)),
         ),
         "quadrature"=>Dict(
             "energy"=>Dict("weights"=>copy(solution.problem.grids.wᴱ), "units"=>"E0"),
@@ -345,16 +351,41 @@ function _lo_balance_diagnostics(problem::NEGFProblem, scba::SCBAResult)
     )
 end
 
-function _publish_model_diagnostics!(observables, problem::NEGFProblem, scba::SCBAResult, U)
+function _publish_roundoff_coverage!(observables, problem, report, algorithms; requested)
+    context = observables[:acceptance_measurement_context]
+    reconstructed = String[
+        String(name) for name in problem.kernels.enabled
+        if algorithms.retarded_real_part !== :drop &&
+           (algorithms.elastic_retarded === :hilbert || name in (:LO, :electron_electron))
+    ]
+    # The scalar in the flat validation report may come from the last
+    # iteration when no fresh candidate exists. Do not count it twice.
+    measured = requested && !isempty(reconstructed) && haskey(report.metrics, :r_D_candidate)
+    context["hilbert_roundoff_requested"] = requested
+    context["hilbert_roundoff_measured"] = measured
+    context["hilbert_roundoff_channels"] = measured ? reconstructed : String[]
+    return observables
+end
+
+function _publish_model_diagnostics!(
+    observables, problem::NEGFProblem, scba::SCBAResult, U, options::SolverOptions,
+)
     observables[:physical_models] = _restart_contract_value(problem.models)
+    observables[:assembly] = Dict{String,Any}(
+        "kernel_build"=>String(problem.kernels.kernel_build),
+        "localization"=>String(problem.basis.localization),
+        "checks"=>deepcopy(problem.kernels.assembly_checks),
+    )
     observables[:effective_seed] = Dict{String,Any}(
         String(name) => (value isa Symbol ? String(value) : value) for
         (name, value) in pairs(effective_seed_parameters(problem))
     )
-    measured = measured_representation_coverage(problem, scba, U)
+    measured = measured_representation_coverage(problem, scba, U; options)
     estimate = measured.estimate
     observables[:representation_coverage] = Dict{String,Any}(
         "source"=>"measured_state",
+        "energy_window_fraction"=>options.energy_tail_window_fraction,
+        "momentum_window_fraction"=>options.momentum_tail_window_fraction,
         "discretization_id"=>estimate.discretization_id,
         "basis_id"=>estimate.basis_id,
         "hartree_id"=>estimate.hartree_id,
@@ -406,4 +437,23 @@ function _publish_model_diagnostics!(observables, problem::NEGFProblem, scba::SC
         end
     end
     return observables
+end
+
+"""Единая причина остановки после проверки последнего согласованного состояния."""
+function _outer_termination_status(final_scba, outer_converged, quality_report, status)
+    return if quality_report.converged
+        :converged
+    elseif quality_report.approximate
+        :approximate
+    elseif final_scba.status === :research_continue && !outer_converged
+        :outer_limit_with_warning
+    elseif !final_scba.converged && outer_converged
+        :final_scba_failed
+    elseif !final_scba.converged && !startswith(String(status), "scba_")
+        Symbol(status, :_final_scba_, final_scba.status)
+    elseif outer_converged && !quality_report.report.passed
+        :validation_failed
+    else
+        status
+    end
 end

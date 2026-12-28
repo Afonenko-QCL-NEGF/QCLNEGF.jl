@@ -4,6 +4,43 @@ include("../support/production_residuals.jl")
 include("../support/native_physics_fixture.jl")
 const N = QCLNEGF.QCLNumerics
 
+@testset "A bounded research continuation has one outer status on both routes" begin
+    problem = native_physics_fixture(; energy_nodes = 65).problem
+    options = SolverOptions(;
+        max_scba = 4, max_poisson = 2,
+        convergence = ConvergencePolicy(
+            mode = :research_continue,
+            required_consecutive_scba_passes = 99,
+            trend = ResearchTrendPolicy(window = 2, promising_threshold = 1e6),
+        ),
+    )
+    algorithms = AlgorithmOptions(;
+        energy_shift = :dense, hilbert = :direct, contraction = :literal, kernel_build = :direct,
+    )
+    production_options = ProductionOptions(;
+        algorithms, worker_count = 1, progress_every_scba = 0, progress_every_outer = 0,
+    )
+    reference = solve(problem; options)
+    actual = solve_production(problem; options, production_options)
+    @test reference.status === actual.status === :outer_limit_with_warning
+    for solution in (reference, actual)
+        @test !solution.converged
+        @test length(solution.outer_history) == options.max_poisson
+        @test solution.scba.status === :research_continue
+        @test first(solution.scba.history).r_population == Inf
+        evidence = solution_scientific_assessment(solution)
+        @test evidence["metrics"]["r_roundoff"]["roundoff_comparison"] == "not_applicable"
+        @test isempty(evidence["metrics"]["r_roundoff"]["roundoff_channels"])
+        @test !solution.observables[:acceptance_measurement_context]["hilbert_roundoff_measured"]
+        @test isempty(evidence["model_context"]["contractions"])
+    end
+    certified = certify_solution(actual; max_scba = 1, max_poisson = 1, production_options)
+    scope = solution_scientific_assessment(certified)["model_context"]["certification"]
+    @test scope["scope"] == "fixed_discretization" && scope["backend"] == "production"
+    @test !scope["grid_refined"] && !scope["kernels_rebuilt"]
+    @test certified.problem === actual.problem
+end
+
 @testset "Tiny inverse retains pivoting, scaling and singular detection" begin
     Random.seed!(1082)
     for n = 1:9

@@ -7,6 +7,10 @@
 `relative_tolerance` при прямой проверке вне узлов или до достижения
 `maximum_lookup_nodes`.
 
+`angular_validation_pairs` задаёт число различных упорядоченных пар колец
+для сравнения интерполяции и прямой формулы на одних углах. Доступно
+не более `N_k^2` пар. При нуле сравнений измерение пропускается.
+
 `relative_tolerance` ограничивает три измеряемые величины: глобальную
 масштабированную поэлементную ошибку, максимальную точечную ошибку нормы
 блока и ошибку выбранных угловых средних. Режим `strict=true` отвергает
@@ -32,6 +36,13 @@ end
 """
 Результаты проверки сходимости для одного семейства микроскопических ядер.
 
+Фактическое число пар содержит `angular_validation_pairs_checked`.
+У таблиц `angular_validation_indices` хранит пары индексов с единицы,
+`lookup_nodes_scaled` содержит финальные узлы в единицах обратной длины
+масштабирования. При `angular_validation_status=:not_requested` числовой
+ноль старой метрики не является измеренной ошибкой. Адаптивная угловая
+квадратура проверяет все пары, отдельный список для неё не хранится.
+
 См. [микроскопические ядра](@ref theory-kernels)
 и [диагностику построения](@ref theory-production).
 """
@@ -48,6 +59,26 @@ struct KernelInterpolationDiagnostic
     accepted::Bool
     angular_quadrature_checked::Bool
     angular_quadrature_relative_error::Union{Nothing,Float64}
+    angular_validation_pairs_requested::Union{Nothing,Int}
+    angular_validation_pairs_checked::Union{Nothing,Int}
+    angular_validation_status::Symbol
+    angular_validation_indices::Vector{Tuple{Int,Int}}
+    lookup_nodes_scaled::Vector{Float64}
+    used_rejected_table::Bool
+end
+
+# Preserve callers which supply the original twelve diagnostic fields.
+function KernelInterpolationDiagnostic(
+    mechanism, construction, nodes, evaluations, global_error, pointwise_error, angular_error,
+    node_history, residual_history, accepted, quadrature_checked, quadrature_error;
+    requested = nothing, checked = nothing, status = :not_recorded,
+    indices = Tuple{Int,Int}[], grid = Float64[], used_rejected_table = false,
+)
+    return KernelInterpolationDiagnostic(
+        mechanism, construction, nodes, evaluations, global_error, pointwise_error, angular_error,
+        node_history, residual_history, accepted, quadrature_checked, quadrature_error,
+        requested, checked, status, indices, grid, used_rejected_table,
+    )
 end
 
 """
@@ -74,6 +105,57 @@ function _with_longitudinal_diagnostic(diagnostics, longitudinal)
         diagnostics.worst_measured_relative_residual,diagnostics.all_accepted,longitudinal)
 end
 
+function _kernel_assembly_checks(
+    diagnostics::ProductionKernelDiagnostics, grids::ModelGrids, options::ProductionKernelOptions,
+)
+    channels = Dict{String,Any}()
+    for (name, d) in diagnostics.mechanisms
+        lookup = d.construction === :piecewise_linear_q_lookup
+        measured = d.angular_validation_status in (:measured, :limited_by_grid)
+        channels[String(name)] = Dict{String,Any}(
+            "construction"=>String(d.construction),
+            "lookup_nodes"=>d.lookup_nodes,
+            "lookup_nodes_scaled"=>copy(d.lookup_nodes_scaled),
+            "lookup_units"=>"L0^-1",
+            "node_history"=>copy(d.node_history),
+            "residual_history"=>copy(d.residual_history),
+            "lookup_strict"=>lookup ? options.strict : nothing,
+            "lookup_validation_fractions"=>lookup ? collect(options.validation_fractions) : nothing,
+            "lookup_relative_tolerance"=>lookup ? options.relative_tolerance : nothing,
+            "lookup_angles_rad"=>lookup ? copy(grids.φ) : nothing,
+            "angular_quadrature_tolerance"=>d.angular_quadrature_checked ?
+                options.impurity_angular_tolerance : nothing,
+            "direct_q_evaluations"=>d.direct_q_evaluations,
+            "sampled_global_relative_residual"=>lookup ? d.sampled_global_relative_residual : nothing,
+            "sampled_pointwise_relative_residual"=>lookup ? d.sampled_pointwise_relative_residual : nothing,
+            "angular_validation_pairs_requested"=>d.angular_validation_pairs_requested,
+            "angular_validation_pairs_checked"=>d.angular_validation_pairs_checked,
+            "angular_validation_status"=>String(d.angular_validation_status),
+            "angular_validation_indices_one_based"=>[collect(pair) for pair in d.angular_validation_indices],
+            "angular_validation_method"=>lookup ? "same_angles_direct_vs_lookup" :
+                d.angular_quadrature_checked ? "adaptive_quadrature_all_pairs" : nothing,
+            "sampled_angular_relative_residual"=>lookup && measured ?
+                d.sampled_angular_relative_residual : nothing,
+            "angular_quadrature_checked"=>d.angular_quadrature_checked,
+            "angular_quadrature_relative_error"=>d.angular_quadrature_relative_error,
+            "accepted"=>d.accepted,
+            "used_rejected_table"=>d.used_rejected_table,
+        )
+    end
+    z = diagnostics.longitudinal
+    longitudinal = z === nothing ? nothing : Dict{String,Any}(
+        "construction"=>String(z.construction), "nodes"=>z.nodes, "cutoff_scaled"=>z.cutoff,
+        "axis_scaled"=>copy(grids.qᶻ), "weights_scaled"=>copy(grids.wᑫᶻ), "units"=>"L0^-1",
+        "qbar_probes"=>collect(z.qbar_probes), "relative_indicators"=>collect(z.relative_indicators),
+        "tolerance"=>z.tolerance, "seed_panels"=>z.seed_panels,
+        "form_factor_evaluations"=>z.form_factor_evaluations,
+    )
+    return Dict{String,Any}("channels"=>channels, "longitudinal"=>longitudinal,
+        "worst_measured_relative_residual"=>diagnostics.worst_measured_relative_residual,
+        "all_accepted"=>diagnostics.all_accepted)
+end
+_kernel_assembly_checks(::Nothing, grids, options) = nothing
+
 function Base.show(io::IO, diagnostic::KernelInterpolationDiagnostic)
     print(
         io,
@@ -94,6 +176,12 @@ function Base.show(io::IO, diagnostic::KernelInterpolationDiagnostic)
         ),
         ", accepted=",
         diagnostic.accepted,
+        ", angular_pairs=",
+        diagnostic.angular_validation_pairs_checked,
+        ", angular_status=",
+        diagnostic.angular_validation_status,
+        ", used_rejected_table=",
+        diagnostic.used_rejected_table,
         ")",
     )
 end
@@ -260,6 +348,7 @@ function _validation_metrics(nodes, values, evaluate, cache, fractions::Tuple)
 end
 
 function _selected_momentum_pairs(Nk::Int, requested::Int)
+    Nk > 0 && requested >= 0 || throw(ArgumentError("invalid angular validation size"))
     requested == 0 && return Tuple{Int,Int}[]
     middle = cld(Nk, 2)
     candidates = [
@@ -274,7 +363,17 @@ function _selected_momentum_pairs(Nk::Int, requested::Int)
         (Nk, middle),
     ]
     unique!(candidates)
-    return candidates[1:min(requested, length(candidates))]
+    requested <= length(candidates) && return resize!(candidates, requested)
+    # Keep the original sentinel pairs first. Extend that fixed prefix without
+    # materializing the whole Cartesian product for a small requested sample.
+    prefix = Set(candidates)
+    for offset in 0:(Nk-1), m in 1:Nk
+        pair = (m, mod1(m + offset, Nk))
+        pair in prefix && continue
+        push!(candidates, pair)
+        length(candidates) == requested && break
+    end
+    return candidates
 end
 
 function _angular_validation_metrics(
@@ -283,35 +382,42 @@ function _angular_validation_metrics(
     evaluate,
     cache,
     grids::ModelGrids,
-    requested_pairs::Int,
+    pairs::Vector{Tuple{Int,Int}};
+    uncached = Ref(0),
 )
-    pairs = _selected_momentum_pairs(length(grids.κ), requested_pairs)
     isempty(pairs) && return 0.0
-    exact_blocks = Array{ComplexF64,4}[]
-    approximate_blocks = Array{ComplexF64,4}[]
-    for (m, mp) in pairs
-        exact = zeros(ComplexF64, size(values[1]))
-        approximate = similar(exact)
+    scale = worst = 0.0
+    exact = zeros(ComplexF64, size(values[1]))
+    approximate = similar(exact)
+    for (i, (m, mp)) in enumerate(pairs)
+        fill!(exact, 0)
         fill!(approximate, 0)
         for φ in grids.φ
             q = sqrt(
                 max(grids.κ[m]^2 + grids.κ[mp]^2 - 2grids.κ[m] * grids.κ[mp] * cos(φ), 0.0),
             )
-            exact .+= _cached_kernel_value!(cache, evaluate, q)
+            # Retain at most the original nine sentinel pairs in the q cache.
+            # Additional requested pairs are streamed rather than retaining
+            # a four-index tensor per angle of every momentum pair.
+            if i <= 9 || haskey(cache, q)
+                exact .+= _cached_kernel_value!(cache, evaluate, q)
+            else
+                exact .+= evaluate(q)
+                uncached[] += 1
+            end
             approximate .+= _lookup_block(nodes, values, q)
         end
         exact ./= length(grids.φ)
         approximate ./= length(grids.φ)
-        push!(exact_blocks, exact)
-        push!(approximate_blocks, approximate)
+        scale = max(scale, maximum(abs, exact))
+        worst = max(worst, maximum(abs, exact - approximate))
     end
-    scale = maximum(maximum(abs, block) for block in exact_blocks)
-    scale > 0 || return 0.0
-    return maximum(
-        maximum(abs, exact - approximate) for
-        (exact, approximate) in zip(exact_blocks, approximate_blocks)
-    ) / scale
+    return iszero(scale) ? (iszero(worst) ? 0.0 : Inf) : worst / scale
 end
+
+_angular_validation_metrics(nodes, values, evaluate, cache, grids::ModelGrids, requested::Int) =
+    _angular_validation_metrics(nodes, values, evaluate, cache, grids,
+        _selected_momentum_pairs(length(grids.κ), requested))
 
 function _assemble_lookup_kernel(nodes, values, grids::ModelGrids, Nb::Int)
     Nk = length(grids.κ)
@@ -373,7 +479,8 @@ function _adaptive_pair_angles!(store,evaluate,grids,mechanism,tolerance;initial
     end
     error_max = maximum(errors)
     return KernelInterpolationDiagnostic(mechanism,:adaptive_transformed_simpson,0,
-        sum(evaluations),0.0,0.0,error_max,Int[],[error_max],true,true,error_max)
+        sum(evaluations),0.0,0.0,error_max,Int[],[error_max],true,true,error_max;
+        checked = Nk*Nk, status = :measured)
 end
 
 function _assemble_adaptive_angular_kernel(evaluate,grids,Nb,mechanism,tolerance;initial_panels=8)
@@ -404,6 +511,8 @@ function _tabulated_angular_kernel(
     final_pointwise = Inf
     final_angular = Inf
     accepted = false
+    pairs = _selected_momentum_pairs(length(grids.κ), options.angular_validation_pairs)
+    uncached = Ref(0)
 
     while true
         # Screened Coulomb and Fröhlich kernels have their largest curvature
@@ -428,7 +537,8 @@ function _tabulated_angular_kernel(
             evaluate,
             cache,
             grids,
-            options.angular_validation_pairs,
+            pairs;
+            uncached,
         )
         measured = maximum((global_residual, pointwise_residual, angular_residual))
         push!(node_history, nodes_count)
@@ -445,7 +555,7 @@ function _tabulated_angular_kernel(
         mechanism,
         :piecewise_linear_q_lookup,
         length(final_nodes),
-        length(cache),
+        length(cache) + uncached[],
         final_global,
         final_pointwise,
         final_angular,
@@ -453,7 +563,14 @@ function _tabulated_angular_kernel(
         residual_history,
         accepted,
         false,
-        nothing,
+        nothing;
+        requested = options.angular_validation_pairs,
+        checked = length(pairs),
+        status = isempty(pairs) ? :not_requested :
+                 length(pairs) < options.angular_validation_pairs ? :limited_by_grid : :measured,
+        indices = pairs,
+        grid = final_nodes,
+        used_rejected_table = !accepted && !options.strict,
     )
     if !accepted && options.strict
         throw(
@@ -552,13 +669,16 @@ function _exact_kernel_diagnostic(mechanism::Symbol, construction::Symbol)
         Float64[],
         true,
         false,
-        nothing,
+        nothing;
+        checked = 0,
+        status = :not_applicable,
     )
 end
 
 function _normalize_production_kernels(
     raw::Dict{Symbol,Array{ComplexF64,6}},
     Fᴸᴼ::Array{ComplexF64,3},
+    kernel_build::Symbol = :external,
 )
     requested = [name for name in _SCATTERING_MECHANISM_ORDER if haskey(raw, name)]
     enabled = Symbol[]
@@ -580,7 +700,7 @@ function _normalize_production_kernels(
         raw[name] ./= q
         normalized[name] = raw[name]
     end
-    return KernelSet(normalized, qᴷ, Fᴸᴼ, enabled)
+    return KernelSet(normalized, qᴷ, Fᴸᴼ, enabled, kernel_build, nothing)
 end
 
 """
@@ -646,7 +766,7 @@ function build_kernels_production(
             _tabulated_angular_kernel(:LO, evaluator, grids, Nb, options)
     end
 
-    kernel_set = _normalize_production_kernels(raw, Fᴸᴼ)
+    kernel_set = _normalize_production_kernels(raw, Fᴸᴼ, :tabulated)
     worst =
         isempty(diagnostics) ? 0.0 :
         maximum(
@@ -734,7 +854,10 @@ function build_kernels_exact_parallel(
         end
     end
 
-    kernels = _normalize_production_kernels(raw, Fᴸᴼ)
+    mode = adaptive_other_angles && scattering.impurity && impurity_angular !== :adaptive ?
+           :external : adaptive_other_angles ? :adaptive_all_angles :
+           impurity_angular === :adaptive ? :adaptive_direct : :direct
+    kernels = _normalize_production_kernels(raw, Fᴸᴼ, mode)
     worst =
         isempty(diagnostics) ? 0.0 :
         maximum(d.sampled_angular_relative_residual for d in values(diagnostics))
@@ -787,8 +910,11 @@ end
 [`build_problem`](@ref). Перед выделением базиса и ядер выполняется
 консервативная проверка ОЗУ. Сохраняются координатная дискретизация,
 базис, шестимерная форма ядер и смысл энергетических сдвигов.
-Ядра строятся функцией [`build_kernels_production`](@ref), а измеренная
-погрешность интерполяции сохраняется в `kernel_diagnostics`.
+Базис и способ сборки ядер задаются `production_options.algorithms`.
+Используется тот же построитель, что и при расширении области в
+[`solve_adaptive_production`](@ref). Аргумент `localization` сохранён
+для отдельного вызова без `production_options`. Если переданы оба
+аргумента, их значения локализации должны совпадать.
 
 Именованный кортеж содержит `problem`, `kernel_diagnostics` и
 `memory_estimate`. При `energy_shift=:sparse_plan` в `NEGFProblem` хранятся
@@ -804,65 +930,33 @@ function build_problem_production(;
     numerical::NumericalParameters = reference_production_numerics(),
     scattering::ScatteringOptions = default_scattering(),
     scales::ScaleSystem = ScaleSystem(),
-    production_options::ProductionOptions = ProductionOptions(),
+    production_options::Union{Nothing,ProductionOptions} = nothing,
     kernel_options::ProductionKernelOptions = ProductionKernelOptions(),
-    localization::Symbol = :pzp,
+    localization::Union{Nothing,Symbol} = nothing,
     validate_static::Bool = true,
     physical_models::PhysicalModelOptions = PhysicalModelOptions(),
 )
+    if production_options === nothing
+        production_options = ProductionOptions(algorithms = AlgorithmOptions(
+            localization = something(localization, AlgorithmOptions().localization),
+        ))
+    end
+    algorithms = production_options.algorithms
+    algorithms.solver_backend === :production ||
+        throw(ArgumentError("build_problem_production requires solver_backend=:production"))
+    localization === nothing || localization === algorithms.localization ||
+        throw(ArgumentError("localization conflicts with production_options.algorithms.localization"))
     physical = resolve_physical_models(physical, physical_models)
     grids = build_grids(physical, numerical, scales)
     estimate = _preflight_production_memory(numerical, scattering, production_options;
         energy_nodes = grids.ε)
-    profiles = build_profiles(physical, numerical, scales, grids)
-    basis = build_basis(physical, numerical, scales, grids, profiles; localization)
-    grids, longitudinal = _configured_longitudinal_grid(
-        physical,numerical,scales,grids,basis,scattering,kernel_options)
-    kernels, diagnostics = build_kernels_production(
-        physical,
-        numerical,
-        scattering,
-        scales,
-        grids,
-        profiles,
-        basis;
-        options = kernel_options,
+    built = _assemble_configured_problem(
+        physical, numerical, scales, scattering, algorithms, kernel_options, grids;
+        solver_backend = :production, validate_static, physical_models,
     )
-    W₊ᴱᵖ, W₋ᴱᵖ, W₊ᴸᴼ, W₋ᴸᴼ, shift_rule =
-        _problem_energy_shifts(physical, scales, grids, production_options.algorithms, :production)
-    augmented_kernels = add_sppa_kernel(
-        physical,
-        scales,
-        grids,
-        basis,
-        kernels,
-        physical_models.electron_electron,
+    return (
+        problem = built.problem,
+        kernel_diagnostics = built.kernel_diagnostics,
+        memory_estimate = estimate,
     )
-    problem = NEGFProblem(
-        physical,
-        numerical,
-        scattering,
-        scales,
-        grids,
-        profiles,
-        basis,
-        augmented_kernels,
-        W₊ᴱᵖ,
-        W₋ᴱᵖ,
-        W₊ᴸᴼ,
-        W₋ᴸᴼ,
-        shift_rule,
-        physical_models,
-    )
-
-    if validate_static
-        report = validate_problem(problem)
-        report.passed || throw(
-            ArgumentError(
-                "static production model validation failed: " * join(report.messages, "; "),
-            ),
-        )
-    end
-    return (problem = problem, kernel_diagnostics = _with_longitudinal_diagnostic(diagnostics,longitudinal),
-        memory_estimate = estimate)
 end

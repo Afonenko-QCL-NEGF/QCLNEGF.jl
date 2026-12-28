@@ -616,6 +616,12 @@ end
 свёртке множитель восстанавливается точно. Это позволяет использовать
 слагаемые порядка единицы без изменения отображения.
 
+`kernel_build` хранит способ построения готовых тензоров.
+`assembly_options` содержит параметры повторной сборки сконфигурированной
+задачи, `assembly_checks` сохраняет выполненные проверки. Четырёхаргументный
+конструктор для внешних тензоров сохраняет метку `:external` без параметров
+повторной сборки.
+
 См. [микроскопические ядра и свёртки](@ref theory-kernels) и
 [контракт массивов](@ref array-contracts).
 """
@@ -624,7 +630,15 @@ struct KernelSet
     qᴷ::Dict{Symbol,Float64}
     Fᴸᴼ::Array{ComplexF64,3}
     enabled::Vector{Symbol}
+    kernel_build::Symbol
+    assembly_options::Union{Nothing,NamedTuple}
+    assembly_checks::Union{Nothing,Dict{String,Any}}
 end
+
+# Externally supplied tensors have no reproducible assembly recipe.
+KernelSet(K, qᴷ, Fᴸᴼ, enabled) = KernelSet(K, qᴷ, Fᴸᴼ, enabled, :external, nothing)
+KernelSet(K, qᴷ, Fᴸᴼ, enabled, build, options) =
+    KernelSet(K, qᴷ, Fᴸᴼ, enabled, build, options, nothing)
 
 """Явно задаваемые физические приближения. Параметры вычислительной реализации
 не определяют этот выбор.
@@ -980,6 +994,8 @@ struct SCBAResult
     quality::Symbol
     restart_contract::Union{Nothing,Dict{String,Any}}
     mixer_state::SCBAMixerState
+    restart_hartree::Union{Nothing,Vector{Float64}}
+    working_options::Union{Nothing,SolverOptions}
 
     function SCBAResult(
         green::GreenState,
@@ -992,7 +1008,9 @@ struct SCBAResult
         status::Symbol,
         quality::Symbol,
         restart_contract::Union{Nothing,Dict{String,Any}} = nothing,
-        mixer_state::SCBAMixerState = SCBAMixerState(),
+        mixer_state::SCBAMixerState = SCBAMixerState();
+        restart_hartree::Union{Nothing,AbstractVector{<:Real}} = nothing,
+        working_options::Union{Nothing,SolverOptions} = nothing,
     )
         _check_inner_scba_result_classification(converged, status, quality)
         return new(
@@ -1007,6 +1025,8 @@ struct SCBAResult
             quality,
             restart_contract,
             mixer_state,
+            restart_hartree === nothing ? nothing : Vector{Float64}(restart_hartree),
+            working_options,
         )
     end
 end

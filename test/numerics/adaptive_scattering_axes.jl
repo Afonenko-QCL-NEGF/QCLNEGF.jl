@@ -41,6 +41,11 @@ effective(problem,channel) = problem.kernels.K[channel] .* problem.kernels.qᴷ[
         diagnostic = compact.kernel_diagnostics.mechanisms[channel]
         @test diagnostic.angular_quadrature_checked
         @test diagnostic.angular_quadrature_relative_error <= 1e-5
+        record = compact.problem.kernels.assembly_checks["channels"][String(channel)]
+        @test record["angular_validation_pairs_checked"] == compact.problem.numerical.N_k^2
+        @test record["angular_quadrature_relative_error"] == diagnostic.angular_quadrature_relative_error
+        @test record["angular_quadrature_tolerance"] == 1e-5
+        @test isnothing(record["sampled_angular_relative_residual"])
         reference = effective(dense.problem,channel)
         candidate = effective(compact.problem,channel)
         @test norm(candidate-reference) <= 3e-5*norm(reference)
@@ -65,6 +70,11 @@ end
     @test sum(axes.wᑫᶻ) ≈ sum(old.wᑫᶻ)
     @test axes.κ == old.κ
     @test adaptive.kernel_diagnostics.longitudinal.seed_panels < (n.N_qz-1)÷2
+    evidence = adaptive.problem.kernels.assembly_checks["longitudinal"]
+    @test evidence["axis_scaled"] == axes.qᶻ
+    @test evidence["weights_scaled"] == axes.wᑫᶻ
+    @test evidence["tolerance"] == opts.longitudinal_relative_tolerance
+    @test length(evidence["qbar_probes"]) == length(evidence["relative_indicators"]) == 3
     reference = effective(dense.problem,:LO)
     candidate = effective(adaptive.problem,:LO)
     base = effective(baseline.problem,:LO)

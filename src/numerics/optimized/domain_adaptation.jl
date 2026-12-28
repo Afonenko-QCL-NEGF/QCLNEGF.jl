@@ -1,4 +1,34 @@
-"""Выбрать более широкие границы энергетического окна с тем же шагом ΔE."""
+function _adaptive_kernel_options(problem, production_options, kernel_options)
+    _check_production_problem(problem, production_options; rebuild = true)
+    recipe = problem.kernels.assembly_options
+    original = recipe === nothing ? ProductionKernelOptions() : ProductionKernelOptions(; recipe...)
+    if kernel_options === nothing
+        kernel_options = original
+    elseif kernel_options != original
+        throw(ArgumentError("energy adaptation requires the original kernel assembly options"))
+    end
+    return kernel_options
+end
+
+# Record the actual assembly of this domain. An uninstrumented input can have
+# the same declared recipe as its rebuild and still lack recorded checks.
+function _adaptive_kernel_record(problem, algorithms, kernel_options)
+    kernels = problem.kernels
+    recipe = kernels.assembly_options
+    settings = recipe === nothing ? nothing : Dict{String,Any}(
+        String(name) => (value isa Tuple ? collect(value) : value)
+        for (name, value) in pairs(recipe)
+    )
+    return Dict{String,Any}(
+        "kernel_build"=>String(kernels.kernel_build),
+        "assembly_options"=>settings,
+        "kernel_checks"=>deepcopy(kernels.assembly_checks),
+        "scattering_plan_evidence_class"=>recipe === nothing ? nothing :
+            String(scattering_evidence_class(scattering_numerical_plan(algorithms, kernel_options))),
+    )
+end
+
+"""Выбрать более широкие границы энергетического окна без увеличения шага ΔE."""
 function _adapted_energy_parameters(
     problem::NEGFProblem,
     coverage::RepresentationCoverage,
@@ -30,20 +60,22 @@ end
 """
     solve_adaptive_production(problem; domain_adaptation, kernel_options, ...)
 
-Выполнить ограниченное расширение энергетического окна при том же шаге.
+Выполнить ограниченное расширение энергетического окна без увеличения шага.
 Для каждой новой области заново строятся проекции базиса, ядра и кэш.
 Расчёт на расширенной области начинается с нового начального состояния.
 Перед решением о расширении сохранённые состояния передаются в
 `observation_sink`. Итог включает метрики, идентификаторы и фактические затраты
-для каждой области. Политика меняет только энергию. О недостаточном
+для каждой области. В строке `revisions` и в промежуточной контрольной
+точке `kernel_assembly` описывает ядра именно данной области.
+Политика меняет только энергию. О недостаточном
 разрешении по импульсу или базису сообщается отдельно.
 """
 function solve_adaptive_production(
     problem::NEGFProblem;
     domain_adaptation::DomainAdaptationPolicy = DomainAdaptationPolicy(),
     options::SolverOptions = reference_production_solver_options(),
-    production_options::ProductionOptions = ProductionOptions(),
-    kernel_options::ProductionKernelOptions = ProductionKernelOptions(),
+    production_options::ProductionOptions = _default_production_options(problem),
+    kernel_options::Union{Nothing,ProductionKernelOptions} = nothing,
     observation_sink::Union{Nothing,Function} = nothing,
     checkpoint_sink::Union{Nothing,Function} = nothing,
     history_observer::Union{Nothing,Function} = nothing,
@@ -78,18 +110,20 @@ function solve_adaptive_production(
         initial_poisson_streak,
         history_observer,
     )
+    kernel_options = _adaptive_kernel_options(problem, production_options, kernel_options)
     revisions =
         initial_adaptation===nothing ? Dict{String,Any}[] :
         Dict{String,Any}[Dict{String,Any}(r) for r in initial_adaptation["revisions"]]
     current = problem
     expansions = initial_adaptation===nothing ? 0 : Int(initial_adaptation["expansions"])
     first_resumed_domain = expansions
-    function annotated_sink(sink)
+    function annotated_sink(sink, assembly)
         sink===nothing && return nothing
         return function (state, analysis)
             state.observables[:adaptation_checkpoint]=Dict(
                 "expansions"=>expansions,
                 "revisions"=>deepcopy(revisions),
+                "kernel_assembly"=>deepcopy(assembly),
                 "policy"=>_restart_contract_value(domain_adaptation),
             )
             return sink(state, analysis)
@@ -97,6 +131,7 @@ function solve_adaptive_production(
     end
     latest = nothing
     while true
+        assembly = _adaptive_kernel_record(current, production_options.algorithms, kernel_options)
         estimate = representation_coverage(
             current;
             hartree = expansions==0 && initial_Uᴴ !== nothing ? initial_Uᴴ :
@@ -113,6 +148,7 @@ function solve_adaptive_production(
                 Dict(
                     "revision"=>expansions,
                     "source"=>"preflight_estimate",
+                    "kernel_assembly"=>assembly,
                     "discretization_id"=>estimate.discretization_id,
                     "basis_id"=>estimate.basis_id,
                     "E_min_eV"=>_electronvolts(current.numerical.E_min),
@@ -132,7 +168,7 @@ function solve_adaptive_production(
                 production_options,
                 history_observer,
                 observation_sink,
-                checkpoint_sink = annotated_sink(checkpoint_sink),
+                checkpoint_sink = annotated_sink(checkpoint_sink, assembly),
                 cache = expansions==first_resumed_domain ? cache : nothing,
                 initial_Uᴴ = expansions==first_resumed_domain ? initial_Uᴴ : nothing,
                 initial_scba = let state =
@@ -151,7 +187,7 @@ function solve_adaptive_production(
                                          initial_poisson_streak : nothing,
             )
             initial_scba = nothing
-            measured = measured_representation_coverage(current, latest.scba, latest.Uᴴ)
+            measured = measured_representation_coverage(current, latest.scba, latest.Uᴴ; options)
             estimate = measured.estimate
             energy_bad =
                 maximum((
@@ -166,6 +202,9 @@ function solve_adaptive_production(
                 Dict(
                     "revision"=>expansions,
                     "source"=>"measured_state",
+                    "kernel_assembly"=>assembly,
+                    "energy_window_fraction"=>options.energy_tail_window_fraction,
+                    "momentum_window_fraction"=>options.momentum_tail_window_fraction,
                     "discretization_id"=>estimate.discretization_id,
                     "basis_id"=>estimate.basis_id,
                     "hartree_id"=>estimate.hartree_id,

@@ -283,7 +283,7 @@ function algorithm_impact(options::AlgorithmOptions)
        options.transverse_momentum != :resolved ||
        options.embedding !== :full_cell_resolvent
         return :physical_model
-    elseif options.occupation_normalization === :unconstrained ||
+    elseif options.occupation_normalization !== :paired_convex ||
            options.elastic_retarded === :direct_green ||
            options.localization in (:none, :real_space) ||
            options.hilbert === :product_integration ||

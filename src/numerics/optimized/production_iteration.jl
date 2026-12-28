@@ -67,26 +67,38 @@ function _production_scba_candidate(
 end
 
 """
-    fresh_scba_map(problem, Uᴴ, state; production_options=ProductionOptions(), cache=nothing)
+    fresh_scba_map(problem, Uᴴ, state; production_options=nothing, cache=nothing)
 
 Вычислить новые собственные энергии каналов и двух границ из `state.green`
 при фиксированном потенциале Хартри `Uᴴ`. Состояние должно быть согласовано
 с задачей и её базисом. Входные поля остаются доступны в памяти, смешивание
 и запись состояния не выполняются. Возвращает `FixedPointAuditCandidate`,
-который можно передать в [`fresh_fixed_point_metrics`](@ref).
+который можно передать в [`fresh_fixed_point_metrics`](@ref). По умолчанию
+метод берётся из контракта SCBA. Исторический результат без контракта
+соответствует учебному решателю с замыканием Гильберта. Для отдельного
+сравнения можно явно передать настройки оптимизированного решателя.
 """
 function fresh_scba_map(
     problem::NEGFProblem,
     Uᴴ::AbstractVector{<:Real},
     state::SCBAResult;
-    production_options::ProductionOptions = ProductionOptions(),
+    production_options::Union{Nothing,ProductionOptions} = nothing,
     cache::Union{Nothing,ProductionCache} = nothing,
 )
-    _check_production_options(production_options)
     n = problem.numerical
+    length(Uᴴ) == n.N_z || throw(DimensionMismatch("Hartree field differs from the assembled problem"))
     expected = (n.N_E, n.N_k, n.N_b, n.N_b)
     all(size(getfield(state.green, component)) == expected for component in (:Gᴿ, :Gˡ, :Gᵍ, :A)) ||
         throw(DimensionMismatch("SCBA Green arrays do not match the assembled problem"))
+    if production_options === nothing
+        algorithms = _algorithm_options_from_contract(state.restart_contract, problem)
+        if algorithms.solver_backend === :educational
+            cache === nothing || throw(ArgumentError("reference map cannot use a production cache"))
+            return _reference_audit_candidate(problem, state; elastic_retarded = algorithms.elastic_retarded)
+        end
+        production_options = ProductionOptions(; algorithms)
+    end
+    _check_production_problem(problem, production_options)
     cache === nothing && (cache = build_production_cache(problem; options = production_options))
     cache = _validated_production_cache(cache, problem, production_options)
     h = project_hamiltonians(problem, Uᴴ)

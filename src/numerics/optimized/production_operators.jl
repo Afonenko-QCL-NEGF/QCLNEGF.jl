@@ -724,9 +724,11 @@ end
 function _uniform_energy_spacing(ε::AbstractVector{<:Real})
     length(ε) ≥ 2 || throw(ArgumentError("at least two energy nodes are required"))
     Δε = Float64(ε[2] - ε[1])
-    Δε > 0 || throw(ArgumentError("energy grid must be strictly increasing"))
+    isfinite(Δε) && Δε > 0 || throw(ArgumentError("energy spacing must be finite and positive"))
     deviation = maximum(abs.(diff(ε) .- Δε))
-    tolerance = 256eps(Float64) * max(maximum(abs, ε), abs(Δε), 1.0)
+    # Allow coordinate rounding on long ranges, bounded relative to the step.
+    # An absolute unit floor would accept even a factor of two on a tiny grid.
+    tolerance = min(256eps(Float64) * max(maximum(abs, ε), Δε), sqrt(eps(Float64)) * Δε)
     deviation ≤ tolerance ||
         throw(ArgumentError("FFT Hilbert transform requires a uniform energy grid"))
     return Δε
@@ -1268,14 +1270,17 @@ function _scattering_candidate_production(
     for mechanism in problem.kernels.enabled
         if mechanism === :electron_electron
             components = sppa_components(problem, green)
-            sigmaR, _, residual = _retarded_self_energy_selected(
+            verify = return_roundoff && options.verify_fft_roundoff
+            retarded = _retarded_self_energy_selected(
                 components.lesser,
                 components.greater,
                 problem,
                 cache,
                 options;
-                return_roundoff = true,
+                return_roundoff = verify,
             )
+            sigmaR = first(retarded)
+            verify && (roundoff = max(roundoff, retarded[3]))
             for m in axes(sigmaR, 2), e in axes(sigmaR, 1)
                 @views sigmaR[e, m, :, :] .+= components.exchange
             end
@@ -1284,7 +1289,6 @@ function _scattering_candidate_production(
                 problem,
                 options.algorithms,
             )
-            roundoff = max(roundoff, residual)
             continue
         end
         op = cache.kernels[mechanism]

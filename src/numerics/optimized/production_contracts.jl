@@ -462,6 +462,35 @@ struct ProductionSweepResult
     summary_path::String
 end
 
+function _default_production_options(problem::NEGFProblem)
+    build = problem.kernels.kernel_build
+    return ProductionOptions(algorithms = AlgorithmOptions(
+        localization = problem.basis.localization,
+        kernel_build = build === :external ? AlgorithmOptions().kernel_build : build,
+        energy_shift = problem.energy_shift_discretization === :finite_volume_piecewise_constant ?
+            :conservative_pair : :sparse_plan,
+    ))
+end
+
+function _check_production_problem(problem::NEGFProblem, options::ProductionOptions; rebuild = false)
+    _check_production_options(options)
+    a = options.algorithms
+    a.solver_backend === :production ||
+        throw(ArgumentError("production solver requires solver_backend=:production"))
+    a.localization === problem.basis.localization ||
+        throw(ArgumentError("requested localization differs from the assembled basis"))
+    kernels = problem.kernels
+    # Legacy build_problem tensors can be reused with the historical production
+    # defaults. Their source is direct, and is never inferred from those defaults.
+    legacy = kernels.assembly_options === nothing && kernels.kernel_build === :direct &&
+             a.kernel_build === :tabulated
+    if kernels.kernel_build !== a.kernel_build &&
+       (rebuild || !(legacy || kernels.kernel_build === :external))
+        throw(ArgumentError("requested kernel_build differs from the assembled kernels"))
+    end
+    return options
+end
+
 function _check_production_options(options::ProductionOptions)
     _check_algorithm_options(options.algorithms)
     options.memory_budget_bytes > 0 ||

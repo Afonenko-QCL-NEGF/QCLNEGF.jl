@@ -220,7 +220,14 @@ function solve(
     observables[:warnings] = warnings
     observables[:acceptance_measurement_context] = Dict{String,Any}(
         "backend"=>"educational",
-        "hilbert_roundoff_measured"=>true,
+        "contractions"=>Dict(
+            String(name)=>Dict{String,Any}(
+                "method"=>name === :electron_electron ? "sppa_local" : "literal",
+                "low_rank_parameters_applied"=>false,
+                "rank"=>nothing,
+                "relative_frobenius_residual"=>nothing,
+            ) for name in problem.kernels.enabled
+        ),
         "fresh_candidate_required"=>true,
     )
     dummy = ConvergenceReport(false, Dict{Symbol,Float64}(), String[])
@@ -237,19 +244,17 @@ function solve(
         status,
     )
     quality_report = _final_quality_report(provisional, outer_converged)
+    _publish_roundoff_coverage!(
+        observables, problem, quality_report.report,
+        _reference_algorithm_options(problem, elastic_retarded); requested = true,
+    )
     _publish_charge_diagnostics!(observables, quality_report.report)
-    _publish_model_diagnostics!(observables, problem, final_scba, Uᴴ)
+    _publish_model_diagnostics!(observables, problem, final_scba, Uᴴ, options)
     final_warning = _final_validation_warning(provisional, quality_report)
     final_warning === nothing || push!(warnings, final_warning)
     report = quality_report.report
     converged = quality_report.converged
-    final_status =
-        converged ? :converged :
-        quality_report.approximate ? :approximate :
-        (
-            outer_converged && !final_scba.converged ? :final_scba_failed :
-            outer_converged && !report.passed ? :validation_failed : status
-        )
+    final_status = _outer_termination_status(final_scba, outer_converged, quality_report, status)
     result = NEGFSolution(
         problem,
         options,

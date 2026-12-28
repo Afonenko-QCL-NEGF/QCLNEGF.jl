@@ -1,13 +1,28 @@
 function _algorithm_options_from_solution(solution::NEGFSolution)
     contract = get(solution.observables, :restart_contract, solution.scba.restart_contract)
-    contract === nothing && return AlgorithmOptions(
-        solver_backend = :educational,
-        energy_shift = :dense,
-        hilbert = :direct,
-        contraction = :literal,
-        kernel_build = :direct,
+    algorithms = _algorithm_options_from_contract(
+        contract, solution.problem;
         elastic_retarded = Symbol(get(solution.observables, :elastic_retarded, "hilbert")),
     )
+    context = get(solution.observables, :acceptance_measurement_context, nothing)
+    if context !== nothing && haskey(context, "backend")
+        context["backend"] == String(algorithms.solver_backend) ||
+            throw(ArgumentError("saved solver backend differs from the measured execution"))
+    end
+    saved = solution.scba.restart_contract
+    if saved !== nothing && saved != contract
+        inner = _algorithm_options_from_contract(saved, solution.problem)
+        if algorithms.solver_backend === :production
+            inner == algorithms || throw(ArgumentError("saved production and SCBA algorithms differ"))
+        elseif inner.solver_backend !== :educational || inner.elastic_retarded !== algorithms.elastic_retarded
+            throw(ArgumentError("saved reference and SCBA closure differ"))
+        end
+    end
+    return algorithms
+end
+
+function _algorithm_options_from_contract(contract, problem; elastic_retarded = :hilbert)
+    contract === nothing && return _reference_algorithm_options(problem, elastic_retarded)
     raw = get(contract, "algorithms", nothing)
     raw isa AbstractDict ||
         throw(ArgumentError("saved solver algorithm identity is unavailable"))
@@ -30,46 +45,35 @@ function _audit_candidate_for_solution(solution::NEGFSolution)
         return _reference_audit_candidate(
             solution.problem, solution.scba; elastic_retarded = algorithms.elastic_retarded,
         )
-    production = ProductionOptions(algorithms = algorithms)
-    cache = build_production_cache(solution.problem; options = production)
-    scattering, roundoff = _scattering_candidate_production(
-        solution.problem,
-        solution.scba.green,
-        cache,
-        production;
-        return_roundoff = true,
+    return fresh_scba_map(
+        solution.problem, solution.Uᴴ, solution.scba;
+        production_options = ProductionOptions(; algorithms),
     )
-    embedding, plus, minus = _embedding_self_energy_selected(
-        solution.problem,
-        solution.scba.green,
-        cache,
-        production;
-        scattering,
-        h = project_hamiltonians(solution.problem, solution.Uᴴ),
-    )
-    return FixedPointAuditCandidate(scattering, embedding, plus, minus, roundoff)
 end
 
 """
-    certify_solution(solution; max_scba=2000, max_poisson=10, backend=:production)
+    certify_solution(solution; max_scba=2000, max_poisson=10, backend=nothing)
 
 Запустить ограниченную проверку с сохранённого состояния. Дополнительный
 лимит итераций выделяется отдельно. Приближённое завершение и ранняя
 остановка по стагнации отключены. Пороги не слабее исходных. При неудаче
 возвращаются данные с результатом научной проверки. Физическая модель
-и дискретизация сохраняются.
+и дискретизация сохраняются. Используется тот же решатель, что и при
+получении исходного состояния.
 """
 function certify_solution(
     solution::NEGFSolution;
     max_scba::Integer = 2000,
     max_poisson::Integer = 10,
-    backend::Symbol = :production,
+    backend::Union{Nothing,Symbol} = nothing,
     production_options::Union{Nothing,ProductionOptions} = nothing,
 )
     max_scba > 0 && max_poisson > 0 ||
         throw(ArgumentError("certification budgets must be positive"))
-    backend in (:production, :educational) ||
-        throw(ArgumentError("unknown certification backend"))
+    algorithms = _algorithm_options_from_solution(solution)
+    backend = something(backend, algorithms.solver_backend)
+    backend === algorithms.solver_backend ||
+        throw(ArgumentError("certification backend differs from the published state"))
     base = SolverTolerances()
     previous = solution.options.tolerances
     tolerances = SolverTolerances(;
@@ -104,18 +108,16 @@ function certify_solution(
         )...,
     )
     if backend === :educational
-        _algorithm_options_from_solution(solution).solver_backend === :educational || throw(
-            ArgumentError("educational certification cannot change the saved physical map"),
-        )
+        production_options === nothing ||
+            throw(ArgumentError("educational certification cannot use production_options"))
         result = solve(
             solution.problem;
             options,
             initial_Uᴴ = solution.Uᴴ,
             initial_scba = solution.scba,
-            elastic_retarded = _algorithm_options_from_solution(solution).elastic_retarded,
+            elastic_retarded = algorithms.elastic_retarded,
         )
     else
-        algorithms = _algorithm_options_from_solution(solution)
         production =
             production_options === nothing ? ProductionOptions(algorithms = algorithms) :
             production_options
@@ -135,6 +137,10 @@ function certify_solution(
     end
     result.observables[:certification] = Dict{String,Any}(
         "explicit"=>true,
+        "backend"=>String(backend),
+        "scope"=>"fixed_discretization",
+        "grid_refined"=>false,
+        "kernels_rebuilt"=>false,
         "max_scba"=>Int(max_scba),
         "max_poisson"=>Int(max_poisson),
         "source_status"=>String(solution.status),

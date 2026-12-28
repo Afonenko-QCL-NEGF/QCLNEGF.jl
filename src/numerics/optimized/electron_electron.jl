@@ -100,6 +100,9 @@ function add_sppa_kernel(
         factors,
         kernels.Fᴸᴼ,
         vcat(kernels.enabled, :electron_electron),
+        kernels.kernel_build,
+        kernels.assembly_options,
+        kernels.assembly_checks,
     )
 end
 
