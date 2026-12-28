@@ -88,4 +88,40 @@ end
     @test a.x.n+a.x.p ≈ b.x.n+b.x.p
     @show a.limited maximum(b.x.n-a.x.n)
 end
+
+@testset "Представление Γ и мера при неизменном хранении" begin
+    q,x = sample()
+    β = .0002
+    for j in 0:17
+        x.p[1,1+j÷2,1,1+j%2] = .03+β*j^2
+    end
+    # Внутри интерполяция точна для квадратичной Γ, крайний отрезок
+    # линейный. Оба Гаусса воспроизводят одну и ту же ошибку края.
+    function widths(δ)
+        p = LT._fixed_sources(q,x,δ)
+        return -2imag(p.sigma[1,3,1,1]),-2imag(p.sigma[1,7,1,1])
+    end
+    for m in (2,4)
+        g = LT._fixed_panel(0.,.5,m)
+        edge,inner = map(collect,zip(widths.(g.nodes)...))
+        exact(j) = .07/2 + β*((j+.5)^3-j^3)/3
+        bias = dot(g.weights,edge)-exact(0)
+        @test bias ≈ β/12 atol=1e-15
+        @test dot(g.weights,inner) ≈ exact(8) atol=1e-15
+        @show m bias
+    end
+    # Две Γ различаются внутри одного шага между соседними точками
+    # хранения. Добавка компактна, в узлах Γ обеих задач идентичны.
+    a,c = 1/16,8+1/8
+    bump(t) = max(0.,1-((t-c)/a)^2)^2
+    y = deepcopy(x)
+    for j in 0:17
+        y.p[1,1+j÷2,1,1+j%2] += bump(j)
+    end
+    @test y==x
+    @test LT._fixed_sources(q,x,c-8)==LT._fixed_sources(q,y,c-8)
+    area = integral(LT._fixed_panel(c-8-a,c-8+a,4),t->bump(8+t))
+    @test area ≈ 16a/15 atol=2e-15
+    @show area
+end
 end
