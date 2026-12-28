@@ -168,7 +168,7 @@ function _modular_phase_sources(x)
     return representatives,origin
 end
 
-function _modular_continuous_sigma(q,x,fft;reuse_pairs=false,tangent=nothing)
+function _modular_continuous_sigma(q,x,fft;reuse_pairs=false,tangent=nothing,usage=nothing)
     (;nz,ne,nk) = q.op
     (;K,forward,backward,ends,bernstein) = fft
     (;slots,count,pad,span) = fft.plan
@@ -238,6 +238,7 @@ function _modular_continuous_sigma(q,x,fft;reuse_pairs=false,tangent=nothing)
             j = origin[k]
             j==k || copyto!(view(sigma,:,:,k,a),view(sigma,:,:,j,a))
         end
+        isnothing(usage) || (usage.reused_pairs[] += nk-length(rings))
     end
     all(isfinite,sigma) || throw(ArgumentError("неконечная непрерывная дисперсия фаз"))
     return sigma

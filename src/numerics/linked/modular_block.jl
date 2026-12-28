@@ -198,7 +198,14 @@ function _modular_block_sweep!(L,P,ws,space,H,E,origin,k,line,sigma,n,p,pad)
         e = origin+m*shift
         B = _modular_block_matrix!(ws.B,H,E,sigma,j,e,k,pad)
         B[1,1] -= (t*left.g)*t
-        _modular_block_inverse!(ws)
+        scale = max(abs(t),opnorm(B,Inf))
+        try
+            _modular_block_inverse!(ws)
+        catch ex
+            ex isa SingularException || rethrow()
+            return false
+        end
+        j<space.periods && !_modular_band_stable(scale,B) && return false
         x,y = (t*left.n)*t,(t*left.p)*t
         if h<j<=stop
             abs(E+m*voltage-z[e])<=256eps(Float64)*max(1.,abs(z[e]),abs(E)) ||
@@ -223,9 +230,35 @@ function _modular_block_sweep!(L,P,ws,space,H,E,origin,k,line,sigma,n,p,pad)
         e = origin+space.offsets[j]*shift
         slot = j-h
         column = view(ws.columns,:,slot)
-        a = _modular_block_restore!(view(L,:,:,e,k),ws,column,right,right.n,t)
-        b = _modular_block_restore!(view(P,:,:,e,k),ws,column,right,right.p,t)
+        Y,Z = view(L,:,:,e,k),view(P,:,:,e,k)
+        sn,sp = maximum(abs,Y),maximum(abs,Z)
+        a = _modular_block_restore!(Y,ws,column,right,right.n,t)
+        b = _modular_block_restore!(Z,ws,column,right,right.p,t)
+        _modular_band_restored(sn,Y) && _modular_band_restored(sp,Z) || return false
         right = _modular_block_previous(ws.edge[1,slot],column[1],ws.edge[2,slot],right,a,b,t)
+    end
+    return true
+end
+
+# Прямой повтор только ненадёжного класса. Учитываем и рабочие
+# буферы незавершённых проходов, и полный запас для каждого потока.
+function _modular_block_pivoted!(L,P,q,space,H,E,origin,k,sigma,n,p)
+    (;line,pad) = q
+    (;nz,slots,shift,h) = line
+    reserve = maximum(s->s.plan.required_bytes+3big(nz)^2*s.periods*sizeof(ComplexF64),line.spaces)
+    _modular_block_bytes(q)+slots*reserve<=q.max_bytes ||
+        throw(ArgumentError("не хватает памяти на прямой повтор класса БДД"))
+    S,N,P0 = _modular_class_sources(line,space,origin,k,sigma,n,p,pad)
+    ops = _modular_coordinate_operators(space,E,H,S,N,P0,nothing,false)
+    chosen = _modular_band_pivoted(ops)
+    _modular_band_residual(ops,chosen)<=1e-8 || error("невязка прямого повтора БДД выше 10⁻⁸")
+    for j in h+1:space.periods-h
+        e = origin+space.offsets[j]*shift
+        for (out,key) in ((L,:n),(P,:p))
+            block = view(out,:,:,e,k)
+            copyto!(block,chosen.diag[j][key])
+            _modular_block_finish!(block)
+        end
     end
     return nothing
 end
@@ -303,7 +336,8 @@ function _modular_block_green(q,sigma,n,p,U)
             if iszero(shift) && iszero(pad) && _modular_block_zero!(L,P,ws,s,A,E,origin,k,line,sigma,n,p)
                 continue
             end
-            _modular_block_sweep!(L,P,ws,s,A,E,origin,k,line,sigma,n,p,pad)
+            _modular_block_sweep!(L,P,ws,s,A,E,origin,k,line,sigma,n,p,pad) ||
+                _modular_block_pivoted!(L,P,q,s,A,E,origin,k,sigma,n,p)
         end
     end
     all(isfinite,L) && all(isfinite,P) || error("неполный или нечисловой блочный отклик БДД")

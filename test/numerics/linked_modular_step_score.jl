@@ -47,7 +47,8 @@ end
     @test iszero(score((;CLEAR...,psd_relative=.8)).R)
     mixed = (;CLEAR...,rP=2.e-9,jump=2.e-10,collision_fresh=-.1,seam_power=-.001,window=.003)
     @test score(mixed,-2).failures==[:poisson,:jump,:collision_fresh,:seam_power,:window]
-    zero_field = (;mixed...,kms=2.e-10)
+    zero_field = (;mixed...,kms=2.e-10,maximum_current=.05)
+    @test LT.linked_modular_failures((;CLEAR...,kms=0.,maximum_current=.1),0)==[:maximum_current]
     @test LT.linked_modular_failures(zero_field,0)==
         [:poisson,:jump,:kms,:collision_fresh,:seam_power,:window]
 end

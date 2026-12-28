@@ -103,7 +103,8 @@ end
 function _modular_phase_row(q,x,out,data,a,check_pairs;grouped_la=false)
     phase,weight = x.nodes[a],x.weights[a]
     u,v = _modular_phase_slice(x,a),_modular_phase_slice(out,a)
-    row = _modular_cell_diagonal_node(q,u,data,phase,weight,check_pairs;capture=v,grouped_la)
+    row = _modular_cell_diagonal_node(q,u,data,phase,weight,check_pairs;
+        capture=v,grouped_la,channel_collisions=true)
     _modular_diagonal_positive(v.n)
     _modular_diagonal_positive(v.p)
     err = _modular_pair_errors(q.op,u,v)
@@ -156,7 +157,7 @@ function _modular_phase_checks(q,m,rows,energy)
         worst(k)<=1e-8 || push!(failures,Symbol(:phase_,k))
     end
     append!(failures,_modular_cell_balance_failures(energy))
-    return (;metrics,failures)
+    return (;metrics,failures,jump_mixed=metrics.jump,phase_audit_metric=:ring_phase_weighted)
 end
 
 """
@@ -176,6 +177,9 @@ L,P в 1/E₀ и Σᴿ в E₀ на исходной полосе (z,E,k,фаз�
 в `energy.balance` и `energy.powers`, в Вт/см². В `metrics` нормы
 инжекций для средних, в `rows` на отдельных фазах. `failures` учитывает
 обе проверки. Внешняя масса, точность меры и рестарт проверяются отдельно.
+`jump_mixed` (также `metrics.jump`) берёт худшую невязку со знаменателем
+max(‖A‖,1) как по средним, так и по отдельным фазам. Контроль `phase_audit`
+использует веса колец и фаз (`phase_audit_metric=:ring_phase_weighted`).
 Для `overlap` из [`linked_modular_phase_overlap`](@ref) обязателен
 `check_pairs=true`. Сравниваются мощности по произведениям до и после
 усреднения. Парный контроль проверяет реальный обмен между интервалами.

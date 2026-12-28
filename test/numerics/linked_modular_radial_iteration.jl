@@ -75,6 +75,13 @@ end
     q,x = problem(:M5,-4)
     plan = LT.linked_modular_radial_plan(3,21,2,0,3,-4;opts...)
     @test plan.max_real==13 && plan.rank==24 && !plan.use_poles && plan.pole_bytes==0
+    @test_throws ArgumentError LT.linked_modular_step(q,x;opts...,audit=false)
+    @test_throws ArgumentError LT.linked_modular_step(q,x;radial_rule=:gauss,audit=false)
+    for unused in ((;radial_order=-1),(;radial_nodes=-1),(;radial_rank=-1),
+                   (;radial_order=8),(;radial_nodes=256),(;radial_rank=256))
+        @test_throws ArgumentError LT.linked_modular_step(q,x;unused...)
+        @test_throws ArgumentError LT.linked_modular_iterate(q,x;unused...)
+    end
     @test_throws ArgumentError LT.linked_modular_step(q,x;opts...,quadrature=:adaptive)
     @test_throws ArgumentError LT.linked_modular_step(q,x;opts...,accelerator=:diagonal)
     @test_throws ArgumentError LT.linked_modular_step(q,x;radial_rule=:other)

@@ -51,7 +51,8 @@ end
 
 function linked_spatial_probe(p::LinkedProblem,seed::AbstractArray{Float64,5},faces_nm;
         projector=project_linked,order=projector === project_linked_economical ? 18 : 12,
-        subdivisions=projector === project_linked_economical ? 2 : 1,grading=true,
+        subdivisions=projector === project_linked_economical ? 2 : 1,
+        grading=projector !== project_linked_uniform,
         selected_rows=false,workers=Threads.nthreads(:default),chunk_workers=1,quadrature=nothing,counter=nothing)
     _reject_historical_la(p)
     size(seed) == (p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||

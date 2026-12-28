@@ -93,7 +93,8 @@ function _modular_positive_side(space,ops,n,p,edge,direction)
     other[a] = similar(left[a])
     for i in a:direction:b-direction
         j = i+direction
-        T = -_modular_band_retarded(ops,j,i)*_modular_band_inv((;b=F),i).b
+        edge_block = _modular_band_retarded(ops,j,i)
+        T = -edge_block*_modular_band_inv((;b=F),i;coupling=opnorm(edge_block,Inf)).b
         rows = _modular_positive_rows(plan,min(i,j),max(i,j))
         offset = first(rows)-1
         from = _modular_positive_rows(plan,i,i) .- offset
@@ -118,7 +119,7 @@ end
 
 # Возвращаем ровно одну ориентацию шва. Вторая получается из того же
 # числа, включая при переходе между разными парами выбранных блоков.
-function _modular_positive_store!(out,space,j,rows,Y)
+function _modular_positive_store!(out,space,j,rows,Y;accumulate=false)
     (;nz,periods) = space
     cols,R = _modular_band_rows(space,j)
     offset = first(rows)-1
@@ -141,11 +142,47 @@ function _modular_positive_store!(out,space,j,rows,Y)
             X[i,k] = conj(X[k,i])
         end
     end
-    out.blocks[j] = X[1:nz,1:nz]
+    if accumulate
+        out.blocks[j] .+= view(X,1:nz,1:nz)
+    else
+        out.blocks[j] = X[1:nz,1:nz]
+    end
     if j<periods
-        out.seam[j+1] = space.geometry.hop*imag(X[nz,nz+1])
+        out.seam[j+1] += space.geometry.hop*imag(X[nz,nz+1])
     end
     return nothing
+end
+
+# Прямое решение с перестановками применяется и к амплитудам. Берём
+# не больше b физических источников одновременно. Не заменяем сумму
+# квадратов амплитуд проекцией готовой матрицы при малых заполнениях.
+function _modular_positive_pivoted(space,ops,n,p)
+    (;nz,periods,plan) = space
+    F = _modular_band_factor(ops,_modular_band_ranges(ops))
+    storage() = (;blocks=[zeros(ComplexF64,nz,nz) for _ in 1:periods],seam=zeros(periods+1))
+    out = (;n=storage(),p=storage())
+    V = Matrix{ComplexF64}(undef,F.n,min(nz,plan.block))
+    Y = similar(V)
+    for j in 1:periods
+        cols,R = _modular_band_rows(space,j)
+        for u in 1:plan.block:nz
+            src = u:min(u+plan.block-1,nz)
+            X = view(V,:,1:length(src))
+            fill!(X,0.)
+            copyto!(view(X,cols,:),view(R,src,:)')
+            _modular_band_solve!(F,X)
+            for (dest,source) in ((out.n,n),(out.p,p))
+                A = view(Y,:,1:length(src))
+                for (i,s) in enumerate(src)
+                    @views A[:,i] .= X[:,i] .* sqrt(real(source[s,s,j]))
+                end
+                for k in 1:periods
+                    _modular_positive_store!(dest,space,k,1:F.n,A;accumulate=true)
+                end
+            end
+        end
+    end
+    return out
 end
 
 function _modular_band_positive(space,ops,chosen,n,p,frame)
@@ -153,9 +190,18 @@ function _modular_band_positive(space,ops,chosen,n,p,frame)
     !iszero(plan.modes) && _modular_positive_sources(n,p,frame) ||
         throw(ArgumentError("нужна рама Ванье с неотрицательными диагональными физическими инжекциями"))
     size(n)==(nz,nz,periods) || throw(DimensionMismatch("неверное окно инжекций Ванье"))
+    if chosen.method===:pivoted
+        out = _modular_positive_pivoted(space,ops,n,p)
+        return (;out...,chosen.fallback)
+    end
     (;lo,hi) = _modular_positive_support(space)
-    left = _modular_positive_side(space,ops,n,p,lo,1)
-    right = _modular_positive_side(space,ops,n,p,hi,-1)
+    left,right = try
+        (_modular_positive_side(space,ops,n,p,lo,1),_modular_positive_side(space,ops,n,p,hi,-1))
+    catch e
+        e isa _ModularBandPivot || rethrow()
+        out = _modular_positive_pivoted(space,ops,n,p)
+        return (;out...,fallback=(;e.index,e.reason,initial=nothing))
+    end
     storage() = (;blocks=Vector{Matrix{ComplexF64}}(undef,periods),seam=zeros(periods+1))
     out = (;n=storage(),p=storage())
     for a in 1:plan.count
@@ -177,7 +223,7 @@ function _modular_band_positive(space,ops,chosen,n,p,frame)
             end
         end
     end
-    return out
+    return (;out...,fallback=nothing)
 end
 
 function _modular_positive_population(positive,key,j)

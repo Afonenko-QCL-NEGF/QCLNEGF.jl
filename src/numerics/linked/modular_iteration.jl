@@ -199,7 +199,10 @@ function _modular_step_checks(check,m,shift)
     end
     check(:psd,-m.psd_relative,1.e-10)
     check(:jump,m.jump,1.e-10)
-    iszero(shift) && check(:kms,m.kms,1.e-10)
+    if iszero(shift)
+        check(:kms,m.kms,1.e-10)
+        check(:maximum_current,m.maximum_current,.05)
+    end
     for key in (:spread,:seam_L1,:continuity_L1,:collision_used,:collision_fresh,:continuity_max)
         check(key,abs(m[key]),.05)
     end
@@ -218,9 +221,9 @@ end
     linked_modular_iterate(q,start; prepare=:none,steps=0,free=1,blend=0.5,
         check_pairs=false,observe=identity,save_step=nothing,accelerator=:none,anderson=:fixed,
         save_history=nothing,resume_history=nothing,newton_acceptance=:raw,
-        quadrature=:centres,cell_level=4,guard_order=8,cell_rule=:fejer2,cell_moments=false,
+        quadrature=:centres,cell_level=nothing,guard_order=nothing,cell_rule=:fejer2,cell_moments=false,
         cell_support=:none,cell_candidate_limit=4096,
-        radial_rule=:original,radial_order=8,radial_nodes=256,radial_rank=256,radial_inertia=false)
+        radial_rule=:original,radial_order=nothing,radial_nodes=nothing,radial_rank=nothing,radial_inertia=false)
 
 Подготовка с последующими полностью свободными подстановками.
 `:thermal` находит μ только при нуле. `:damped` смешивает два выхода
@@ -301,16 +304,20 @@ end
 площади кольца на каждом шаге. Используются исходные энергетические центры
 и полные матрицы при подготовке и проверке. Критерий прямого сравнения и
 незавершённый поиск полюсов учитываются при подсчёте свободной серии.
+Порядки и размеры задаются только для выбранной квадратуры. Область
+применения и значения по умолчанию совпадают с [`linked_modular_step`](@ref).
 """
 function linked_modular_iterate(q,start;prepare::Symbol=:none,steps::Int=0,free::Int=1,
         blend::Float64=.5,check_pairs::Bool=false,observe=identity,save_step=nothing,
         accelerator::Symbol=:none,anderson::Symbol=:fixed,save_history=nothing,resume_history=nothing,
         newton_acceptance::Symbol=:raw,
-        quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,
+        quadrature::Symbol=:centres,cell_level::Union{Nothing,Int}=nothing,
+        guard_order::Union{Nothing,Int}=nothing,
         cell_rule::Symbol=:fejer2,cell_moments::Bool=false,cell_support::Symbol=:none,
         cell_candidate_limit::Int=4096,
         radial_rule::Symbol=:original,
-        radial_order::Int=8,radial_nodes::Int=256,radial_rank::Int=256,radial_inertia::Bool=false)
+        radial_order::Union{Nothing,Int}=nothing,radial_nodes::Union{Nothing,Int}=nothing,
+        radial_rank::Union{Nothing,Int}=nothing,radial_inertia::Bool=false)
     prepare in (:none,:thermal,:damped,:charge,:transfer,:transfer_newton) &&
         (prepare===:none)==iszero(steps) &&
         0<=steps<=1049 && 1<=free<=1050-steps && 0<blend<=1 &&

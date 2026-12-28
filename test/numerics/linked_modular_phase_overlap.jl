@@ -152,12 +152,14 @@ end
             @test haskey(first(prep.records).metrics,:flux_peak)
             @test abs(last(prep.records).metrics.after-1.)<1e-10
             step = LT.linked_modular_phase_prepare(q,x;prepare=:damped,steps=1,
-                blend=1.,depth=0,overlap,reduce_la=true)
+                blend=1.,depth=0,overlap,reduce_la=true,report_usage=true)
+            @test only(step.records).usage==(;reused_pairs=0,common_la_calls=1,blocked_la_calls=0)
             @test step.state.n≈r.fresh.n rtol=2e-12
             @test step.state.p≈r.fresh.p rtol=2e-12
             @test step.state.U≈r.fresh.U rtol=2e-12
             fast = LT.linked_modular_phase_prepare(q,x;prepare=:damped,steps=1,
-                blend=1.,depth=0,overlap,reduce_la=true,blocked_la=true)
+                blend=1.,depth=0,overlap,reduce_la=true,blocked_la=true,report_usage=true)
+            @test only(fast.records).usage==(;reused_pairs=0,common_la_calls=0,blocked_la_calls=1)
             @test fast.state.n≈r.fresh.n rtol=2e-12
             @test fast.state.p≈r.fresh.p rtol=2e-12
             @test fast.state.U≈r.fresh.U rtol=2e-12

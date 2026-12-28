@@ -69,7 +69,7 @@ end
     H = _modular_open_hamiltonian(space,k,U,voltage)
     ops = _modular_band_operators(space,E,H,S,nothing,nothing,nothing,false)
     chosen = _modular_band_selected(ops)
-    _modular_band_residual(ops,chosen)
+    chosen.residual<=1e-8 || error("невязка полосной резольвенты Ванье выше 10⁻⁸")
     positive = _modular_band_positive(space,ops,chosen,N,P,nothing)
     for m in centres
         e = origin+m*shift

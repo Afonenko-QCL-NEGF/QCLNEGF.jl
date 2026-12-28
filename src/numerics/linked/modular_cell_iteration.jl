@@ -35,11 +35,13 @@ end
 function _modular_cell_selection(q,quadrature,level,order,cell_rule=:fejer2,cell_moments=false,
         cell_support=:none;cell_candidate_limit::Int=4096)
     if quadrature===:centres
+        isnothing(level) && isnothing(order) ||
+            throw(ArgumentError("cell_level и guard_order требуют quadrature=:adaptive"))
         !cell_moments && cell_rule===:fejer2 && cell_support===:none && cell_candidate_limit==4096 ||
             throw(ArgumentError("правило фаз требует адаптивной меры"))
         return nothing
     end
     quadrature===:adaptive || throw(ArgumentError("неизвестная энергетическая квадратура"))
-    return _modular_cell_admission(q,level,order,cell_rule,cell_moments,cell_support;
+    return _modular_cell_admission(q,something(level,4),something(order,8),cell_rule,cell_moments,cell_support;
         cell_candidate_limit)
 end

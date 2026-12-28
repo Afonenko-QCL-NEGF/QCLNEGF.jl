@@ -4,8 +4,7 @@ import QCLNEGF.LinkedTransport as LT
 include("../support/bdd_joint.jl")
 
 const BASE = (;prepare=:damped,blend=.5,anderson=:fixed,accelerator=:none,
-    quadrature=:centres,cell_level=2,guard_order=2,
-    radial_rule=:original,radial_order=2,radial_nodes=8)
+    quadrature=:centres,radial_rule=:original)
 
 function problem(shift;history=2)
     (;phys,s,n,g,profiles) = joint_grid()
@@ -190,7 +189,8 @@ end
 
     @testset "Подцентры, адаптивная подготовка и кольца" begin
         compare(LT.linked_modular_offgrid(q,3),(;BASE...,anderson=:joint);eviction=false)
-        adaptive = (;BASE...,anderson=:joint_floor,accelerator=:diagonal,quadrature=:adaptive)
+        adaptive = (;BASE...,anderson=:joint_floor,accelerator=:diagonal,
+            quadrature=:adaptive,cell_level=2,guard_order=2)
         (;nz,ne,nk) = q.op
         h = q.storage.history
         window = LT.linked_modular_window_plan(nz,ne,nk,h,2,true)
@@ -201,7 +201,7 @@ end
             adaptive...,steps=2,save_history=identity)
         a = compare((;q...,max_bytes=bytes),adaptive;eviction=false)
         @test only(a.out.preparation).cell.compact && !first(a.out.checks).cell.compact
-        compare(q,(;BASE...,radial_rule=:gauss);eviction=false)
+        compare(q,(;BASE...,radial_rule=:gauss,radial_order=2,radial_nodes=8);eviction=false)
     end
 
     @testset "Восстановление теплового заполнения" begin

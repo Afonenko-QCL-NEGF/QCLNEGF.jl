@@ -181,6 +181,15 @@ function _modular_continuity(current,collision,excluded)
     return (;divergence,collision,excluded,residual)
 end
 
+# У одиночного обращения и у полевого шага исторически разные шкалы
+# и порядок вычитания. Сохраняем обе, в том числе для слабых линий.
+function _modular_spectral_jump(A,L,P)
+    scale = norm(A)
+    jump_relative = norm(A-L-P)/max(scale,floatmin(Float64))
+    jump_mixed = norm(L+P-A)/max(scale,1.)
+    return (;jump=jump_relative,jump_relative,jump_mixed)
+end
+
 function _modular_output(space,m,energy,voltage,g,l,p,residual,terms)
     (;nz,offsets,W,geometry) = space
     j = m-first(offsets)
@@ -191,19 +200,21 @@ function _modular_output(space,m,energy,voltage,g,l,p,residual,terms)
     data = (;offset=m,energy=energy+m*voltage,G,anti,residual)
     if isnothing(l)
         return (;data...,L=nothing,P=nothing,A=nothing,density=nothing,density_p=nothing,
-            flow=nothing,flow_p=nothing,current=nothing,jump=nothing,balance=nothing)
+            flow=nothing,flow_p=nothing,current=nothing,jump=nothing,balance=nothing,
+            jump_relative=nothing,jump_mixed=nothing)
     end
     occupied = _modular_population(space,l,rows)
     empty = _modular_population(space,p,rows)
     L,P = occupied.local_block,empty.local_block
     A = im .* (G-G')
-    jump = norm(A-L-P)/max(norm(A),floatmin(Float64))
+    jumps = _modular_spectral_jump(A,L,P)
     (;density,flow) = occupied
     current = 2 .* [-flow[1];geometry.links .* flow[2:end-1];flow[end]]
-    all(isfinite,current) && isfinite(jump) || error("нечисловые ток или скачок")
+    all(isfinite,current) && all(isfinite,jumps) || error("нечисловые ток или скачок")
     balance = isnothing(terms) ? nothing :
         _modular_continuity(current,terms.collision[rows],terms.excluded[rows])
-    return (;data...,L,P,A,density,density_p=empty.density,flow,flow_p=empty.flow,current,jump,balance)
+    return (;data...,L,P,A,density,density_p=empty.density,flow,flow_p=empty.flow,current,
+        jumps.jump,balance,jumps.jump_relative,jumps.jump_mixed)
 end
 
 """
@@ -222,7 +233,9 @@ end
 из одного обращения. G, L, P, A и оба профиля — в физических координатах
 периода. `current` содержит прямой ток на всех срезах до множителя
 спина, меры k, dE/(2π) и перевода единиц. `flow`, `flow_p` и `anti`
-имеют соглашения прямой цепи БДД. `jump` — относительная невязка A−L−P.
+имеют соглашения прямой цепи БДД. `jump_relative` (историческое имя `jump`)
+делит норму A−L−P на max(‖A‖, floatmin). Для сравнения с полевым шагом
+`jump_mixed` делит норму L+P−A на max(‖A‖, 1) в единицах 1/E₀.
 При `balance=true` на действительной оси отдельно вычисляются разность
 токов, локальный источник столкновений и вклад исключённых направлений.
 """

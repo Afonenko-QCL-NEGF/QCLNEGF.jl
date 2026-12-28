@@ -71,10 +71,13 @@ function _modular_band_output(space,m,ops,H0,chosen,voltage,residual,positive=no
     G = expand(:b)
     all(isfinite,G) || error("нечисловая развёртка полосной резольвенты")
     anti = diag(G,1)-diag(G,-1)
+    amplitude_fallback = isnothing(positive) ? nothing : positive.fallback
     data = (;offset=m,energy=ops.energy+m*voltage,G,anti,residual)
+    methods = (;band_method=chosen.method,band_fallback=chosen.fallback,amplitude_fallback)
     if isnothing(ops.N)
         return (;data...,L=nothing,P=nothing,A=nothing,density=nothing,density_p=nothing,
-            flow=nothing,flow_p=nothing,current=nothing,jump=nothing,balance=nothing)
+            flow=nothing,flow_p=nothing,current=nothing,jump=nothing,balance=nothing,
+            jump_relative=nothing,jump_mixed=nothing,methods...)
     end
     function population(key)
         coordinate && return _modular_coordinate_population(space,chosen,key,j)
@@ -85,10 +88,10 @@ function _modular_band_output(space,m,ops,H0,chosen,voltage,residual,positive=no
     empty = population(:p)
     L,P = occupied.local_block,empty.local_block
     A = im .* (G-G')
-    jump = norm(A-L-P)/max(norm(A),floatmin(Float64))
+    jumps = _modular_spectral_jump(A,L,P)
     (;density,flow) = occupied
     current = 2 .* [-flow[1];geometry.links .* flow[2:end-1];flow[end]]
-    all(isfinite,current) && isfinite(jump) || error("нечисловые ток или скачок")
+    all(isfinite,current) && all(isfinite,jumps) || error("нечисловые ток или скачок")
     balance = if !ops.balance
         nothing
     elseif coordinate
@@ -103,7 +106,8 @@ function _modular_band_output(space,m,ops,H0,chosen,voltage,residual,positive=no
         excluded = physical - 2 .* imag.(diag(expand(:d)))
         _modular_continuity(current,collision,excluded)
     end
-    return (;data...,L,P,A,density,density_p=empty.density,flow,flow_p=empty.flow,current,jump,balance)
+    return (;data...,L,P,A,density,density_p=empty.density,flow,flow_p=empty.flow,current,
+        jumps.jump,balance,jumps.jump_relative,jumps.jump_mixed,methods...)
 end
 
 """
@@ -119,13 +123,20 @@ end
 Решается система E S − R†(H+Σ)R при S=R†R. Сохраняются диагональ и две
 соседние полосы обратной блочной системы. Отсечки связей внутри заданной
 опоры R нет. Поле `residual` измеряет максимальную нормированную ошибку
-диагональных блоков тождества B G=I. При вырожденном промежуточном
-блоке требуется прямое обращение на том же окне.
+диагональных блоков тождества B G=I и доступных строк на швах (в БДД
+обе границы каждого периода, в Ванье обе внешние блочные строки).
+При опасном росте обратного блока, потере точности кинетик или невязке выше 10⁻⁸
+вместо исключения периодов (`band_method=:schur`) выполняется прямое
+полосное LU с перестановками строк на том же окне (`:pivoted`).
+`band_fallback` хранит причину, номер блока при проблеме исключения
+и исходную невязку при отказе проверки BG. Без перехода поле равно `nothing`.
 
 В раме Ванье для неотрицательных диагональных инжекций в физических
 координатах L и P складываются через амплитуды источников. Рекурсия
 вычисляет один и тот же шов для обоих направлений. Два независимых
 выражения баланса по выбранным блокам по-прежнему проверяют результат.
+Причину перехода на прямой расчёт амплитуд при проблеме на любой
+из двух полуцепей показывает `amplitude_fallback`.
 """
 function linked_modular_band_resolvent(space,k,energy,U,voltage,sigma,n=nothing,p=nothing;
         frame=nothing,centres=nothing,balance::Bool=false)
@@ -152,7 +163,7 @@ function linked_modular_band_resolvent(space,k,energy,U,voltage,sigma,n=nothing,
         throw(ArgumentError("переполнение энергии класса"))
     ops = _modular_band_operators(space,energy,H,sigma,n,p,frame,balance)
     chosen = _modular_band_selected(ops)
-    residual = _modular_band_residual(ops,chosen)
+    residual = chosen.residual
     positive = !iszero(space.plan.modes) && _modular_positive_sources(n,p,frame) ?
         _modular_band_positive(space,ops,chosen,n,p,frame) : nothing
     output(m) = _modular_band_output(space,m,ops,H,chosen,voltage,residual,positive)

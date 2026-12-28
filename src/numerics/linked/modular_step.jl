@@ -127,9 +127,9 @@ end
 
 """
     linked_modular_step(problem, used; audit=true, check_pairs=false,
-        quadrature=:centres,cell_level=4,guard_order=8,accelerator=:none,cell_rule=:fejer2,
+        quadrature=:centres,cell_level=nothing,guard_order=nothing,accelerator=:none,cell_rule=:fejer2,
         cell_moments=false,cell_support=:none,cell_candidate_limit=4096,
-        radial_rule=:original,radial_order=8,radial_nodes=256,radial_rank=256,radial_inertia=false)
+        radial_rule=:original,radial_order=nothing,radial_nodes=nothing,radial_rank=nothing,radial_inertia=false)
 
 Одна прямая подстановка. Обе инжекции из `used` участвуют независимо.
 Возвращаются измеренные G,L,P, прямые токи и профиль, новая пара источников
@@ -141,13 +141,22 @@ end
 выполняется полный контроль средних и центров, см. `linked_modular_cell_integral`.
 Варианты `radial_rule=:gauss` и `:rational` на центрах энергии проверяют
 площадь каждого кольца, см. `linked_modular_radial_integral`.
+Обе квадратуры требуют `audit=true`. Задавать `cell_level,guard_order`
+можно только для `:adaptive` (по умолчанию 4 и 8). Параметры
+`radial_order,radial_nodes,radial_rank` применимы только при интегрировании
+по кольцу (по умолчанию 8, 256 и 256). Поле `jump_mixed` (также `metrics.jump`)
+равно максимуму ‖L+P−A‖/max(‖A‖,1) по энергиям и кольцам в единицах 1/E₀.
 """
 function linked_modular_step(q,used;audit::Bool=true,check_pairs::Bool=false,
-        quadrature::Symbol=:centres,cell_level::Int=4,guard_order::Int=8,accelerator::Symbol=:none,
+        quadrature::Symbol=:centres,cell_level::Union{Nothing,Int}=nothing,
+        guard_order::Union{Nothing,Int}=nothing,accelerator::Symbol=:none,
         cell_rule::Symbol=:fejer2,cell_moments::Bool=false,cell_support::Symbol=:none,
         cell_candidate_limit::Int=4096,
         radial_rule::Symbol=:original,
-        radial_order::Int=8,radial_nodes::Int=256,radial_rank::Int=256,radial_inertia::Bool=false)
+        radial_order::Union{Nothing,Int}=nothing,radial_nodes::Union{Nothing,Int}=nothing,
+        radial_rank::Union{Nothing,Int}=nothing,radial_inertia::Bool=false)
+    audit || (quadrature===:centres && radial_rule===:original) ||
+        throw(ArgumentError("энергетическая и радиальная квадратуры требуют audit=true"))
     plan = _modular_cell_selection(q,quadrature,cell_level,guard_order,cell_rule,cell_moments,
         cell_support;cell_candidate_limit)
     radial = _modular_radial_selection(q,radial_rule,radial_order,radial_nodes,radial_rank,plan,accelerator,radial_inertia)
@@ -185,6 +194,9 @@ function _modular_finish_scatter(q,used,data,terms;audit,check_pairs)
     metrics = (;I=sum(profile),rP=gauss.r_P,gauss.mean,dU=gauss.delta_U,errors...,
         test...,moments.balance...,dyson=maximum(data.residual),
         current_mean=dot(op.widths,moments.current[1:end-1]+moments.current[2:end])/(2sum(op.widths)))
+    if iszero(line.shift)
+        metrics = (;metrics...,maximum_current=maximum(abs,moments.current))
+    end
     window = nothing
     if audit
         minimums = _modular_minimum((used.n,used.p,fresh.n,fresh.p,data.L,data.P),workers)
@@ -195,5 +207,5 @@ function _modular_finish_scatter(q,used,data,terms;audit,check_pairs)
     end
     all(isfinite,metrics) && all(isfinite,U) ||
         error("неконечное измерение полевого шага")
-    return (;used,fresh,data,profile,moments,metrics,channels,window,gauss)
+    return (;used,fresh,data,profile,moments,metrics,channels,window,gauss,jump_mixed=metrics.jump)
 end

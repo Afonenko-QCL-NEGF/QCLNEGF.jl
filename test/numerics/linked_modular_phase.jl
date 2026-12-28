@@ -106,7 +106,22 @@ end
         @test recovered[name]≈v[name]
     end
     @test step.phase_audit.residual≈norm(pack(step.fresh)-z)
+    @test step.phase_audit_metric===:ring_phase_weighted
+    @test step.jump_mixed==step.metrics.jump
     @test metric.n[end]/metric.n[q.op.nk]≈sqrt(weights[2]/weights[1])
+    # Одинаковое изменение на одной из фаз. Андерсон видит одну
+    # и ту же длину, а аудит — отношение корней из весов.
+    X = LT._ModularPhaseMix(v,1,nothing)
+    scale = LT._field_history(X).scale
+    lengths = map(1:2) do a
+        shifted = deepcopy(v)
+        shifted.n[1,1,1,a] += 1.
+        Y = LT._ModularPhaseMix(shifted,1,nothing)
+        d,_ = LT._field_mix_input(X,Y,scale,.5)
+        return (;mix=norm(d),audit=norm(pack(shifted)-z))
+    end
+    @test lengths[1].mix≈lengths[2].mix
+    @test lengths[2].audit/lengths[1].audit≈sqrt(weights[2]/weights[1])
     @test_throws DimensionMismatch LT._modular_newton_unpack(metric,z[2:end])
     @test_throws DimensionMismatch pack((;v...,p=v.p[:,:,:,1]))
     @test_throws ArgumentError LT._modular_newton_metric(q,v,(;v...,weights=reverse(weights)))
@@ -151,6 +166,7 @@ end
     prep = LT.linked_modular_phase_prepare(q,y;prepare=:damped,steps=2)
     @test prep.state.mu==y.mu && !isempty(prep.records)
     history = LT.linked_modular_phase_prepare(q,y;prepare=:damped,steps=3,depth=3)
+    @test history.anderson_metric===:unweighted
     @test length(last(history.records).mixing.coeff)==3
     explicit = LT.linked_modular_phase_prepare(problem(q.line.shift;depth=0),y;
         prepare=:damped,steps=3,depth=3)
@@ -277,6 +293,7 @@ end
         depth=3,real_history=true,regularize=true,number_metric=true)
     @test first(ordinary.records)==first(numbered.records)
     @test ordinary.records[2].metrics==numbered.records[2].metrics
+    @test numbered.anderson_metric===:unweighted_with_number
     @test all(v->!haskey(v.mixing,:number_prediction),ordinary.records)
     @test length(numbered.records)==length(ordinary.records)==3
     for j in 2:length(numbered.records)
@@ -401,6 +418,11 @@ end
         l = LT.linked_modular_phase_prepare(q,v;steps=2,prepare=:damped)
         r2 = LT.linked_modular_phase_prepare(q,v;steps=2,prepare=:damped,reuse_pairs=true)
         @test isequal(l,r2)
+        tracked = LT.linked_modular_phase_prepare(q,v;steps=2,prepare=:damped,
+            reuse_pairs=true,report_usage=true)
+        @test isequal(tracked.state,r2.state)
+        @test first(tracked.records).usage==(;reused_pairs=q.op.nk-1,common_la_calls=0,blocked_la_calls=0)
+        @test !haskey(first(r2.records),:usage)
         @test_throws ArgumentError LT.linked_modular_phase_prepare(q,v;steps=0,
             prepare=:damped,reuse_pairs=true)
         for e in 1-q.pad:q.op.ne+q.pad, j in 1:a

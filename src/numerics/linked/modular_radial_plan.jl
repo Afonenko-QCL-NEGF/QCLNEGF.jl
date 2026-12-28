@@ -51,6 +51,8 @@ end
 
 function _modular_radial_selection(q,rule,order,nodes,rank,cell,accelerator,radial_inertia=false)
     if rule===:original
+        isnothing(order) && isnothing(nodes) && isnothing(rank) ||
+            throw(ArgumentError("radial_order, radial_nodes и radial_rank требуют радиальную квадратуру"))
         radial_inertia && throw(ArgumentError("для контроля инерции нужен интеграл по площади кольца"))
         return nothing
     end
@@ -59,7 +61,8 @@ function _modular_radial_selection(q,rule,order,nodes,rank,cell,accelerator,radi
     (;nz,ne,nk) = q.op
     modes = first(q.line.spaces).plan.modes
     plan = linked_modular_radial_plan(nz,ne,nk,modes,2q.line.h+1,q.line.shift;
-        radial_rule=rule,radial_order=order,radial_nodes=nodes,radial_rank=rank,radial_inertia)
+        radial_rule=rule,radial_order=something(order,8),radial_nodes=something(nodes,256),
+        radial_rank=something(rank,256),radial_inertia)
     bytes = big(q.storage.required_bytes)+plan.extra_bytes
     bytes<=q.max_bytes || throw(ArgumentError("квадратура по площади кольца требует до $bytes байт"))
     return plan

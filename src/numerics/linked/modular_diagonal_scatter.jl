@@ -142,7 +142,7 @@ end
 направления. Только для каналов с диагональной ковариацией без зондов.
 """
 function _modular_diagonal_scatter(op::LinkedModularKernels,L,P;workers::Int=1,
-        reduce_la::Bool=false,blocked_la::Bool=false)
+        reduce_la::Bool=false,blocked_la::Bool=false,usage=nothing)
     blocked_la && !reduce_la && throw(ArgumentError("для блоков нужна общая свёртка LA"))
     workers>0 || throw(ArgumentError("число работников должно быть положительным"))
     (;nz,ne,nk) = op
@@ -167,8 +167,10 @@ function _modular_diagonal_scatter(op::LinkedModularKernels,L,P;workers::Int=1,
             row.t.channel===:acoustic && length(row.t.rings.blocks)==1 || return true
             if blocked_la
                 _modular_la_blocks!(out,op,row,L,P,workers)
+                isnothing(usage) || (usage.blocked_la_calls[] += 1)
             else
                 _modular_common_la!(out,op,row,L,P,workers)
+                isnothing(usage) || (usage.common_la_calls[] += 1)
             end
             return false
         end

@@ -172,8 +172,8 @@ function _modular_phase_fft(q,x)
     return (;K,forward,backward,plan)
 end
 
-function _modular_phase_sigma(q,x,fft;reuse_pairs=false)
-    hasproperty(fft,:bernstein) && return _modular_continuous_sigma(q,x,fft;reuse_pairs)
+function _modular_phase_sigma(q,x,fft;reuse_pairs=false,usage=nothing)
+    hasproperty(fft,:bernstein) && return _modular_continuous_sigma(q,x,fft;reuse_pairs,usage)
     reuse_pairs && throw(ArgumentError("повторное использование пары требует непрерывную Γ"))
     (;nz,ne,nk) = q.op
     (;K,forward,backward) = fft

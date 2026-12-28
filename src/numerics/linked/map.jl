@@ -212,6 +212,8 @@ The optional `observe` callback receives stage and ring or energy-tile progress.
 
 The resonance projector defaults to order 12 on one subdivision. The
 distance-tiered projector defaults to GL9/13/18 on two subdivisions.
+Для `project_linked_uniform` по умолчанию используется обычный Гаусс.
+Явное `grading=true` включает сгущение к границам без поиска полюсов.
 """
 linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5};options...) =
     _linked_fresh_map(p,seed,nothing;options...)
@@ -220,7 +222,8 @@ function _linked_fresh_map(p::LinkedProblem,seed::AbstractArray{Float64,5},input
         tile=8,projector=project_linked,projection_for_collision=true,selected_rows=false,
         order=projector === project_linked_economical ? 18 : 12,
         subdivisions=projector === project_linked_economical ? 2 : 1,
-        grading=true,workers=Threads.nthreads(:default),chunk_workers=1,quadrature=nothing,
+        grading=projector !== project_linked_uniform,
+        workers=Threads.nthreads(:default),chunk_workers=1,quadrature=nothing,
         lo_occupation_transfer=nothing,direct_lo_displacement=nothing,observe=_->nothing,counter=nothing)
     _reject_historical_la(p)
     size(seed) == (p.r^2,2,p.ne,p.nk,length(COLLISION_CHANNELS)) ||

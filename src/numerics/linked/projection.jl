@@ -58,8 +58,8 @@ normalization caller can consume the returned occupation, number, holes
 and curr just as in the nodal driver.
 """
 function linked_projected_stage!(occupation,p,total,anchor;retarded=nothing,
-        order=12,subdivisions=1,grading=true,workers=Threads.nthreads(:default),
-        selected_rows=false,projector=project_linked,chunk_workers=1,quadrature=nothing,
+        order=12,subdivisions=1,projector=project_linked,grading=projector !== project_linked_uniform,
+        workers=Threads.nthreads(:default),selected_rows=false,chunk_workers=1,quadrature=nothing,
         source_energy=p.en,source_support=p.support,observe=_->nothing,counter=nothing)
     size(occupation)==(p.r^2,2,p.ne,p.nk) &&
         size(total)==(p.r^2,2,length(source_energy),p.nk) ||

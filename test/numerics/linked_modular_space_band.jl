@@ -37,12 +37,17 @@ function compare(obs,ref)
     @test obs.residual < 1e-11
     if isnothing(ref.L)
         @test isnothing(obs.L) && isnothing(obs.P) && isnothing(obs.current)
+        @test isnothing(obs.jump_relative) && isnothing(obs.jump_mixed)
         return
     end
     for name in (:L,:P,:A,:density,:density_p,:flow,:flow_p,:current)
         @test getproperty(obs,name) ≈ getproperty(ref,name) rtol=2e-10 atol=2e-11
     end
     @test obs.jump<1e-10
+    for r in (obs,ref)
+        @test r.jump==r.jump_relative
+        @test r.jump_mixed≈norm(r.L+r.P-r.A)/max(norm(r.A),1.)
+    end
     if !isnothing(ref.balance)
         for name in (:divergence,:collision,:excluded,:residual)
             @test getproperty(obs.balance,name) ≈ getproperty(ref.balance,name) rtol=2e-10 atol=2e-11
@@ -84,6 +89,7 @@ end
             opts = (;frame,centres,balance=true)
             result = LT.linked_modular_band_resolvent(space,2,E,U,V,σ,n,p;opts...)
             reference = LT.linked_modular_resolvent(direct,2,E,U,V,σ,n,p;opts...)
+            @test all(r->r.band_method===:schur && isnothing(r.band_fallback),result)
             foreach(compare,result,reference)
             sorted = sort(result;by=x->x.offset)
             @test iszero(first(sorted).current[1]) && iszero(last(sorted).current[end])

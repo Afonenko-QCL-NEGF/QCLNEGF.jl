@@ -67,6 +67,11 @@ function compare(q,x,phase)
     node = LT._modular_cell_diagonal_node
     actual = node(q,x,data,phase,weight,true)
     @test typeof(actual)===typeof(direct)
+    @test !haskey(actual,:collisions)
+    resolved = node(q,z,data,phase,weight,true;channel_collisions=true)
+    @test keys(resolved.collisions)==q.op.channels
+    @test all(k->resolved[k]==actual[k],keys(actual))
+    @test sum(resolved.collisions)≈actual.balance.collision_fresh atol=1e-8
     @test actual==node(q,z,data,phase,weight,true)
     @test actual==node((;q...,workers=1),z,data,phase,weight,true)
     @test node(q,z,data,phase,weight,false)==(;actual...,pair_error=0.)

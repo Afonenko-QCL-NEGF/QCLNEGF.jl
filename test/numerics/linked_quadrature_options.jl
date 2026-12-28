@@ -36,6 +36,13 @@ using QCLNEGF.LinkedTransport: LinkedProblem, LocalCollisionKernels, linked_fres
     @test_throws ArgumentError linked_fresh_map(p,seed;projector,order=12,
         observe=_->(started[]=true))
     @test !started[]
+    uniform = QCLNEGF.LinkedTransport.project_linked_uniform
+    fixed = linked_fresh_map(p,seed;projector=uniform,workers=1,order=3)
+    plain = linked_fresh_map(p,seed;projector=uniform,workers=1,order=3,grading=false)
+    graded = linked_fresh_map(p,seed;projector=uniform,workers=1,order=3,grading=true)
+    @test fixed.source==plain.source
+    @test fixed.projected.occupation==plain.projected.occupation
+    @test graded.projected.occupation!=plain.projected.occupation
 end
 
 @testset "Linked projectors resolve the knots of the storage hats" begin
@@ -85,6 +92,16 @@ end
             @test ordinary.rule == copied.rule
             @test ordinary.result.moments == copied.result.moments
             refined, signed = run(storage), run(signed_storage)
+            if project === linked.project_linked_uniform
+                fixed = project(ring,tail,hamiltonian,hops,1.;storage,order=18,sampler)
+                graded = project(ring,tail,hamiltonian,hops,1.;storage,order=18,sampler,grading=true)
+                @test fixed.rule==refined.rule
+                @test isempty(graded.poles.poles)
+                @test graded.rule.points!=fixed.rule.points
+                @test first(graded.rule.points)<first(fixed.rule.points)
+                @test all(>(0),graded.rule.weights) && sum(graded.rule.weights)≈8
+                @test graded.result.moments≈fixed.result.moments atol=1e-12
+            end
             @test signed.rule == refined.rule
             @test signed.result.moments == refined.result.moments
             @test all(>(0), refined.rule.weights)

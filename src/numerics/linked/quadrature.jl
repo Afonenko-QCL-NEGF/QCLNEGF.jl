@@ -279,11 +279,14 @@ function project_linked(ring,tail,h,hops,wk;subdivisions=1,order=12,grading=true
 end
 
 """
-    project_linked_uniform(ring, tail, h, hops, wk; subdivisions=1, order=12, ...)
+    project_linked_uniform(ring, tail, h, hops, wk; subdivisions=1, order=12, grading=false, ...)
 
 Use a fixed Gauss rule between translated source knots and storage knots.
 Equal subdivisions refine the source spans without moving the band
 endpoints or using a pole estimate.
+При `grading=true` узлы Гаусса внутри каждого интервала сгущаются к
+обеим границам кубической заменой y²(3−2y). Веса учитывают якобиан
+и сохраняют длину интервала. Поиск полюсов не выполняется.
 """
 function project_linked_uniform(ring,tail,h,hops,wk;subdivisions=1,order=12,grading=false,
         sampler=sample_operator!,storage=ring.geometry.energy,chunk_workers=1,
@@ -292,7 +295,7 @@ function project_linked_uniform(ring,tail,h,hops,wk;subdivisions=1,order=12,grad
     panels=include_storage_knots(ring.geometry.energy,storage) do
         (;points=translated_knots(ring,subdivisions),poles=NamedTuple[])
     end
-    rule = resonance_rule(ring,panels,order;grading=false)
+    rule = resonance_rule(ring,panels,order;grading)
     result = integrate_linked(ring,tail,h,hops,rule,wk;sampler,project=true,storage,
         chunk_workers,sampler_factory,counter)
     return (;result,poles=panels,rule)

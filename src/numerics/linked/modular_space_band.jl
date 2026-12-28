@@ -150,6 +150,7 @@ end
 
 include("modular_space_band_inverse.jl")
 include("modular_space_band_coordinates.jl")
+include("modular_space_band_pivot.jl")
 include("modular_space_band_positive.jl")
 include("modular_space_band_step.jl")
 
@@ -159,6 +160,7 @@ struct _ModularBandMetric{T}
 end
 
 _modular_band_block(ops::_ModularBandMetric,i,j) = (;b=_modular_band_get(ops.S,i,j))
+_modular_band_selected(ops::_ModularBandMetric) = _modular_band_schur(ops;guard=false)
 
 """
     linked_modular_projector(space, m=0)

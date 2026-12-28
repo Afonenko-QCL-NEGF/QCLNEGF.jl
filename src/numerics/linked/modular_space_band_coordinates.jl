@@ -103,6 +103,33 @@ function _modular_band_residual_term!(check,ops::_ModularBandCoordinates,i,j,G)
     return abs(t)*norm(G)
 end
 
+_modular_band_coupling(ops::_ModularBandCoordinates,i) = abs(ops.H0.ev[i*ops.nz])
+
+# Через границу периодов проходит одна связь. При nz≥2 граничная
+# строка B не затрагивает третий блок. Обе стороны каждого шва дают
+# независимую проверку BG=0 на всех столбцах соседнего периода.
+function _modular_band_seams(ops::_ModularBandCoordinates,chosen)
+    (;nz) = ops
+    count = length(chosen.diag)
+    check = Vector{ComplexF64}(undef,nz)
+    residual = 0.
+    for i in 1:count
+        B = _modular_coordinate_retarded(ops,i)
+        for j in (i-1,i+1)
+            j in 1:count || continue
+            row,col = i<j ? (nz,1) : (1,nz)
+            t = ops.H0.ev[min(i,j)*nz]
+            G = _modular_band_get(chosen,i,j).b
+            a,b = view(B,row,:),view(chosen.diag[j].b,col,:)
+            mul!(check,transpose(G),a)
+            check .-= t .* b
+            scale = norm(a)*norm(G)+abs(t)*norm(b)
+            residual = max(residual,norm(check)/max(1.,scale))
+        end
+    end
+    return residual
+end
+
 # Сопряжённое направление шва извлекаем до усреднения, как для
 # обычной полосы. Матрицы диагоналей не делят память с источниками.
 function _modular_coordinate_population(space,chosen,key,j)

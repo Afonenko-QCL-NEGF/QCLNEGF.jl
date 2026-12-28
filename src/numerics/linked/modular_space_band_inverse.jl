@@ -51,11 +51,27 @@ function _modular_band_neg(x)
     return NamedTuple{keys(x)}(map(-,values(x)))
 end
 
-function _modular_band_inv(x,i)
+# Слишком большой рост при исключении — повод сменить факторизацию,
+# а не отвергать весь класс. Последний блок не передаёт ошибку на шов.
+struct _ModularBandPivot <: Exception
+    index::Int
+    reason::Symbol
+end
+
+_modular_band_stable(scale,B) = scale*opnorm(B,Inf)*sqrt(eps(Float64))<1
+_modular_band_restored(scale,Y) = scale*sqrt(eps(Float64))<=maximum(abs,Y)
+
+function _modular_band_inv(x,i;coupling=nothing)
     all(isfinite,x.b) || throw(ArgumentError("нечисловая матрица в блоке $i"))
     F = lu(x.b;check=false)
-    issuccess(F) || throw(ArgumentError("нулевой блочный ведущий элемент $i, нужно прямое обращение"))
+    issuccess(F) || throw(_ModularBandPivot(i,:singular))
     b = LinearAlgebra.inv!(F)
+    if !isnothing(coupling)
+        # Обе оценки безразмерны. При потере половины разрядов переходим
+        # к LU с выбором ведущего элемента через границу блока.
+        scale = max(opnorm(x.b,Inf),coupling)
+        _modular_band_stable(scale,b) || throw(_ModularBandPivot(i,:growth))
+    end
     all(isfinite,b) || error("нечисловая резольвента в блоке $i")
     hasproperty(x,:a) || return (;b)
     a = b'
@@ -92,18 +108,31 @@ function _modular_band_adjacent(ops,i,x,y)
     return _modular_band_sub(x,_modular_band_mul(upper,l)),upper,lower
 end
 
-function _modular_band_selected(ops)
+_modular_band_coupling(ops,i) = opnorm(_modular_band_retarded(ops,i+1,i),Inf)
+
+function _modular_band_schur(ops;guard=true)
     count = length(ops.S.diag)
-    first = _modular_band_dense(_modular_band_inv(_modular_band_block(ops,1,1),1))
+    coupling(i) = guard && i<count ? _modular_band_coupling(ops,i) : nothing
+    first = _modular_band_dense(_modular_band_inv(_modular_band_block(ops,1,1),1;coupling=coupling(1)))
     diag = Vector{typeof(first)}(undef,count)
     diag[1] = first
     upper,lower = similar(diag,count-1),similar(diag,count-1)
     for i in 2:count
         pivot = _modular_band_pivot(ops,i,diag[i-1])
-        diag[i] = _modular_band_dense(_modular_band_inv(pivot,i))
+        diag[i] = _modular_band_dense(_modular_band_inv(pivot,i;coupling=coupling(i)))
     end
     for i in count-1:-1:1
+        # У кинетик два множителя G. Их потери при вычитании могут
+        # быть заметны уже при хорошо разрешённом тождестве BG=I.
+        kinetic = guard && hasproperty(diag[i],:n)
+        if kinetic
+            sn,sp = maximum(abs,diag[i].n),maximum(abs,diag[i].p)
+        end
         diag[i],upper[i],lower[i] = _modular_band_adjacent(ops,i,diag[i],diag[i+1])
+        if kinetic
+            _modular_band_restored(sn,diag[i].n) && _modular_band_restored(sp,diag[i].p) ||
+                throw(_ModularBandPivot(i,:kinetic))
+        end
     end
     return (;diag,upper,lower)
 end
@@ -114,10 +143,25 @@ function _modular_band_residual_term!(check,ops,i,j,G)
     return norm(B)*norm(G)
 end
 
-# Невязка на диагонали произведения B G. Это доступные без развёртки
-# полосы блоки тождества. Спектральный скачок сверяется независимо.
-function _modular_band_residual(ops,chosen)
+# У плотных швов Ванье обе строки на концах цепи доступны целиком.
+# Внутренние строки BG на соседнем столбце требуют второй полосы G.
+function _modular_band_seams(ops,chosen)
+    count = length(chosen.diag)
+    count==1 && return 0.
     residual = 0.
+    for (i,j) in ((1,2),(count,count-1))
+        G = _modular_band_get(chosen,i,j).b
+        check = zeros(ComplexF64,size(G))
+        scale = _modular_band_residual_term!(check,ops,i,i,G)
+        scale += _modular_band_residual_term!(check,ops,i,j,chosen.diag[j].b)
+        residual = max(residual,norm(check)/max(1.,scale))
+    end
+    return residual
+end
+
+# Проверяем диагональные блоки BG и доступные строки на швах.
+function _modular_band_residual(ops,chosen)
+    residual = _modular_band_seams(ops,chosen)
     count = length(chosen.diag)
     for i in 1:count
         r = size(chosen.diag[i].b,1)

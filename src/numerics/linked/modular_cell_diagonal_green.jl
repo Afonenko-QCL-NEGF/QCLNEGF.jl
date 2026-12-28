@@ -190,6 +190,10 @@ function _modular_cell_scalar_class!(out,ws,line,H,sigma,x,pad,lane,k)
     end
     right = _MODULAR_DIAGONAL_FREE
     norm_right = residual = 0.
+    # Σ диагональна, поэтому Gᵀ=G. У двух соседних блоков проверяем
+    # (BG)ᵢ,ᵢ₊₁ и (BG)ᵢ₊₁,ᵢ по обе стороны физической связи i.
+    next_diag = next_row = 0.0im
+    next_scale = 0.
     for j in space.periods:-1:1
         m = space.offsets[j]
         e = origin+m*shift
@@ -219,6 +223,16 @@ function _modular_cell_scalar_class!(out,ws,line,H,sigma,x,pad,lane,k)
         norm_left = _modular_cell_scalar_columns!(ws,base,nz,right_factor)
         err = _modular_cell_scalar_dyson(ws,H,base,tleft,tright,norm_left,norm_right)
         residual = max(residual,err)
+        if j<space.periods
+            a,b = diagonal[end]*ws.gr[end],H.ev[base+nz-1]*ws.gr[end-1]
+            c,d = tright*next_diag,tright*G[end,end]
+            seam = max(abs(a-b-c)/max(1.,abs(a)+abs(b)+abs(c)),
+                abs(next_row-d)/max(1.,next_scale+abs(d)))
+            isfinite(seam) || error("нечисловая невязка шва БДД")
+            residual = max(residual,seam)
+        end
+        a,b = diagonal[1]*ws.gl[1],H.ev[base+1]*ws.gl[2]
+        next_diag,next_row,next_scale = G[1,1],a-b,abs(a)+abs(b)
         norm_right = norm_left
         if observe
             1<=e<=M && abs(E+m*voltage-z[e])<=256eps(Float64)*max(1.,abs(z[e]),abs(E)) ||

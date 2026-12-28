@@ -88,8 +88,8 @@ function _modular_phase_transfer!(q,x,data,sigma,before)
 end
 
 function _modular_phase_prepare_map(q,x,mode,fft;reduce_la=false,blocked_la=false,flux=false,overlap=nothing,
-        number_transfer=:original,reuse_pairs=false)
-    sigma = _modular_phase_sigma(q,x,fft;reuse_pairs)
+        number_transfer=:original,reuse_pairs=false,usage=nothing)
+    sigma = _modular_phase_sigma(q,x,fft;reuse_pairs,usage)
     seam = flux ? zeros(q.op.ne,q.op.nk,length(x.weights)) : nothing
     data = _modular_phase_response(q,x,sigma;seam)
     before = sum(_modular_phase_profile(q,data.L,x.weights))
@@ -107,7 +107,7 @@ function _modular_phase_prepare_map(q,x,mode,fft;reduce_la=false,blocked_la=fals
     wn = wp = width = 0.
     if !isnothing(overlap)
         pairs = _modular_overlap_data(data)
-        src = _modular_diagonal_scatter(overlap.op,pairs.L,pairs.P;workers=q.workers,reduce_la,blocked_la)
+        src = _modular_diagonal_scatter(overlap.op,pairs.L,pairs.P;workers=q.workers,reduce_la,blocked_la,usage)
         for a in eachindex(x.nodes)
             out = _modular_phase_slice(fresh,a)
             copyto!(out.n,_modular_overlap_slice(src.n,length(x.nodes),a))
@@ -118,7 +118,7 @@ function _modular_phase_prepare_map(q,x,mode,fft;reduce_la=false,blocked_la=fals
         out = _modular_phase_slice(fresh,a)
         if isnothing(overlap)
             L,P = selectdim(data.L,4,a),selectdim(data.P,4,a)
-            src = reduce_la ? _modular_diagonal_scatter(q.op,L,P;workers=q.workers,reduce_la,blocked_la) :
+            src = reduce_la ? _modular_diagonal_scatter(q.op,L,P;workers=q.workers,reduce_la,blocked_la,usage) :
                 _modular_prepare_scatter(q,L,P)
             copyto!(out.n,src.n)
             copyto!(out.p,src.p)
@@ -154,7 +154,7 @@ end
     linked_modular_phase_prepare(q,x;prepare=:thermal,steps=1,blend=0.5,
         regularize=false,depth=q.storage.history,reduce_la=false,blocked_la=false,flux_steps=0,
         real_history=false,overlap=nothing,number_transfer=:original,number_metric=false,
-        reuse_pairs=false,spaced_history=false,observe=identity)
+        reuse_pairs=false,spaced_history=false,report_usage=false,observe=identity)
 
 Подготовка на фиксированных фазах. В нуле `:thermal` ищет общий μ по
 всем энергиям, передаёт пофазные fA и (1−f)A в рассеяние, после смешивания
@@ -162,8 +162,11 @@ end
 `:transfer` дополнительно готовит один перенос заряда на весь профиль.
 Глубину истории диагоналей `depth` проверяем по фазовому бюджету.
 Если история полных матриц не используется, можно составить базовый
-план с history=0 и задать глубину при подготовке. Возвращает `(;state,records)`, где
-`wn,wp,width` в журнале берутся по худшей фазе. Приёмку проверяют
+план с history=0 и задать глубину при подготовке. Возвращает `state`,
+`records` и `anderson_metric`. Коэффициенты Андерсона подбираются без весов
+колец и фаз (`:unweighted` или `:unweighted_with_number`, при отключённой
+истории `:none`). Нормы `wn,wp,width` в журнале учитывают веса колец и
+берутся по худшей фазе. Приёмку проверяют
 отдельно через [`linked_modular_phase_step`](@ref) без коррекций.
 При `blocked_la=true` и `reduce_la=true` на одной группе LA применяются
 положительные полосы с блоком 128. Меняется только порядок суммирования
@@ -207,12 +210,15 @@ L+P в каждом узле и нули обеих линий сохраняю�
 по-прежнему учитываются Γ, n, p и U, в пробе достаточно n, p и U.
 Параметр `overlap` включает отдельную LA на общей оси равных интервалов
 из [`linked_modular_phase_overlap`](@ref), включая потоки между блоками.
+При `report_usage=true` в каждой записи `usage` содержит число колец с
+повторно использованной Σ и раздельные числа вызовов общей и блочной
+свёрток LA. Счётчики относятся только к текущей подготовке.
 """
 function linked_modular_phase_prepare(q,x;prepare::Symbol=:thermal,steps::Int=1,
         blend::Real=0.5,regularize::Bool=false,depth::Int=q.storage.history,
         reduce_la::Bool=false,blocked_la::Bool=false,flux_steps::Int=0,real_history::Bool=false,
         overlap=nothing,number_transfer::Symbol=:original,number_metric::Bool=false,
-        reuse_pairs::Bool=false,spaced_history::Bool=false,observe=identity)
+        reuse_pairs::Bool=false,spaced_history::Bool=false,report_usage::Bool=false,observe=identity)
     spaced_history && !(real_history && prepare===:transfer && steps>0 && depth>=3) &&
         throw(ArgumentError("разреженная история требует :transfer с вещественной историей от трёх"))
     reuse_pairs && !(steps>0 && get(x,:degree,0)>0) &&
@@ -244,7 +250,9 @@ function linked_modular_phase_prepare(q,x;prepare::Symbol=:thermal,steps::Int=1,
     state = x
     for step in 1:steps
         flux = step<=flux_steps
-        y,m = _modular_phase_prepare_map(q,state,prepare,fft;reduce_la,blocked_la,flux,overlap,number_transfer,reuse_pairs)
+        usage = report_usage ? (;reused_pairs=Ref(0),common_la_calls=Ref(0),blocked_la_calls=Ref(0)) : nothing
+        y,m = _modular_phase_prepare_map(q,state,prepare,fft;reduce_la,blocked_la,flux,overlap,
+            number_transfer,reuse_pairs,usage)
         if flux
             state = y
             mixing = (;peak=1.,coeff=[1.],clipped=0,amount=0.)
@@ -255,12 +263,15 @@ function linked_modular_phase_prepare(q,x;prepare::Symbol=:thermal,steps::Int=1,
             spaced_history && (mixing = (;mixing...,history_steps=selected))
         end
         row = (;step,mode=prepare,metrics=m,state.mu,mixing)
+        report_usage && (row = (;row...,usage=map(x->x[],usage)))
         push!(records,row)
         observe(row)
         !flux && _modular_preready(m) && break
     end
     _modular_phase_input(q,state;history=depth,real_history)
-    return (;state,records)
+    anderson_metric = depth<2 || iszero(steps) ? :none :
+        number_metric ? :unweighted_with_number : :unweighted
+    return (;state,records,anderson_metric)
 end
 
 """

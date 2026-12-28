@@ -69,15 +69,18 @@ _modular_cell_node_columns(x) =
     (;n=_modular_cell_node_column(x.n),p=_modular_cell_node_column(x.p))
 
 """
-    _modular_cell_diagonal_node(q,x,data,phase,weight,pairs)
+    _modular_cell_diagonal_node(q,x,data,phase,weight,pairs;channel_collisions=false)
 
 Моменты одной фазы на полосной БДД с диагональными ядрами. Вход
 `x` полный или заранее проверенный через `_modular_compact(q,x)`.
 У `data` остаются полные L,P и токи через все грани. Выход имеет поля
 и единицы `_modular_cell_node`. При `pairs=true` встречные потоки
 вычисляются непосредственно по L,P на исходных парах колец.
+Только для передачи по фазам `channel_collisions=true` добавляет к строке
+приход минус уход по каждому каналу в А/см².
 """
-function _modular_cell_diagonal_node(q,x,data,phase,weight,pairs;capture=nothing,grouped_la=false)
+function _modular_cell_diagonal_node(q,x,data,phase,weight,pairs;
+        capture=nothing,grouped_la=false,channel_collisions::Bool=false)
     shifted = _modular_cell_problem(q,phase)
     (;op,line,units,workers) = shifted
     if x isa NamedTuple && hasproperty(x,:n) && x.n isa _ModularDiagonalArray
@@ -102,7 +105,7 @@ function _modular_cell_diagonal_node(q,x,data,phase,weight,pairs;capture=nothing
     source = _modular_cell_node_columns(part)
     scales = (;units.spin,units.current_scale,units.energy_scale_eV,line.voltage)
     power = Vector{Float64}(undef,length(op.terms))
-    rates = similar(power)
+    rates = channel_collisions ? similar(power) : nothing
     pair_error = 0.
     for (c,t) in enumerate(op.terms)
         grouped = grouped_la && t.channel===:acoustic
@@ -112,7 +115,7 @@ function _modular_cell_diagonal_node(q,x,data,phase,weight,pairs;capture=nothing
         direct = _modular_moments(op,small.L,small.P,source,scales)
         all(isfinite,direct) || throw(ArgumentError("нечисловая мощность канала $(t.channel)"))
         power[c] = direct.power
-        rates[c] = direct.collision
+        channel_collisions && (rates[c] = direct.collision)
         if pairs
             # Те же исходные диагонали L,P. Пары с разными сдвигами
             # независимы, внутри сдвига сохраняем порядок суммирования.
@@ -132,10 +135,10 @@ function _modular_cell_diagonal_node(q,x,data,phase,weight,pairs;capture=nothing
         capture.p .= real.(total.p)
     end
     powers = NamedTuple{op.channels}(Tuple(power))
-    collisions = NamedTuple{op.channels}(Tuple(rates))
     moments = _modular_moments(shifted,small,_modular_cell_node_columns(z),
         _modular_cell_node_columns(total))
     profile = _modular_charge(shifted,data.L)
-    return (;phase,weight,profile,moments.current,moments.balance,powers,collisions,pair_error,
+    extra = channel_collisions ? (;collisions=NamedTuple{op.channels}(Tuple(rates))) : NamedTuple()
+    return (;phase,weight,profile,moments.current,moments.balance,powers,extra...,pair_error,
         dyson=maximum(data.residual))
 end

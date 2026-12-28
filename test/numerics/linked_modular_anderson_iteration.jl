@@ -3,8 +3,7 @@ include("../support/common.jl")
 import QCLNEGF.LinkedTransport as LT
 include("../support/bdd_joint.jl")
 
-const CENTRES = (;quadrature=:centres,cell_level=2,guard_order=2,accelerator=:none,
-    radial_rule=:original,radial_order=2,radial_nodes=8)
+const CENTRES = (;quadrature=:centres,accelerator=:none,radial_rule=:original)
 const METHODS = (:joint,:joint_floor)
 const BLOCKS = (:width,:n,:p)
 
@@ -233,8 +232,9 @@ end
             (:centres,:offgrid,:adaptive,:radial)
         q = name===:offgrid ? LT.linked_modular_offgrid(base,3) : base
         start = seed(q)
-        measure = name===:adaptive ? (;CENTRES...,quadrature=:adaptive,accelerator=:diagonal) :
-            name===:radial ? (;CENTRES...,radial_rule=:gauss) : CENTRES
+        measure = name===:adaptive ?
+            (;CENTRES...,quadrature=:adaptive,cell_level=2,guard_order=2,accelerator=:diagonal) :
+            name===:radial ? (;CENTRES...,radial_rule=:gauss,radial_order=2,radial_nodes=8) : CENTRES
         steps = name===:centres ? 3 : 2
         check_budget(q,start,measure,steps)
         a,b = map(method->series(q,start,method,measure;steps),METHODS)

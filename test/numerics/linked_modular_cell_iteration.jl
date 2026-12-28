@@ -81,7 +81,7 @@ end
         x = sample(q)
         saved = deepcopy(x)
         centre = LT.linked_modular_step(q,x;check_pairs=true)
-        r = LT.linked_modular_step(q,x;adaptive...,check_pairs=true,audit=id!==:M5)
+        r = LT.linked_modular_step(q,x;adaptive...,check_pairs=true)
         @test !hasproperty(centre,:cells) && r.used===x && isequal(x,saved)
         (;info,direct,low,high) = r.cells
         @test info.level==2 && info.count==7 && !info.compact
@@ -218,7 +218,7 @@ end
     compare_state(rows...)
 end
 
-@testset "Тепловой корень измеряется по всем фазам при KMS на центрах" begin
+@testset "Два тепловых корня на одних фазах при KMS на центрах" begin
     c = fixture([1,1,1])
     base = problem(c,:M5,0)
     x = sample(base)
@@ -231,6 +231,32 @@ end
     end
     target = sum(LT._modular_charge(base,f .* total))*base.units.target_dimless
     q = problem(c,:M5,0;target)
+    step = LT.linked_modular_step(q,x;adaptive...,accelerator=:diagonal)
+    saved = deepcopy(step)
+    control = LT.linked_modular_cell_thermal(q,step)
+    @test isequal(saved,step)
+    @test control.replay.count==3
+    @test control.replay.mass_relative<2e-10
+    @test control.replay.dyson<1e-10
+    @test control.centre.mu≈mu atol=2e-10
+    @test control.centre.profile≈LT._modular_charge(q,f .* total) rtol=2e-10
+    measured = zero(x.n)
+    for (phase,weight) in zip(step.cells.info.nodes,step.cells.info.weights)
+        data = node(q,x,phase)
+        axis = q.op.en .+ phase*q.op.step
+        occupied = 1 ./ (1 .+ exp.((axis .- control.nodes.mu)./q.op.kT))
+        measured .+= weight .* reshape(occupied,1,1,:,1) .* (data.L .+ data.P)
+    end
+    profile = LT._modular_charge(q,measured)
+    U,_ = LT._field_poisson(q.el,x.U,q.units.target_dimless,profile)
+    @test sum(profile)≈1 atol=1e-10
+    @test control.nodes.profile≈profile rtol=2e-10
+    @test control.nodes.U≈U atol=2e-11
+    @test control.difference.U≈U-control.centre.U atol=2e-11
+    @test control.difference.profile_l1≈norm(profile-control.centre.profile,1) atol=2e-10
+    limited = (;q...,max_bytes=control.replay.required_bytes-1)
+    @test_throws ArgumentError LT.linked_modular_cell_thermal(limited,step)
+    @test_throws ArgumentError LT.linked_modular_cell_thermal(problem(c,:M5,4),step)
     states = map((:none,:diagonal)) do accelerator
         out = LT.linked_modular_iterate(q,x;adaptive...,prepare=:thermal,
             steps=1,free=1,accelerator,blend=.5)
@@ -238,6 +264,7 @@ end
         @test row.metrics.I≈1. atol=1e-10
         @test row.mu≈mu atol=2e-10
         @test out.result.used.mu==row.mu
+        @test out.result.used.U≈.5 .* (x.U+control.centre.U) atol=2e-10
         @test out.result.metrics.kms<=1e-10
         out.result.used
     end
@@ -279,6 +306,11 @@ end
     q = problem(c,:M5,4)
     x = sample(q)
     step = LT.linked_modular_step
+    @test_throws ArgumentError step(q,x;adaptive...,audit=false)
+    for opts in ((;cell_level=-1),(;guard_order=-1),(;cell_level=4),(;guard_order=8))
+        @test_throws ArgumentError step(q,x;opts...)
+        @test_throws ArgumentError LT.linked_modular_iterate(q,x;opts...)
+    end
     @test_throws ArgumentError step(q,x;accelerator=:diagonal)
     @test_throws ArgumentError step(q,x;adaptive...,accelerator=:block)
     for invalid in ((;quadrature=:unknown),(;cell_level=1),(;cell_level=9),
