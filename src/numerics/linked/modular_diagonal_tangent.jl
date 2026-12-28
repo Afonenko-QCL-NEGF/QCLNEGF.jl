@@ -11,9 +11,9 @@ const _MODULAR_TANGENT_ZERO = _ModularDiagonalEnd(0.,0.,0.,0.)
 _modular_tangent_end(y::_ModularDiagonalEnd) = _ModularTangentEnd(y,_MODULAR_TANGENT_ZERO)
 _modular_tangent_end(y::_ModularTangentEnd) = y
 
-struct _ModularTangentSources{T}
-    sigma::Array{ComplexF64,3}
-    delta::Array{ComplexF64,3}
+struct _ModularTangentSources{T,A<:AbstractArray{ComplexF64,3},B<:AbstractArray{ComplexF64,3}}
+    sigma::A
+    delta::B
     direction::T
 end
 
@@ -86,7 +86,7 @@ end
 
 function _modular_diagonal_tangent_green(q,x,v)
     (;line,pad,workers,max_bytes) = q
-    (;nz,nk,M,d,slots,spaces,counts,voltage) = line
+    (;nz,nk,M) = line
     _modular_diagonal_tangent_bytes(q)<=max_bytes ||
         throw(ArgumentError("недостаточно памяти для вариации диагонального шага"))
     for y in (x,v)
@@ -96,9 +96,17 @@ function _modular_diagonal_tangent_green(q,x,v)
             length(y.U)==nz || throw(DimensionMismatch("оси состояния или направления"))
     end
     sigma = _modular_diagonal_sigma(x.n,x.p;pad,workers,max_bytes)
-    _modular_diagonal_check(q,sigma,x.n,x.p,x.U)
     delta = _modular_diagonal_sigma(v.n,v.p;pad,workers,max_bytes=max_bytes-sizeof(sigma),
         signed=true)
+    return _modular_diagonal_tangent_chain(q,x,v,sigma,delta)
+end
+
+# Фазы используют ту же рекурсию, но обе дисперсии получают со всей
+# энергофазовой сетки до выбора фазы и сдвига центров всей цепи.
+function _modular_diagonal_tangent_chain(q,x,v,sigma,delta)
+    (;line,pad) = q
+    (;nz,nk,M,d,slots,spaces,counts,voltage) = line
+    _modular_diagonal_check(q,sigma,x.n,x.p,x.U)
     _modular_diagonal_check(q,delta,v.n,v.p,v.U)
     S = _ModularTangentSources(sigma,delta,v)
     H = [_modular_open_hamiltonian(space,k,x.U,voltage) for space in spaces,k in 1:nk]

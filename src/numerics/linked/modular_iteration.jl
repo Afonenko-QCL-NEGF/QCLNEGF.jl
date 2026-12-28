@@ -151,8 +151,8 @@ end
 _modular_clipper(::AbstractArray{T,4}) where {T} = _field_clip!
 _modular_unmix(a,::AbstractArray{T,4}) where {T} = a
 
-function _modular_trial(q,x,y,history,blend,thermal;anderson=:fixed,defects=nothing)
-    depth = q.storage.history
+function _modular_trial(q,x,y,history,blend,thermal;anderson=:fixed,defects=nothing,
+        regularize=false,depth=q.storage.history)
     if depth<2
         mix(a,b) = (1-blend).*a.+blend.*b
         z = (;n=mix(x.n,y.n),p=mix(x.p,y.p),U=mix(x.U,y.U),y.mu)
@@ -161,7 +161,8 @@ function _modular_trial(q,x,y,history,blend,thermal;anderson=:fixed,defects=noth
         X,Y = _modular_mix_state(x),_modular_mix_state(y)
         if anderson===:fixed
             isnothing(history) && (history=_field_history(X))
-            trial,info = _field_trial!(history,X,Y,q.workers;depth,blend,clip! = _modular_clipper(x.n))
+            trial,info = _field_trial!(history,X,Y,q.workers;depth,blend,regularize,
+                clip! = _modular_clipper(x.n))
         else
             trial,history,info = _modular_anderson!(q,X,Y,history,blend,anderson,defects,_modular_clipper(x.n))
         end

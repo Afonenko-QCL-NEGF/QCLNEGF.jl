@@ -9,15 +9,15 @@ function _modular_fill_start_bytes(nz,ne,nk)
     return Int(bytes)
 end
 
-function _modular_fill_start_axes(q)
+function _modular_fill_start_axes(q;allow_zero=false)
     (;op,line) = q
     (;nz,ne,nk) = op
     g = q.el.grids
-    -ne<line.shift<ne && !iszero(line.shift) && line.voltage==line.shift*op.step &&
+    -ne<line.shift<ne && (allow_zero || !iszero(line.shift)) && line.voltage==line.shift*op.step &&
         line.step==op.step && line.N==line.M==ne && iszero(line.margin) &&
         line.z==op.en==g.ε && line.nz==nz && line.nk==nk &&
         op.x==g.x && op.widths==g.wˣ && op.radii==g.κ && op.wk==g.wᵏ ||
-        throw(ArgumentError("нужны ненулевое поле и общие оси z,E,k с исходными мерами"))
+        throw(ArgumentError("неверное поле или разные оси z,E,k и исходные меры"))
     # В x отдельного описания сетки нет. Сверяем в задаче физические
     # грани, включая шов и все гетероинтерфейсы, для каждой длины цепи.
     faces = [0.;cumsum(op.widths)]

@@ -133,7 +133,33 @@ function _field_anderson_solution(G)
     return (;peak=1.,coeff,ridge,failure=true)
 end
 
-function _field_trial!(history,X,Y,workers;depth=10,blend=.75,clip! = _field_clip!)
+# При почти параллельных остатках пики экстраполяции могут удерживать
+# всё окно на последнем столбце. На том же G ищем более устойчивую
+# комбинацию. Порог 50 и последний прямой шаг оставляем без изменения.
+function _field_regularized_solution(G)
+    raw = _field_anderson_solution(G)
+    info = (;raw_peak=raw.peak,regularized=false)
+    raw.peak<=50 && return (;raw...,info...)
+    scale = maximum(diag(G))
+    ridge = max(raw.ridge,eps()*scale)
+    for _ in 1:18
+        ridge *= 10
+        isfinite(ridge) || break
+        trial = _field_anderson_attempt(G,ridge)
+        isnothing(trial) && continue
+        c = trial.coeff
+        trial.peak<=50 && abs(sum(c)-1.)<=1e-12 || continue
+        # Ограничиваем невязку в исходной, нерегуляризованной метрике.
+        score = dot(c,G*c)
+        if isfinite(score) && score<=G[end,end] && score>=-64eps()*scale*sum(abs,c)^2
+            return (;trial...,raw_peak=raw.peak,regularized=true)
+        end
+    end
+    return (;raw...,info...)
+end
+
+function _field_trial!(history,X,Y,workers;depth=10,blend=.75,clip! = _field_clip!,
+        regularize=false)
     a = history.gram
     buffers = nothing
     if length(history.trial)>=depth
@@ -152,7 +178,8 @@ function _field_trial!(history,X,Y,workers;depth=10,blend=.75,clip! = _field_cli
         end
     end
     history.gram = b
-    (;peak,coeff,failure) = _field_anderson_solution(b)
+    solution = regularize ? _field_regularized_solution(b) : _field_anderson_solution(b)
+    (;peak,coeff,failure) = solution
     out = similar(v)
     N._production_worker_ranges!(length(v),min(workers,length(v));nested=true) do _,lo,hi
         for i in lo:1024:hi
@@ -169,6 +196,9 @@ function _field_trial!(history,X,Y,workers;depth=10,blend=.75,clip! = _field_cli
     trial = _field_unpack(out,X)
     repair = clip!(trial,workers)
     report = (;peak,coeff,repair...)
+    if regularize
+        report = (;report...,solution.ridge,solution.raw_peak,solution.regularized)
+    end
     failure && (report=(;report...,failure))
     return trial,report
 end

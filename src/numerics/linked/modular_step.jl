@@ -164,8 +164,14 @@ end
 # Один и тот же порядок измерения и пересборки для центров и средних по
 # ячейкам. У каждой энергии обе кинетики поступают в одно и то же ядро.
 function _modular_complete_step(q,used,data;audit::Bool=true,check_pairs::Bool=false)
+    terms = linked_modular_scatter(q.op,data.L,data.P;workers=q.workers)
+    return _modular_finish_scatter(q,used,data,terms;audit,check_pairs)
+end
+
+# Когда LA связывает разные фазы, усредняются сами результаты свёртки.
+# Для всех вариантов остаются одни и те же физические измерения.
+function _modular_finish_scatter(q,used,data,terms;audit,check_pairs)
     (;op,line,units,el,workers) = q
-    terms = linked_modular_scatter(op,data.L,data.P;workers)
     _modular_s_sources(q,terms)
     profile = _modular_charge(q,data.L)
     U,gauss = _field_poisson(el,used.U,units.target_dimless,profile)

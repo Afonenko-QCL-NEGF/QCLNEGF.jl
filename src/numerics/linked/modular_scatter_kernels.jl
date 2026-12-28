@@ -111,7 +111,7 @@ function _modular_assemble(reference,axes,mode,bose,rule,max_bytes)
         throw(ArgumentError("неверное заполнение LO"))
     lo = mode.lo ? _modular_term(:LO,mode.lr,axes.nz,mode.diagonal;
         shifts=[axes.stride],emission=[1+bose],absorption=[bose]) : nothing
-    imp = mode.impurity ? _modular_term(:impurity,mode.other,axes.nz,mode.diagonal) : nothing
+    imp = mode.impurity ? _modular_term(:impurity,mode.ir,axes.nz,mode.diagonal) : nothing
     block = mode.lo || mode.impurity ? zeros(axes.nz,axes.nz) : nothing
     function consume(channel,i,j,value)
         term = channel===:LO ? lo : imp
@@ -153,7 +153,7 @@ end
 """
     linked_modular_kernels(p,s,grids,profiles; max_bytes, lo=true, la=:inelastic_paired,
         impurity=true, alloy=true, ifr=true, covariance=:full,
-        lo_groups=length(grids.κ), other_groups=length(grids.κ),
+        lo_groups=length(grids.κ), other_groups=length(grids.κ), impurity_groups=other_groups,
         la_options=(;), reference_options=(;))
     linked_modular_kernels(v::LocalCollisionKernels; max_bytes, ...)
 
@@ -165,6 +165,8 @@ end
 `linked_inelastic_la`. В `reference_options` действуют параметры
 `linked_reference_kernels`, кроме адаптации продольной оси по раме.
 При включённой IFR по умолчанию используются локальные произведения.
+Группировка `impurity_groups` действует только на примесь, после интеграла
+по переданному импульсу. Физические входные веса остаются в свёртке.
 
 Второй метод берёт ранее собранные ядра с присоединённой неупругой LA,
 до группировки. Он предназначен для сравнения на том же входе.
@@ -173,12 +175,12 @@ end
 function linked_modular_kernels(p,s,g,profiles;max_bytes::Integer,lo::Bool=true,
         la::Symbol=:inelastic_paired,impurity::Bool=true,alloy::Bool=true,ifr::Bool=true,
         covariance::Symbol=:full,lo_groups::Int=length(g.κ),other_groups::Int=length(g.κ),
-        la_options::NamedTuple=(;),reference_options::NamedTuple=(;))
+        impurity_groups::Int=other_groups,la_options::NamedTuple=(;),reference_options::NamedTuple=(;))
     _check_linked_period(p,s,g,length(g.x))
     kT = ustrip(u"J",CODATA.kᴮ*p.Tᴸ)/s.E₀_J
     phonon = lo ? N.scaled_value(p.ħωᴸᴼ,s,:energy) : nothing
     axes = _modular_axes(g.x,g.wˣ,g.κ,g.ε,g.wᵏ,kT,phonon)
-    mode = _modular_modes(axes,lo,la,impurity,alloy,ifr,covariance,lo_groups,other_groups)
+    mode = _modular_modes(axes,lo,la,impurity,alloy,ifr,covariance,lo_groups,other_groups,impurity_groups)
     rule = la===:off ? nothing : _modular_la_rule(p,s,g,axes,mode;la_options...)
     bose = lo ? RefOps._thermal_lo_occupation(p) : 0.
     function reference(consume)
@@ -200,14 +202,15 @@ end
 
 function linked_modular_kernels(v::LocalCollisionKernels;max_bytes::Integer,lo::Bool=true,
         la::Symbol=:inelastic_paired,impurity::Bool=true,alloy::Bool=true,ifr::Bool=true,
-        covariance::Symbol=:full,lo_groups::Int=length(v.weights_k),other_groups::Int=length(v.weights_k))
+        covariance::Symbol=:full,lo_groups::Int=length(v.weights_k),other_groups::Int=length(v.weights_k),
+        impurity_groups::Int=other_groups)
     raw = v.la
     !isnothing(raw) && iszero(v.radial_groups) && !v.reduced && iszero(v.acoustic) &&
         raw.weights_k==v.weights_k && raw.frame==v.coordinate_frame ||
         throw(ArgumentError("нужны исходные ядра на общей сетке с парной LA"))
     phonon = lo ? raw.stride*raw.step : nothing
     axes = _modular_axes(raw.sites,raw.widths,raw.radii,raw.energy,v.weights_k,raw.kT,phonon)
-    mode = _modular_modes(axes,lo,la,impurity,alloy,ifr,covariance,lo_groups,other_groups)
+    mode = _modular_modes(axes,lo,la,impurity,alloy,ifr,covariance,lo_groups,other_groups,impurity_groups)
     if lo
         transfer = _thermal_transfers(axes.en,phonon)
         v.lo_plus==transfer.plus && v.lo_minus==transfer.minus ||

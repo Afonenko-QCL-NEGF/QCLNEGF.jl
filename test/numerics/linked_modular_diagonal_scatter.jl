@@ -40,10 +40,42 @@ function compare(op,L,P)
     @test keys(one)==(:n,:p)
     @test all(x->x isa Array{Float64,3} && size(x)==size(L),one)
     @test one==multiple
+    common = LT._modular_diagonal_scatter(op,L,P;reduce_la=true)
+    @test common==LT._modular_diagonal_scatter(op,L,P;reduce_la=true,workers=3)
+    @test one.n≈common.n rtol=5e-14
+    @test one.p≈common.p rtol=5e-14
+    block = LT._modular_diagonal_scatter(op,L,P;reduce_la=true,blocked_la=true,workers=3)
+    @test one.n≈block.n rtol=5e-14
+    @test one.p≈block.p rtol=5e-14
+    @test_throws ArgumentError LT._modular_diagonal_scatter(op,L,P;blocked_la=true)
     # При совпадающем порядке сложения не нужен численный допуск.
     @test expanded(one.n)==ref.n
     @test expanded(one.p)==ref.p
     return one
+end
+
+@testset "Неполные панели, нулевой лаг и оба края LA" begin
+    @test_throws ArgumentError LT._modular_la_block_bytes(2,7,7,3)
+    @test_throws ArgumentError LT._modular_la_block_bytes(2,typemax(Int),2,3)
+    for ne in (1,127,128,129,8193)
+        op = (;nz=2,ne,nk=2,wk=[.25,.75])
+        L = zeros(2,ne,2)
+        P = zero(L)
+        L[1,end,1],L[2,1,2],P[2,end,2],P[1,1,1] = 3.,7.,6.,2.
+        if ne>2
+            L[1,2,2],P[2,end-1,2] = .13,.71
+        end
+        t = (;channel=:acoustic,probes=nothing,rings=(;group=[1,1],blocks=[1:2]),
+            shifts=[0,1,1,3,7,ne],emission=ones(6),absorption=fill(.25,6),
+            covariance=reshape(collect(1.:12.),2,1,6,1))
+        s = LT._modular_diagonal_schedule(op,t)
+        ref,b = [(;n=zero(L),p=zero(P)) for _ in 1:2]
+        LT._modular_diagonal_block!(ref,op,(s,),L,P,1:2,1,ne)
+        LT._modular_la_blocks!(b,op,s,L,P,3)
+        @test b.n≈ref.n rtol=2e-14
+        @test b.p≈ref.p rtol=2e-14
+        @test all(iszero,b.n[iszero.(ref.n)]) && all(iszero,b.p[iszero.(ref.p)])
+    end
 end
 
 @testset "Обе диагональные кинетики от упругой LA до пяти механизмов" begin

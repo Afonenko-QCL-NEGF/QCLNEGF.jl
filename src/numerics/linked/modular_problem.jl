@@ -1,36 +1,78 @@
 export linked_modular_model, linked_modular_problem, linked_modular_seed
 
-const _MODULAR_S_IDS = (:S0,:S1,:S2,:S3,:S4,:S5)
+const _MODULAR_II_IDS = (:S3IIAngle,:S3IIArea,:S3IIPairs)
+const _MODULAR_S_IDS = (:S0,:S1,:S2,:S3,:S4,:S5,_MODULAR_II_IDS...)
 const _MODULAR_S_WANNIER = (:S0,:S1,:S2,:S3)
 
 function _modular_s_model(name,representation)
     rep = isnothing(representation) ? :bdd_coordinates : representation
     rep===:bdd_coordinates || (name in _MODULAR_S_WANNIER && (rep===:wannier_5 || rep===:wannier_8)) ||
-        throw(ArgumentError("для S0…S3 доступны БДД, W5, W8, для S4 и S5 только БДД"))
+        throw(ArgumentError("Ванье доступно только для исходных S0…S3"))
     return (;id=name,representation=rep,lo=name in (:S0,:S2) ? :off : :bulk_single_mode,
-        la=:inelastic_paired,impurity=name in (:S2,:S3,:S4,:S5),alloy=name in (:S4,:S5),
-        ifr=name===:S5,covariance=:D,groups=:one_per_channel)
+        la=:inelastic_paired,impurity=name in (:S2,:S3,:S4,:S5,_MODULAR_II_IDS...),alloy=name in (:S4,:S5),
+        ifr=name===:S5,covariance=:D,groups=name===:S3IIPairs ? :impurity_rings : :one_per_channel)
+end
+
+# Имя и порядок входят в физический паспорт. Нельзя включить правило II
+# у другого профиля или совместить угловую и площадную квадратуры.
+function _modular_ii_rule(name,angle,pair)
+    if name===:S3IIAngle
+        n = something(angle,64)
+        isnothing(pair) && n isa Int && 2<=n<=128 ||
+            throw(ArgumentError("для S3IIAngle нужен только порядок угла 2:128"))
+        return (;impurity_radial=:node,impurity_angular_order=n)
+    elseif name in (:S3IIArea,:S3IIPairs)
+        n = something(pair,24)
+        isnothing(angle) && n isa Int && 16<=n<=128 ||
+            throw(ArgumentError("для площади II нужен только порядок пар 16:128"))
+        return (;impurity_radial=:cell_pair,impurity_pair_order=n)
+    end
+    isnothing(angle) && isnothing(pair) || throw(ArgumentError("профиль не задаёт уточнения примеси"))
+    return (;)
+end
+
+_modular_ii_rule(m) = _modular_ii_rule(m.id,get(m,:impurity_angular_order,nothing),
+    get(m,:impurity_pair_order,nothing))
+
+# Резерв сборки правила II. Матрицы Гаусса, углы или узлы и веса
+# последовательных панелей одной пары, включая удвоение буферов.
+# В kernel_bytes Runner также резервирует диск. Для раскрытых пар
+# закладываем вторую копию C при сохранении унаследованного оператора LA.
+function _modular_ii_budget(model,nz,nk)
+    model.id in _MODULAR_II_IDS || return 0
+    angle = model.id===:S3IIAngle
+    n = angle ? model.impurity_angular_order : model.impurity_pair_order
+    copy = model.id===:S3IIPairs ? nz*_modular_pairs(big(nk)) : 0
+    return 8*(4n^2+(angle ? 64 : 1024)*n+4big(nk)+copy)
 end
 
 """
-    linked_modular_model(id; representation=nothing)
+    linked_modular_model(id; representation=nothing, impurity_angular_order=nothing,
+        impurity_pair_order=nothing)
 
 Профили одного метода E0, M1…M10, S0…S5. В упругом контроле E0 можно выбрать
 `:wannier_5`, `:wannier_8` или `:bdd_coordinates`. Вариант M1 добавляет
 LO. Затем последовательно меняются базис, усреднение LO, тип LA, примеси,
 сплав, IFR, пространственная ковариация и разрешение пар колец.
 
-Во всех S неупругая LA, диагональная пространственная ковариация и одна
+В S0…S5 неупругая LA, диагональная пространственная ковариация и одна
 радиальная группа на канал. S0 содержит только LA, S1 добавляет LO,
 S2 добавляет к S0 примеси, S3 включает оба механизма вместе с LA.
 У S4 добавлен сплав, у S5 ещё и IFR. Донорный лист в Пуассоне неизменен.
 По умолчанию в S используется БДД. Для S0…S3 доступны также W5 и W8.
+
+Отдельные варианты S3 на БДД меняют только примесь. `:S3IIAngle` задаёт
+Гаусса по φ=πu² на исходных радиусах (порядок 64), `:S3IIArea` интегрирует
+по площадям пар колец (порядок 24) перед свёрткой в одну группу.
+`:S3IIPairs` оставляет все такие пары. LO и LA сохраняют по одной группе.
 """
-function linked_modular_model(id;representation=nothing)
+function linked_modular_model(id;representation=nothing,impurity_angular_order=nothing,
+        impurity_pair_order=nothing)
     ids = (:E0,:M1,:M2,:M3,:M4,:M5,:M6,:M7,:M8,:M9,:M10)
     id isa Union{String,Symbol} || throw(ArgumentError("неизвестный вариант переноса"))
     name = Symbol(id)
-    name in _MODULAR_S_IDS && return _modular_s_model(name,representation)
+    ii = _modular_ii_rule(name,impurity_angular_order,impurity_pair_order)
+    name in _MODULAR_S_IDS && return merge(_modular_s_model(name,representation),ii)
     name in ids || throw(ArgumentError("неизвестный вариант переноса"))
     i = findfirst(==(name),ids)-1
     rep = i<2 ? :wannier_5 : i==2 ? :wannier_8 : :bdd_coordinates
@@ -47,26 +89,32 @@ end
 
 # Допуск координатных диагностик. У всех этих профилей исходная
 # конфигурация БДД, а явные рамы Ванье не проходят сравнение целиком.
+_modular_canonical(model,representation) = linked_modular_model(model.id;representation,
+    impurity_angular_order=get(model,:impurity_angular_order,nothing),
+    impurity_pair_order=get(model,:impurity_pair_order,nothing))
+
 _modular_diagonal_profile(model) = hasproperty(model,:id) &&
     (model.id in (:M3,:M4,:M5,:M6,:M7,:M8) || model.id in _MODULAR_S_IDS) &&
-    model==linked_modular_model(model.id)
+    model==_modular_canonical(model,nothing)
 
 function _modular_choice(model,nk)
     variable = model.id===:E0 || model.id in _MODULAR_S_IDS
-    canonical = linked_modular_model(model.id;representation=variable ? model.representation : nothing)
+    canonical = _modular_canonical(model,variable ? model.representation : nothing)
     isequal(canonical,model) || throw(ArgumentError("изменён именованный профиль"))
     modes = model.representation===:wannier_5 ? 5 : model.representation===:wannier_8 ? 8 : 0
     lo_groups = model.groups===:all_rings ? nk : model.groups===:two_lo_one_elsewhere ? 2 : 1
     other_groups = model.groups===:all_rings ? nk : 1
     covariance = model.covariance===:D ? :diagonal : :full
-    return (;modes,options=(;lo=model.lo!==:off,model.la,model.impurity,model.alloy,
-        model.ifr,covariance,lo_groups,other_groups))
+    options = (;lo=model.lo!==:off,model.la,model.impurity,model.alloy,
+        model.ifr,covariance,lo_groups,other_groups)
+    model.groups===:impurity_rings && (options=(;options...,impurity_groups=nk))
+    return (;modes,options)
 end
 
 # В одной группе различны входные G,L,P, но сумма по входному кольцу
 # выполняется в том же порядке с теми же весами для всех выходных k.
 # Проверяем обе свежие инжекции. На стартовую пару ограничений здесь нет.
-function _modular_s_sources(q,terms)
+function _modular_s_sources(q,terms;replay=false)
     hasproperty(q,:model) && hasproperty(q.model,:id) && q.model.id in _MODULAR_S_IDS ||
         return nothing
     modes = _modular_choice(q.model,q.op.nk).modes
@@ -77,10 +125,28 @@ function _modular_s_sources(q,terms)
         throw(DimensionMismatch("ожидались полные свежие инжекции S на всех кольцах"))
     s = hasproperty(q,:offgrid) && !hasproperty(q,:la_sampling) ? q.offgrid.factor : 1
     _modular_phase_transfers(q,s)
-    for X in (terms.n,terms.p)
+    # При контроле resolved LA сохранена только сумма. Сами вклады
+    # в этом случае независимо пересчитываются по L,P в том же контроле.
+    if q.model.groups===:impurity_rings
+        replay && return nothing
+        by = get(terms,:by_channel,nothing)
+        by isa NamedTuple && keys(by)==(:LO,:acoustic,:impurity) ||
+            throw(ArgumentError("неполный разбор инжекций S3IIPairs по каналам"))
+        for key in (:n,:p)
+            X,Y,Z = by.LO[key],by.acoustic[key],by.impurity[key]
+            total = terms[key]
+            size(X)==size(Y)==size(Z)==size(total) &&
+                all(i->(X[i]+Y[i])+Z[i]==total[i],eachindex(total)) ||
+                throw(ArgumentError("сумма инжекций S3IIPairs отличается от суммы каналов"))
+        end
+        parts = (by.LO,by.acoustic)
+    else
+        parts = (terms,)
+    end
+    for part in parts, X in (part.n,part.p)
         first = selectdim(X,4,1)
         all(k->isequal(first,selectdim(X,4,k)),2:nk) ||
-            throw(ArgumentError("свежая инжекция S зависит от выходного кольца"))
+            throw(ArgumentError("одногрупповая инжекция S зависит от выходного кольца"))
     end
     return nothing
 end
@@ -125,8 +191,10 @@ function linked_modular_problem(p,n,s,g,profiles,model;shift::Int,periods::Int,
     sizeplan.bytes<max_bytes || throw(ArgumentError("массивы точки требуют $(sizeplan.bytes) байт"))
     available = max_bytes-Int(sizeplan.bytes)
     reference_options = (;roughness,lo_longitudinal=axes.options.lo ? lo_longitudinal : :axis,
-        interface=model.ifr ? :local_product : :amplitude)
-    op = linked_modular_kernels(p,s,g,profiles;axes.options...,max_bytes=available,
+        interface=model.ifr ? :local_product : :amplitude,_modular_ii_rule(model)...)
+    scratch = _modular_ii_budget(model,nz,nk)
+    scratch<available || throw(ArgumentError("не хватает памяти на правило примеси"))
+    op = linked_modular_kernels(p,s,g,profiles;axes.options...,max_bytes=available-Int(scratch),
         la_options=merge(la_options,(;workers)),reference_options)
     length(op.channels)==channels || error("неверный набор каналов")
     kernel_bytes = Base.summarysize(op)
@@ -206,12 +274,13 @@ function linked_modular_plan(p,n,s,g,model;shift::Int,periods::Int,
     kT = ustrip(u"J",CODATA.kᴮ*p.Tᴸ)/s.E₀_J
     phonon = lo ? N.scaled_value(p.ħωᴸᴼ,s,:energy) : nothing
     axes = _modular_axes(g.x,g.wˣ,g.κ,g.ε,g.wᵏ,kT,phonon)
-    choices = _modular_modes(axes,lo,la,impurity,alloy,ifr,covariance,lo_groups,other_groups)
+    choices = _modular_modes(axes,lo,la,impurity,alloy,ifr,covariance,lo_groups,other_groups,
+        get(options.options,:impurity_groups,other_groups))
     channels = 1+Int(lo)+Int(impurity)+Int(alloy)+Int(ifr)
     pad = dispersion===:causal ? Base.checked_mul(periods÷2,abs(shift)) : 0
     sizeplan = _modular_storage(nz,ne,nk,pad,channels,history)
     a = _la_parameters(p,s,axes.step,get(la_options,:cutoff,19u"meV"))
-    kernel = _modular_budget(axes,choices,a.shifts+1,workers,max_bytes)
+    kernel = _modular_budget(axes,choices,a.shifts+1,workers,max_bytes)+_modular_ii_budget(model,nz,nk)
     dims = (;diagonal=reshape(1:Base.checked_mul(nz,nk),nz,nk),periods)
     layout,_ = _modular_line_layout(dims,g.ε,axes.step,shift;modes=options.modes,periods,
         phases,tails,workers,backend,max_bytes)

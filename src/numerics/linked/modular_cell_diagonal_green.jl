@@ -11,7 +11,7 @@ function _modular_cell_scalar_workspace(nz,periods)
         n=Vector{Float64}(undef,nz),p=Vector{Float64}(undef,nz))
 end
 
-function _modular_cell_scalar_input(q,x,phase)
+function _modular_cell_scalar_input(q,x,phase,sigma=nothing)
     shifted = _modular_cell_problem(q,phase)
     (;line,op) = shifted
     (;nz,ne,nk) = op
@@ -46,7 +46,12 @@ function _modular_cell_scalar_input(q,x,phase)
         # элементы. Даже точная компенсация недиагоналей в Γ недостаточна.
         _modular_compact(q,x)
     end
-    sigma = _modular_cell_diagonal_sigma(q,compact,phase)
+    if isnothing(sigma)
+        sigma = _modular_cell_diagonal_sigma(q,compact,phase)
+    else
+        _modular_diagonal_positive(compact.n)
+        _modular_diagonal_positive(compact.p)
+    end
     _modular_diagonal_check(shifted,sigma,compact.n,compact.p,compact.U)
     return shifted,compact,sigma
 end
@@ -230,8 +235,8 @@ end
 
 # x может быть полным состоянием или результатом _modular_compact(q,x).
 # Результат имеет все поля linked_modular_cell_phase(...;balance=true).
-function _modular_cell_diagonal_green(q,x,phase)
-    shifted,compact,sigma = _modular_cell_scalar_input(q,x,phase)
+function _modular_cell_diagonal_green(q,x,phase;sigma=nothing)
+    shifted,compact,sigma = _modular_cell_scalar_input(q,x,phase,sigma)
     (;line,pad) = shifted
     (;nz,M,nk,slots,d,counts,spaces,shift,voltage) = line
     matrix() = Array{ComplexF64}(undef,nz,nz,M,nk)

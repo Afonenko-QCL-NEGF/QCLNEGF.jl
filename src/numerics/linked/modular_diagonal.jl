@@ -87,7 +87,7 @@ end
     return a,0.,0.
 end
 
-function _modular_diagonal_class!(L,P,tape,line,H,sigma,n,p,pad,lane,k)
+function _modular_diagonal_class!(L,P,tape,line,H,sigma,n,p,pad,lane,k,seam=nothing)
     (;M,shift,nz,h,spaces,counts,z,voltage) = line
     (;origin,centres) = _modular_class(M,shift,lane)
     block = length(centres)-first(counts)+1
@@ -115,6 +115,10 @@ function _modular_diagonal_class!(L,P,tape,line,H,sigma,n,p,pad,lane,k)
         if j<=stop
             abs(E+m*voltage-z[e])<=256eps(Float64)*max(1.,abs(z[e]),abs(E)) ||
                 error("сдвиг класса изменил физическую энергию")
+            if !isnothing(seam)
+                t = B.ev[base+nz]
+                seam[e,k] = 2*(t*imag(_modular_cell_scalar_seam(tape[base+nz-h*nz],right,t)))
+            end
         end
         for i in nz:-1:1
             row = base+i
@@ -134,10 +138,15 @@ end
 # сдвиге один и тот же индекс энергии повторяется во всех периодах.
 # На поле вне окна инжекции отсутствуют, ReΣ остаётся до заданного pad.
 # Отдельные элементы G, токи, балансы и свободный шаг требуют полного пути.
-function _modular_diagonal_green(q,sigma,n,p,U)
+function _modular_diagonal_green(q,sigma,n,p,U;seam=nothing)
     _modular_diagonal_check(q,sigma,n,p,U)
     (;line,pad) = q
     (;nz,nk,M,d,slots,spaces,counts,voltage) = line
+    if !isnothing(seam)
+        line.h>=1 && size(seam)==(M,nk) && eltype(seam)===Float64 ||
+            throw(ArgumentError("неверный массив для потока через границу периода"))
+        Base.require_one_based_indexing(seam)
+    end
     H = [_modular_open_hamiltonian(space,k,U,voltage) for space in spaces,k in 1:nk]
     L = fill(NaN,nz,M,nk)
     P = copy(L)
@@ -145,7 +154,7 @@ function _modular_diagonal_green(q,sigma,n,p,U)
         tape = Vector{_ModularDiagonalEnd}(undef,nz*maximum(counts))
         for index in lo:hi
             lane,k = mod1(index,d),cld(index,d)
-            _modular_diagonal_class!(L,P,tape,line,H,sigma,n,p,pad,lane,k)
+            _modular_diagonal_class!(L,P,tape,line,H,sigma,n,p,pad,lane,k,seam)
         end
     end
     all(isfinite,L) && all(isfinite,P) || error("неполный или нечисловой диагональный отклик")

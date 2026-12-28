@@ -40,7 +40,7 @@ function _modular_reselect_result(p,base,action;panel=0,index=0,halves=0,donor=0
         coverage_verified=false)
     count = p.count+Base.count(!iszero,base.low.nodes)
     report = (;action,panel,index,halves,donor,receiver,bounds=copy(p.bounds),
-        orders=copy(p.orders),count,distinct=p.count,changed=action in (:shrink,:redistribute),
+        orders=copy(p.orders),count,distinct=p.count,changed=action in (:shrink,:redistribute,:split_background),
         coverage_verified=false)
     return (;plan,report)
 end
@@ -79,9 +79,11 @@ end
 
 _modular_reselect_widest(p) = maximum(diff([-.5;p.high.nodes;.5]))
 
-function _modular_reselect_safe(p,base,limits,candidates,max_nodes)
-    p.count+count(!iszero,base.low.nodes)==base.max_real &&
-        length(p.orders)==length(base.orders) && length(p.high.nodes)<=length(base.high.nodes) &&
+function _modular_reselect_safe(p,base,limits,candidates,max_nodes;split::Bool=false)
+    cost = p.count+count(!iszero,base.low.nodes)
+    (split ? cost<=base.max_real : cost==base.max_real) &&
+        length(p.orders)==length(base.orders)+(split ? 2 : 0) &&
+        length(p.high.nodes)<=length(base.high.nodes) &&
         !any(iszero,p.shifted.nodes) && isdisjoint(p.shifted.nodes,base.low.nodes) &&
         _modular_reselect_weights(p,base,limits) || return false
     # Пересечение shifted с high и вложенность проверяет конструктор.
@@ -101,6 +103,58 @@ function _modular_reselect_safe(p,base,limits,candidates,max_nodes)
         end
     end
     return true
+end
+
+# Разбиваем одну фоновую панель на три. У внутренней панели один узел
+# low и три high. Отмеченная фаза в центре, вес low равен
+# ширине. При нехватке узлов пробуем снять одну или две четвёрки только
+# с другого фона. Никаких изменений бюджетов, торцов и выделенных панелей.
+function _modular_reselect_background(base,candidates,limits,i,max_nodes)
+    x = base.low.nodes[i]
+    j = searchsortedlast(base.bounds,x)
+    iseven(j) || return _modular_reselect_result(base,base,:blocked)
+    l,r = base.bounds[j],base.bounds[j+1]
+    initial = min(x-l,r-x)
+    # Сначала пробуем исходный ресурс. Для каждого варианта заново
+    # строим три положительных правила и проверяем ВСЕ отметки.
+    for extra in (0,4,8)
+        total = base.orders[j]+1+extra
+        total>=12 || continue
+        donors = iszero(extra) ? (0:0) : (2:2:length(base.orders)-1)
+        for donor in donors
+            donor==j && continue
+            !iszero(donor) && base.orders[donor]-extra<3 && continue
+            radius = initial
+            for halves in 1:40
+                radius /= 2
+                radius>=2.0^-38 || break
+                a,b = x-radius,x+radius
+                l<a<x<b<r && (a+b)/2==x || continue
+                iszero(_modular_reselect_excess(b-a,limits[i].cap)) || continue
+                # Боковые части получают по крайней мере по одной четвёрке.
+                # Сравниваем два округления пропорционального распределения.
+                units = (total-4)÷4
+                ratio = units*(a-l)/((a-l)+(r-b))
+                lo,hi = clamp(floor(Int,ratio),1,units-1),clamp(ceil(Int,ratio),1,units-1)
+                for left in lo:hi
+                    bounds = copy(base.bounds)
+                    insert!(bounds,j+1,a)
+                    insert!(bounds,j+2,b)
+                    orders = copy(base.orders)
+                    !iszero(donor) && (orders[donor]-=extra)
+                    splice!(orders,j:j,[4left-1,3,4*(units-left)-1])
+                    trial = _modular_reselect_trial(bounds,orders,max_nodes)
+                    isnothing(trial) && continue
+                    x in trial.low.nodes || continue
+                    _modular_reselect_safe(trial,base,limits,candidates,max_nodes;split=true) ||
+                        continue
+                    return _modular_reselect_result(trial,base,:split_background;
+                        panel=j,index=i,halves,donor)
+                end
+            end
+        end
+    end
+    return _modular_reselect_result(base,base,:blocked)
 end
 
 function _modular_reselect_shrink(base,candidates,limits,i,max_nodes)
@@ -149,7 +203,7 @@ function _modular_reselect_redistribute(base,candidates,limits,phase,max_nodes)
 end
 
 """
-    linked_modular_cell_reselect(plan0,candidates,limits_result;max_nodes)
+    linked_modular_cell_reselect(plan0,candidates,limits_result;max_nodes,split_background=false)
 
 Один повторный выбор общей меры по φ=(E−Eᵢ)/ΔE в пределах одной подстановки.
 Передайте первоначальный выбор `_modular_cell_panels(candidates;max_nodes)`,
@@ -188,8 +242,21 @@ end
 пилота, даже при совпадении с финальными. Этот счёт равен `plan0.max_real`.
 У `plan.max_real` сохраняется значение обычной стоимости трёх раздельных
 сборов на новой геометрии.
+
+Отдельная проба `split_background=true` разрешает для перегруженного
+узла фона действие `:split_background`. Исходная панель `panel` заменяется
+тремя. Для пробы нужны пределы с `diagnostics=true`. Если расхождение
+порядков хотя бы одного из трёх моментов превышает 10⁻⁵, сохраняем
+прежнюю опору с отказом `:invalid`.
+Средняя панель сохраняет фазу `plan0.low.nodes[index]`. Её полуширина
+равна расстоянию до ближайшей границы фона, делённому на 2^`halves`.
+`donor` относится к исходному фону либо равен нулю. Ограничения на
+отметки и перегрузки остаются прежними, `report.count` может снизиться.
+Результат не заменяет штатную опору итерации. Необходим повторный сбор
+обеих кинетик и проверка разрешения на новых фазах.
 """
-function linked_modular_cell_reselect(plan0,candidates,limits_result;max_nodes::Int)
+function linked_modular_cell_reselect(plan0,candidates,limits_result;max_nodes::Int,
+        split_background::Bool=false)
     max_nodes in (31,63,127,255) || throw(ArgumentError("нужен уровень фаз от 5 до 8"))
     # Даже для однопроходного итератора сохраняем все отметки до
     # проверки защиты, включая не получившие собственной панели.
@@ -200,6 +267,12 @@ function linked_modular_cell_reselect(plan0,candidates,limits_result;max_nodes::
     _modular_reselect_validate(base,limits_result)
     (;limits,gap,invalid) = limits_result
     invalid>0 && return _modular_reselect_result(base,base,:invalid)
+    if split_background
+        hasproperty(limits_result,:contour) && limits_result.contour isa NTuple{3,Float64} &&
+            all(x->0<=x<Inf,limits_result.contour) ||
+            throw(ArgumentError("для пробы фона нужны три расхождения дуг из diagnostics=true"))
+        maximum(limits_result.contour)<=1.e-5 || return _modular_reselect_result(base,base,:invalid)
+    end
     index,largest = 0,0.
     for i in eachindex(limits)
         weight = max(base.low.weights[i],base.high.weights[base.low_index[i]])
@@ -209,6 +282,9 @@ function linked_modular_cell_reselect(plan0,candidates,limits_result;max_nodes::
         end
     end
     if index>0
+        if split_background && iseven(searchsortedlast(base.bounds,base.low.nodes[index]))
+            return _modular_reselect_background(base,points,limits,index,max_nodes)
+        end
         return _modular_reselect_shrink(base,points,limits,index,max_nodes)
     elseif gap.flag
         return _modular_reselect_redistribute(base,points,limits,gap.phase,max_nodes)

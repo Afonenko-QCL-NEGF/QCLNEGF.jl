@@ -99,14 +99,18 @@ function _modular_axes(x,widths,radii,en,wk,kT,phonon)
         kT=Float64(kT),step=Float64(step),stride)
 end
 
-function _modular_modes(axes,lo,la,impurity,alloy,ifr,covariance,lo_groups,other_groups)
+function _modular_modes(axes,lo,la,impurity,alloy,ifr,covariance,lo_groups,other_groups,
+        impurity_groups=other_groups)
     la in (:off,:elastic_cutoff,:inelastic_paired) && covariance in (:diagonal,:full) ||
         throw(ArgumentError("неизвестная модель LA или пространственной ковариации"))
     lo || la!==:off || impurity || alloy || ifr ||
         throw(ArgumentError("нужен хотя бы один механизм рассеяния"))
     lr = _ModularRings(axes.wk,lo_groups)
     other = _ModularRings(axes.wk,other_groups)
-    return (;lo,la,impurity,alloy,ifr,covariance,diagonal=covariance===:diagonal,lr,other)
+    impurity || impurity_groups==other_groups ||
+        throw(ArgumentError("отдельные группы примеси требуют активного канала"))
+    ir = impurity_groups==other_groups ? other : _ModularRings(axes.wk,impurity_groups)
+    return (;lo,la,impurity,alloy,ifr,covariance,diagonal=covariance===:diagonal,lr,other,ir)
 end
 
 # Ограничение относится к хранимым ядрам и основным матрицам сборки.
@@ -115,9 +119,10 @@ function _modular_budget(axes,mode,nshift,workers,max_bytes)
     z,k = big(axes.nz),big(axes.nk)
     block = mode.diagonal ? z : z^2
     lo = mode.lo ? _modular_pairs(big(length(mode.lr.blocks))) : 0
+    imp = mode.impurity ? _modular_pairs(big(length(mode.ir.blocks))) : 0
     other = _modular_pairs(big(length(mode.other.blocks)))
     m = mode.la===:off ? 0 : mode.la===:elastic_cutoff ? 1 : nshift
-    kernels = 8*(block*(lo+other*(m+mode.impurity+mode.ifr))+mode.alloy*z)
+    kernels = 8*(block*(lo+imp+other*(m+mode.ifr))+mode.alloy*z)
     scratch = 8*(workers*(z^2+256z)*(!iszero(m)) + (mode.ifr ? k^2 : 0) +
         (mode.lo || mode.impurity || mode.ifr ? 6z^2 : 0))
     need = kernels+scratch

@@ -71,14 +71,79 @@ function _modular_diagonal_block!(out,op,plan,L,P,block,lo,hi)
     return nothing
 end
 
+# Единственный блок LA имеет одинаковую ковариацию для всех входных
+# и выходных колец. Сначала берём сумму с мерами wk, затем применяем
+# положительные сдвиги и сопряжённые им отрицательные. Полоса конечна.
+# Разбиение по координате и энергии оставляет один поток на каждую сумму.
+function _modular_la_lines(op,L,P,workers)
+    (;nz,ne,nk) = op
+    l,h = zeros(ne,nz),zeros(ne,nz)
+    slots = min(workers,Threads.nthreads(:default),nz)
+    N._production_worker_ranges!(nz,slots;nested=true) do _,lo,hi
+        for z in lo:hi, k in 1:nk
+            w = op.wk[k]
+            @inbounds @simd for e in 1:ne
+                l[e,z] += w*L[z,e,k]
+                h[e,z] += w*P[z,e,k]
+            end
+        end
+    end
+    return l,h
+end
+
+function _modular_common_la!(out,op,schedule,L,P,workers)
+    (;t,active) = schedule
+    (;nz,ne,nk) = op
+    length(t.rings.blocks)==1 && t.channel===:acoustic ||
+        throw(ArgumentError("для общей свёртки LA нужна одна группа"))
+    l,h = _modular_la_lines(op,L,P,workers)
+    u,v = zero(l),zero(h)
+    tiles = cld(ne,2048)
+    slots = min(workers,Threads.nthreads(:default),tiles*nz)
+    N._production_worker_ranges!(tiles*nz,slots;nested=true) do _,lo,hi
+        for job in lo:hi
+            z = cld(job,tiles)
+            a = 1+2048*((job-1)%tiles)
+            b = min(a+2047,ne)
+            for r in active
+                m,c = t.shifts[r],t.covariance[z,1,r,1]
+                iszero(c) && continue
+                if iszero(m)
+                    @views BLAS.axpy!(c,l[a:b,z],u[a:b,z])
+                    @views BLAS.axpy!(c,h[a:b,z],v[a:b,z])
+                else
+                    em,ab = c*t.emission[r],c*t.absorption[r]
+                    stop = min(b,ne-m)
+                    if a<=stop
+                        @views BLAS.axpy!(em,l[a+m:stop+m,z],u[a:stop,z])
+                        @views BLAS.axpy!(ab,h[a+m:stop+m,z],v[a:stop,z])
+                    end
+                    start = max(a,m+1)
+                    if start<=b
+                        @views BLAS.axpy!(ab,l[start-m:b-m,z],u[start:b,z])
+                        @views BLAS.axpy!(em,h[start-m:b-m,z],v[start:b,z])
+                    end
+                end
+            end
+            @inbounds for k in 1:nk, e in a:b
+                out.n[z,e,k] += u[e,z]
+                out.p[z,e,k] += v[e,z]
+            end
+        end
+    end
+    return nothing
+end
+
 """
-    _modular_diagonal_scatter(op,L,P; workers=1)
+    _modular_diagonal_scatter(op,L,P; workers=1, reduce_la=false, blocked_la=false)
 
 Суммарные инжекции `(;n,p)` в E₀ на физических диагоналях (z,E,k)
 типа Float64. Обе входные линии в 1/E₀. Допускаются подписанные
 направления. Только для каналов с диагональной ковариацией без зондов.
 """
-function _modular_diagonal_scatter(op::LinkedModularKernels,L,P;workers::Int=1)
+function _modular_diagonal_scatter(op::LinkedModularKernels,L,P;workers::Int=1,
+        reduce_la::Bool=false,blocked_la::Bool=false)
+    blocked_la && !reduce_la && throw(ArgumentError("для блоков нужна общая свёртка LA"))
     workers>0 || throw(ArgumentError("число работников должно быть положительным"))
     (;nz,ne,nk) = op
     Base.require_one_based_indexing(L,P)
@@ -97,6 +162,17 @@ function _modular_diagonal_scatter(op::LinkedModularKernels,L,P;workers::Int=1)
     end
     push!(blocks,start:nk)
     out = (;n=zeros(nz,ne,nk),p=zeros(nz,ne,nk))
+    if reduce_la
+        filter!(plan) do row
+            row.t.channel===:acoustic && length(row.t.rings.blocks)==1 || return true
+            if blocked_la
+                _modular_la_blocks!(out,op,row,L,P,workers)
+            else
+                _modular_common_la!(out,op,row,L,P,workers)
+            end
+            return false
+        end
+    end
     count = ne*length(blocks)
     slots = min(workers,Threads.nthreads(:default),count)
     N._production_worker_ranges!(count,slots;nested=true) do _,lo,hi
@@ -113,4 +189,37 @@ function _modular_diagonal_scatter(op::LinkedModularKernels,L,P;workers::Int=1)
     all(isfinite,out.n) && all(isfinite,out.p) ||
         throw(ArgumentError("неконечная диагональная инжекция"))
     return out
+end
+
+# Независимый счётчик встречных потоков. После раскрытия произведения
+# (Σ wk Lk)(Σ wj Pj) получаются исходные пары колец с весами wk*wj.
+# Каждый лаг видит только своё пересечение входного и выходного окон.
+function _modular_common_la_events(op,t,L,P,units,moments,workers)
+    t.channel===:acoustic && length(t.rings.blocks)==1 && size(t.covariance,2)==1 &&
+        isnothing(t.probes) || throw(ArgumentError("нужна одна диагональная группа LA"))
+    l,p = _modular_la_lines(op,L,P,workers)
+    count = length(t.shifts)
+    scale = units.current_scale*units.spin*op.step/(2π)
+    events = zeros(count,3)
+    slots = _matsubara_resolvent_workers(workers,count)
+    N._production_worker_ranges!(count,slots;nested=true) do _,lo,hi
+        for r in lo:hi
+            m = t.shifts[r]
+            0<=m<op.ne || throw(ArgumentError("передача LA за полосой"))
+            end_e = op.ne-m
+            up = down = 0.
+            @views for z in 1:op.nz
+                c = t.covariance[z,1,r,1]
+                up += c*dot(l[1:end_e,z],p[1+m:end,z])
+                iszero(m) || (down += c*dot(p[1:end_e,z],l[1+m:end,z]))
+            end
+            if iszero(m)
+                events[r,1] = scale*up
+            else
+                events[r,2] = scale*t.absorption[r]*up
+                events[r,3] = scale*t.emission[r]*down
+            end
+        end
+    end
+    return _modular_event_totals(events,op,t,units,moments)
 end

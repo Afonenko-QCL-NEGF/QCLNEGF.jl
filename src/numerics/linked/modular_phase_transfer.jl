@@ -20,7 +20,8 @@ function _modular_phase_transfers(q,s)
     for t in op.terms
         lo = t.channel===:LO
         la = t.channel===:acoustic
-        nr = lo ? op.lo_groups : op.other_groups
+        nr = lo ? op.lo_groups : t.channel===:impurity ?
+            get(options,:impurity_groups,op.other_groups) : op.other_groups
         rings = _ModularRings(op.wk,nr)
         m = length(t.shifts)
         m>0 && m==length(t.emission)==length(t.absorption) &&

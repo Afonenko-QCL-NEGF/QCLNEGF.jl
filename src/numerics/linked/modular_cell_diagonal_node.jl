@@ -28,7 +28,7 @@ end
 # Вычисляем один механизм с тем же порядком входных колец, сдвигов и
 # встречных весов, что у прямой свёртки. Буфер переиспользуем после
 # измерения канала. В суммарную пару каналы попадают в порядке op.terms.
-function _modular_cell_node_channel!(part,op,t,L,P,workers)
+function _modular_cell_node_channel!(part,op,t,L,P,workers;grouped=false)
     plan = (_modular_diagonal_schedule(op,t),)
     blocks = t.rings.blocks
     next = 1
@@ -40,6 +40,13 @@ function _modular_cell_node_channel!(part,op,t,L,P,workers)
     next==op.nk+1 || throw(ArgumentError("неполное покрытие колец"))
     fill!(part.n,0.)
     fill!(part.p,0.)
+    if grouped
+        isreal(L) && isreal(P) || throw(ArgumentError("невещественная свёртка LA"))
+        _modular_common_la!(part,op,only(plan),L,P,workers)
+        _modular_cell_node_source(part.n)
+        _modular_cell_node_source(part.p)
+        return nothing
+    end
     count = op.ne*length(blocks)
     slots = _matsubara_resolvent_workers(workers,count)
     N._production_worker_ranges!(count,slots;nested=true) do _,lo,hi
@@ -70,7 +77,7 @@ _modular_cell_node_columns(x) =
 и единицы `_modular_cell_node`. При `pairs=true` встречные потоки
 вычисляются непосредственно по L,P на исходных парах колец.
 """
-function _modular_cell_diagonal_node(q,x,data,phase,weight,pairs)
+function _modular_cell_diagonal_node(q,x,data,phase,weight,pairs;capture=nothing,grouped_la=false)
     shifted = _modular_cell_problem(q,phase)
     (;op,line,units,workers) = shifted
     if x isa NamedTuple && hasproperty(x,:n) && x.n isa _ModularDiagonalArray
@@ -95,28 +102,40 @@ function _modular_cell_diagonal_node(q,x,data,phase,weight,pairs)
     source = _modular_cell_node_columns(part)
     scales = (;units.spin,units.current_scale,units.energy_scale_eV,line.voltage)
     power = Vector{Float64}(undef,length(op.terms))
+    rates = similar(power)
     pair_error = 0.
     for (c,t) in enumerate(op.terms)
-        _modular_cell_node_channel!(part,op,t,L,P,workers)
+        grouped = grouped_la && t.channel===:acoustic
+        _modular_cell_node_channel!(part,op,t,L,P,workers;grouped)
         total.n .+= part.n
         total.p .+= part.p
         direct = _modular_moments(op,small.L,small.P,source,scales)
         all(isfinite,direct) || throw(ArgumentError("нечисловая мощность канала $(t.channel)"))
         power[c] = direct.power
+        rates[c] = direct.collision
         if pairs
             # Те же исходные диагонали L,P. Пары с разными сдвигами
             # независимы, внутри сдвига сохраняем порядок суммирования.
-            events = _modular_events_diagonal(op,t,L,P,scales,direct,workers)
+            events = grouped ? _modular_common_la_events(op,t,L,P,scales,direct,workers) :
+                _modular_events_diagonal(op,t,L,P,scales,direct,workers)
             all(isfinite,events) || throw(ArgumentError("нечисловой обмен по парам $(t.channel)"))
+            _modular_pair_balance(direct,events)
             pair_error = max(pair_error,abs(events.power_error))
         end
     end
     all(isfinite,total.n) && all(isfinite,total.p) ||
         throw(ArgumentError("неконечная суммарная инжекция"))
+    if !isnothing(capture)
+        isreal(total.n) && isreal(total.p) ||
+            throw(ArgumentError("компактная передача требует вещественных источников"))
+        capture.n .= real.(total.n)
+        capture.p .= real.(total.p)
+    end
     powers = NamedTuple{op.channels}(Tuple(power))
+    collisions = NamedTuple{op.channels}(Tuple(rates))
     moments = _modular_moments(shifted,small,_modular_cell_node_columns(z),
         _modular_cell_node_columns(total))
     profile = _modular_charge(shifted,data.L)
-    return (;phase,weight,profile,moments.current,moments.balance,powers,pair_error,
+    return (;phase,weight,profile,moments.current,moments.balance,powers,collisions,pair_error,
         dyson=maximum(data.residual))
 end

@@ -180,6 +180,23 @@ end
     end
 end
 
+@testset "Повтор на двух частях каждой полудуги сохраняет полюс" begin
+    delta = .271
+    q,x = edge_problem(0,delta,0.)
+    saved = deepcopy(x)
+    control = LT.linked_modular_cell_guard(q,x;order=24,moments=true)
+    split = LT.linked_modular_cell_guard(q,x;order=24,moments=true,split_arc=true)
+    refined = LT.linked_modular_cell_guard(q,x;order=48,moments=true,split_arc=true)
+    @test x==saved
+    @test (control.points,split.points,refined.points)==(48,96,192)
+    @test control.required_bytes==split.required_bytes
+    @test 0<refined.edge_height<split.edge_height<control.edge_height
+    for r in (split,refined), (degree,key) in enumerate((:mass,:m1,:m2))
+        @test r[key][1,1,2,1] ≈ (2delta-1)^(degree-1) atol=1e-8
+        @test abs(r[key][1,1,1,1])<1e-8
+    end
+end
+
 @testset "Согласные дуги делят пик у грани, краевой отклик видит его" begin
     # Воспроизводим слепой контроль при γ ≪ |δ| ≪ η. На двух
     # порядках масса и моменты согласуются, хотя почти весь пик

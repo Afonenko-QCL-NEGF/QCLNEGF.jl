@@ -65,7 +65,7 @@ function _modular_limits_cap(p,t,F)
 end
 
 """
-    linked_modular_cell_limits(low, high, scale, plan0, values)
+    linked_modular_cell_limits(low, high, scale, plan0, values; diagnostics=false)
 
 Для одной подстановки ограничить допустимый вес каждого узла
 `plan0.low.nodes`. Оба порядка дуг содержат поля `mass, m1, m2`
@@ -85,8 +85,15 @@ end
 `invalid` считает тройки (e,k,component) с недопустимой дугой либо
 отрицательным отсчётом за пределом округления. При `invalid>0` менять
 опору нельзя. Свидетельства остальных троек сохраняются для диагностики.
+При `diagnostics=true` дополнительно возвращаются `causes.low`, `causes.high`
+и `causes.values` с числом нарушений и первой тройкой для каждой причины.
+Для отрицательного отсчёта указывается и индекс минимума на пилоте.
+Одна тройка может иметь несколько причин, но входит в `invalid` один раз.
+В `contour` отдельно измеряется расхождение полных матриц порядков
+для M₀, M₁, M₂. Сначала берётся норма Фробениуса, затем сумма по
+энергиям и максимум по кольцам. Для этого нужна одна матрица nz×nz.
 """
-function linked_modular_cell_limits(low,high,scale::Real,plan0,values)
+function linked_modular_cell_limits(low,high,scale::Real,plan0,values;diagnostics::Bool=false)
     s = Float64(scale)
     !(scale isa Bool) && 0<s<Inf || throw(ArgumentError("неверная родительская норма пилота"))
     support = _modular_limits_shape(low,high,plan0,values)
@@ -96,6 +103,8 @@ function linked_modular_cell_limits(low,high,scale::Real,plan0,values)
               for j in 1:n]
     work = Matrix{Float64}(undef,n,rows)
     invalid = 0
+    invalid_low = invalid_high = invalid_values = 0
+    first_low = first_high = first_values = nothing
     gap = nothing
     for k in 1:nk, e in 1:ne
         _modular_limits_read!(work,values,e,k,s)
@@ -113,9 +122,28 @@ function linked_modular_cell_limits(low,high,scale::Real,plan0,values)
             h = map(x->_modular_support_real(x,s),h)
             d = map((x,y)->abs(x-y),l,h)
             fmin = minimum(view(work,:,z))
-            bad = _modular_support_invalid(l) || _modular_support_invalid(h) ||
-                fmin < -_modular_support_tol(fmin)
+            bad_low = _modular_support_invalid(l)
+            bad_high = _modular_support_invalid(h)
+            negative = fmin < -_modular_support_tol(fmin)
+            bad = bad_low || bad_high || negative
             invalid += bad
+            if diagnostics && bad
+                if bad_low
+                    invalid_low += 1
+                    isnothing(first_low) && (first_low=(;e,k,component,moments=l))
+                end
+                if bad_high
+                    invalid_high += 1
+                    isnothing(first_high) && (first_high=(;e,k,component,moments=h))
+                end
+                if negative
+                    invalid_values += 1
+                    if isnothing(first_values)
+                        index = argmin(view(work,:,z))
+                        first_values = (;e,k,component,index,value=fmin)
+                    end
+                end
+            end
             # В отсутствие отметок сохраняем первую тройку, даже если
             # она сама недопустима. Её положительный сигнал подавляется.
             if !bad || isnothing(gap)
@@ -139,5 +167,14 @@ function linked_modular_cell_limits(low,high,scale::Real,plan0,values)
             end
         end
     end
-    return (;limits,gap,invalid)
+    result = (;limits,gap,invalid)
+    diagnostics || return result
+    causes = (;low=(;count=invalid_low,first=first_low),
+        high=(;count=invalid_high,first=first_high),
+        values=(;count=invalid_values,first=first_values))
+    buffer = Matrix{ComplexF64}(undef,rows-1,rows-1)
+    contour = map((:mass,:m1,:m2)) do key
+        _modular_cell_moment_error!(buffer,getproperty(low,key),getproperty(high,key),s)
+    end
+    return (;result...,causes,contour)
 end

@@ -72,6 +72,12 @@ function _modular_phase_coarse_term(op,t,s)
         t.covariance,t.probes)
 end
 
+function _modular_pair_balance(direct,pairs)
+    for d in (direct.collision,pairs.gain_error,pairs.loss_error)
+        _modular_phase_match(d,0.,1.e-6,max(direct.gain,direct.loss))
+    end
+end
+
 function _modular_phase_product(op,data,source,units)
     value = _modular_moments(op,_modular_cell_node_column(data.L),
         _modular_cell_node_column(data.P),_modular_cell_node_columns(source),units)
@@ -79,19 +85,18 @@ function _modular_phase_product(op,data,source,units)
     return value
 end
 
-function _modular_phase_channel!(op,t,data,units,workers,reference)
+function _modular_phase_channel!(op,t,data,units,workers,reference;grouped=false)
     (;L,P,part,total) = data
-    _modular_cell_node_channel!(part,op,t,L,P,workers)
+    _modular_cell_node_channel!(part,op,t,L,P,workers;grouped)
     total.n .+= part.n
     total.p .+= part.p
     direct = _modular_phase_product(op,data,part,units)
-    pairs = _modular_events_diagonal(op,t,L,P,units,direct,workers)
+    pairs = grouped ? _modular_common_la_events(op,t,L,P,units,direct,workers) :
+        _modular_events_diagonal(op,t,L,P,units,direct,workers)
     all(isfinite,pairs) || throw(ArgumentError("неконечный обмен по парам подузлов"))
     scale = max(direct.gain,direct.loss)
     energy = units.energy_scale_eV*(maximum(abs,op.en)+abs(units.voltage)/2)
-    for d in (direct.collision,pairs.gain_error,pairs.loss_error)
-        _modular_phase_match(d,0.,1.e-6,scale)
-    end
+    _modular_pair_balance(direct,pairs)
     _modular_phase_match(pairs.power,direct.power,1.e-9,energy*scale)
     if !isnothing(reference)
         isnothing(reference.pairs) && throw(ArgumentError("не выполнен исходный контроль пар"))

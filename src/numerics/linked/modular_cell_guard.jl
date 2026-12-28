@@ -344,7 +344,7 @@ function _modular_cell_guard_range!(mass,q,x,fft,u,w,mom,lo,hi,::Val{scalar}) wh
 end
 
 """
-    linked_modular_cell_guard(q,x; order::Int=8,moments::Bool=false)
+    linked_modular_cell_guard(q,x; order::Int=8,moments::Bool=false,split_arc::Bool=false)
 
 Независимый интеграл i(Gᴿ−Gᴿ†) dE/(2π) на каждой исходной
 энергетической ячейке и каждом кольце. Оси `mass` — (z,z,E,k) в
@@ -359,6 +359,12 @@ end
 план задачи, массивы результата и рабочие буферы. Удержание
 результатов других порядков учитывает вызывающая сторона.
 
+Для отдельной перепроверки `split_arc=true` делит каждую половину
+по параметру t на [0,½] и [½,1], оставляя по `order` узлов на часть.
+Всего 4·order общих фаз, без разрыва дисперсии на границе частей.
+Для повышения порядка явно задайте новое значение на том же входе.
+Перепроверка не снимает исходный отказ и не меняет правило итерации.
+
 При `moments=true` на тех же узлах возвращаются полные матрицы `m1`
 и `m2` в мере `mass` с множителями t и t², где t=2(E−Eᵢ)/ΔE.
 В `edge[e,k]` суммируются −η Im tr G по двум зеркальным узлам,
@@ -371,7 +377,7 @@ end
 самосогласования. Нужна независимая проверка разрешения пиков, в
 частности при полюсе на границе ячейки.
 """
-function linked_modular_cell_guard(q,x;order::Int=8,moments::Bool=false)
+function linked_modular_cell_guard(q,x;order::Int=8,moments::Bool=false,split_arc::Bool=false)
     layout = _modular_cell_guard_input(q,x,order,moments)
     (;nz,ne,nk,required_bytes) = layout
     (;line) = q
@@ -389,10 +395,16 @@ function linked_modular_cell_guard(q,x;order::Int=8,moments::Bool=false)
     data = moments ? (;m1=zero(mass),m2=zero(mass),edge=zeros(ne,nk)) : nothing
     edge_height = 0.
     residual = zeros(line.slots)
-    for (node,weight) in zip(rule.nodes,rule.weights)
+    parts = split_arc ? 2 : 1
+    for part in 1:parts, i in eachindex(rule.nodes)
+        node,weight = rule.nodes[i],rule.weights[i]
+        if split_arc
+            node = (node+(part==1 ? -1 : 1))/2
+            weight /= 2
+        end
         u,w = _modular_cell_guard_arc(node,weight,line.step)
-        height = node==first(rule.nodes) ? imag(u)*line.step : 0.
-        node==first(rule.nodes) && (edge_height=height)
+        height = part==1 && i==1 ? imag(u)*line.step : 0.
+        part==1 && i==1 && (edge_height=height)
         _modular_cell_guard_kernel!(fft,u)
         for side in 1:2
             if side==2
@@ -413,7 +425,7 @@ function linked_modular_cell_guard(q,x;order::Int=8,moments::Bool=false)
     end
     dyson = maximum(residual)
     isfinite(dyson) && all(isfinite,mass) || error("нечисловая спектральная масса ячеек")
-    out = (;mass,order,points=2order,dyson,required_bytes)
+    out = (;mass,order,points=2order*parts,dyson,required_bytes)
     isnothing(data) && return out
     all(A->all(isfinite,A),data) && 0<edge_height<Inf ||
         error("нечисловые моменты или высота краевого отклика")

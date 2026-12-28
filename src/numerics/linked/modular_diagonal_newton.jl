@@ -3,9 +3,27 @@
 # Отдельные масштабы двух линий не дают большой p скрыть невязку n.
 function _modular_newton_metric(q,x,F)
     (;op,units) = q
+    dims = size(x.n)
+    if ndims(x.n)==4
+        x.nodes==F.nodes && x.weights==F.weights &&
+            x.bounds==F.bounds==_modular_phase_bounds(x.nodes,x.weights) ||
+            throw(ArgumentError("изменилась фазовая мера"))
+        dims==(op.nz,op.ne,op.nk,length(x.weights)) ||
+            throw(DimensionMismatch("фазовые оси инжекций"))
+    elseif dims!=(op.nz,op.ne,op.nk)
+        throw(DimensionMismatch("оси диагональных инжекций"))
+    end
+    for state in (x,F)
+        _modular_metric_axes(dims,state)
+    end
     a = sqrt.(op.wk .* (units.spin*op.step/(2π)))
+    # Линейный порядок блоков (z,E) в Julia — сначала k, затем фаза.
+    ndims(x.n)==4 && (a = vec(a .* transpose(sqrt.(x.weights))))
     b = sqrt.(op.widths ./ sum(op.widths))
-    measure(X) = sqrt(sum(a[k]^2*sum(abs2,view(X,:,:,k)) for k in 1:op.nk))
+    function measure(X)
+        blocks = reshape(X,op.nz,op.ne,:)
+        sqrt(sum(a[k]^2*sum(abs2,view(blocks,:,:,k)) for k in eachindex(a)))
+    end
     sn = max(measure(x.n),measure(F.n))
     sp = max(measure(x.p),measure(F.p))
     su = max(op.kT,norm(b.*x.U),norm(b.*F.U))
@@ -17,11 +35,18 @@ function _modular_newton_metric(q,x,F)
     return (;dims=size(x.n),n=a./sn,p=a./sp,U=b./su,scales=(;n=sn,p=sp,U=su))
 end
 
+function _modular_metric_axes(dims,x)
+    Base.require_one_based_indexing(x.n,x.p,x.U)
+    size(x.n)==size(x.p)==dims && size(x.U)==(first(dims),) ||
+        throw(DimensionMismatch("оси инжекций и общего потенциала"))
+end
+
 function _modular_newton_pack(metric,x)
-    nz,ne,nk = metric.dims
-    N = nz*ne*nk
+    _modular_metric_axes(metric.dims,x)
+    nz,ne = metric.dims[1:2]
+    N = prod(metric.dims)
     z = Vector{Float64}(undef,2N+nz)
-    for k in 1:nk
+    for k in eachindex(metric.n)
         for i in (k-1)*nz*ne+1:k*nz*ne
             z[i] = metric.n[k]*x.n[i]
             z[N+i] = metric.p[k]*x.p[i]
@@ -34,12 +59,14 @@ function _modular_newton_pack(metric,x)
 end
 
 function _modular_newton_unpack(metric,z)
-    nz,ne,nk = metric.dims
-    N = nz*ne*nk
+    nz,ne = metric.dims[1:2]
+    N = prod(metric.dims)
+    Base.require_one_based_indexing(z)
+    size(z)==(2N+nz,) || throw(DimensionMismatch("длина вектора Ньютона"))
     n = Array{Float64}(undef,metric.dims)
     p = similar(n)
     U = Vector{Float64}(undef,nz)
-    for k in 1:nk
+    for k in eachindex(metric.n)
         for i in (k-1)*nz*ne+1:k*nz*ne
             n[i] = z[i]/metric.n[k]
             p[i] = z[N+i]/metric.p[k]
@@ -87,6 +114,27 @@ function _modular_newton_reduced(H,t,q,ww,beta,c,j)
     return y,(;raw,number=s,bordered)
 end
 
+# При закрытии AV = VH + z eⱼ'. Проецируем обе внешние компоненты
+# вместе, иначе теряется 2⟨u,z⟩(c−t'y)yⱼ. Малый z не нормируем.
+function _modular_newton_closed(H,t,q,V,w,beta,c,j,z)
+    a,d,b = view(H,1:j,1:j),view(t,1:j),view(q,1:j)
+    u = copy(w)
+    for i in 1:j
+        axpy!(-b[i],V[i],u)
+    end
+    R = qr!(hcat(u,z)).R
+    M = [a-b*d'; R[:,1]*d'; d']
+    M[j+1:end-1,j] .-= R[:,2]
+    rhs = [-c.*b; c.*R[:,1]; c]
+    rhs[1] += beta
+    y = qr(M,ColumnNorm()) \ rhs
+    s = c-dot(d,y)
+    r = -(a*y)
+    r[1] += beta
+    raw = hypot(norm(r .- b.*s),norm(R*[s,y[end]]))
+    return y,(;raw,number=s,bordered=hypot(norm(r),norm(z)*y[end]))
+end
+
 # action(v) возвращает Bv и DI[v]. На каждую колонку приходится
 # единственный Jv. Повторная ортогонализация особенно важна у корня.
 function _modular_newton_krylov(action,f,w,c,dim,rtol)
@@ -122,13 +170,32 @@ function _modular_newton_krylov(action,f,w,c,dim,rtol)
             push!(V,z)
             q[j+1] = dot(z,w)
         end
-        y,r = _modular_newton_reduced(H,t,q,ww,beta,c,j)
+        y,r = if closed
+            _modular_newton_closed(H,t,q,V,w,beta,c,j,z)
+        else
+            _modular_newton_reduced(H,t,q,ww,beta,c,j)
+        end
         ratio = hypot(r.raw,r.number)/base
         isfinite(ratio) && all(isfinite,y) || error("нечисловое решение малой задачи GMRES")
         if ratio<=rtol || closed || j==dim
             step = zero(f)
             for i in 1:j
                 axpy!(y[i],V[i],step)
+            end
+            # Глубина ограничена остатком бюджета минус одна прямая проба.
+            # При сомнительном закрытии проверяем собранный вектор, а не y.
+            if closed && ratio<=rtol
+                j==dim && return step,(;iterations=j,base,ratio,r...,stop=:unchecked_closure)
+                Bv,Dv = action(step)
+                s = c-Dv
+                Bv .= f .- Bv
+                raw = norm(Bv)
+                axpy!(s,w,Bv)
+                bordered = norm(Bv)
+                ratio = hypot(raw,s)/base
+                isfinite(ratio) && isfinite(bordered) || error("нечисловая проверка GMRES")
+                stop = ratio<=rtol ? :linear_tolerance : :invariant_space
+                return step,(;iterations=j,base,ratio,raw,number=s,bordered,stop,verified=true)
             end
             stop = ratio<=rtol ? :linear_tolerance : closed ? :invariant_space : :krylov_limit
             return step,(;iterations=j,base,ratio,r...,stop)

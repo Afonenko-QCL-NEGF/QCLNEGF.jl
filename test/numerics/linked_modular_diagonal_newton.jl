@@ -16,6 +16,29 @@ function initial(q)
     return (;n,p,U=[.006,-.013,.003],mu=.019)
 end
 
+@testset "Закрытие Арнольди сохраняет смешанный член двух внешних компонент" begin
+    δ = 2.0^-43
+    w,f = [0.,0.,1.],[1.,0.,0.]
+    D = [0.,-δ/50,1.]
+    for σ in (-1,1)
+        A = [0. δ 0.; 1. 1. 0.; 0. σ*δ/50 1.]
+        B = A-w*D'
+        action = v->(B*v,dot(D,v))
+        v,g = LT._modular_newton_krylov(action,f,w,0.,3,.03)
+        λ = (1+(1+σ)^2)/2500
+        @test g.iterations==2
+        @test δ*v[2] ≈ 1/(1+λ) rtol=2e-12
+        @test g.ratio ≈ sqrt(λ/(1+λ)) rtol=2e-12
+        @test g.ratio ≈ hypot(norm(f-B*v),dot(D,v)) rtol=2e-12
+        @test g.stop === (σ<0 ? :linear_tolerance : :invariant_space)
+        @test get(g,:verified,false)==(σ<0)
+        if σ<0
+            _,last = LT._modular_newton_krylov(action,f,w,0.,2,.03)
+            @test last.stop===:unchecked_closure
+        end
+    end
+end
+
 @testset "Число дополняет исходные строки в пространстве Крылова" begin
     # У B ровно одна нулевая мода. Первая строка заведомо несовместна.
     # Окаймлённая система сама по себе может дать ложный нуль.
@@ -107,7 +130,7 @@ end
         @test out.history==rows && !isempty(rows)
         @test out.status in (:prepared,:outer_limit,:budget,:line_search_failed)
         @test out.calls==out.f_calls+out.jv_calls<=12
-        @test out.jv_calls==sum(row->row.gmres.iterations,rows)
+        @test out.jv_calls==sum(row->row.gmres.iterations+get(row.gmres,:verified,false),rows)
         @test out.f_calls==1+sum(row->length(row.trials),rows)
         @test out.accepted==count(row->row.accepted,rows)
         @test out.merit<=LT._modular_newton_merit(out.initial)
