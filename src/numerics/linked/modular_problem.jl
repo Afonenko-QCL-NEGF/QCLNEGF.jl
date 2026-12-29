@@ -1,27 +1,32 @@
 export linked_modular_model, linked_modular_problem, linked_modular_seed
 
-const _MODULAR_II_IDS = (:S3IIAngle,:S3IIArea,:S3IIPairs)
-const _MODULAR_S_IDS = (:S0,:S1,:S2,:S3,:S4,:S5,_MODULAR_II_IDS...)
+const _MODULAR_S_II_IDS = (:S3IIAngle,:S3IIArea,:S3IIPairs)
+const _MODULAR_M_II_IDS = (:M6IIAngle,:M6IIArea,:M6IIPairs)
+const _MODULAR_II_IDS = (_MODULAR_S_II_IDS...,_MODULAR_M_II_IDS...)
+const _MODULAR_S_IDS = (:S0,:S1,:S2,:S3,:S4,:S5,_MODULAR_S_II_IDS...)
 const _MODULAR_S_WANNIER = (:S0,:S1,:S2,:S3)
+const _MODULAR_REPRESENTATIONS = (bdd_coordinates=0,wannier_5=5,wannier_8=8,
+    wannier_11=11,wannier_14=14,wannier_17=17)
+_modular_representation(rep) = rep isa Symbol && haskey(_MODULAR_REPRESENTATIONS,rep)
 
 function _modular_s_model(name,representation)
     rep = isnothing(representation) ? :bdd_coordinates : representation
-    rep===:bdd_coordinates || (name in _MODULAR_S_WANNIER && (rep===:wannier_5 || rep===:wannier_8)) ||
-        throw(ArgumentError("Ванье доступно только для исходных S0…S3"))
+    rep===:bdd_coordinates || (name in _MODULAR_S_WANNIER && _modular_representation(rep)) ||
+        throw(ArgumentError("недопустимое представление для $name"))
     return (;id=name,representation=rep,lo=name in (:S0,:S2) ? :off : :bulk_single_mode,
-        la=:inelastic_paired,impurity=name in (:S2,:S3,:S4,:S5,_MODULAR_II_IDS...),alloy=name in (:S4,:S5),
+        la=:inelastic_paired,impurity=name in (:S2,:S3,:S4,:S5,_MODULAR_S_II_IDS...),alloy=name in (:S4,:S5),
         ifr=name===:S5,covariance=:D,groups=name===:S3IIPairs ? :impurity_rings : :one_per_channel)
 end
 
 # Имя и порядок входят в физический паспорт. Нельзя включить правило II
 # у другого профиля или совместить угловую и площадную квадратуры.
 function _modular_ii_rule(name,angle,pair)
-    if name===:S3IIAngle
+    if name in (:S3IIAngle,:M6IIAngle)
         n = something(angle,64)
         isnothing(pair) && n isa Int && 2<=n<=128 ||
-            throw(ArgumentError("для S3IIAngle нужен только порядок угла 2:128"))
+            throw(ArgumentError("для $name нужен только порядок угла 2:128"))
         return (;impurity_radial=:node,impurity_angular_order=n)
-    elseif name in (:S3IIArea,:S3IIPairs)
+    elseif name in _MODULAR_II_IDS
         n = something(pair,24)
         isnothing(angle) && n isa Int && 16<=n<=128 ||
             throw(ArgumentError("для площади II нужен только порядок пар 16:128"))
@@ -40,9 +45,9 @@ _modular_ii_rule(m) = _modular_ii_rule(m.id,get(m,:impurity_angular_order,nothin
 # закладываем вторую копию C при сохранении унаследованного оператора LA.
 function _modular_ii_budget(model,nz,nk)
     model.id in _MODULAR_II_IDS || return 0
-    angle = model.id===:S3IIAngle
+    angle = hasproperty(model,:impurity_angular_order)
     n = angle ? model.impurity_angular_order : model.impurity_pair_order
-    copy = model.id===:S3IIPairs ? nz*_modular_pairs(big(nk)) : 0
+    copy = model.id in (:S3IIPairs,:M6IIPairs) ? nz*_modular_pairs(big(nk)) : 0
     return 8*(4n^2+(angle ? 64 : 1024)*n+4big(nk)+copy)
 end
 
@@ -51,7 +56,8 @@ end
         impurity_pair_order=nothing)
 
 Профили одного метода E0, M1…M10, S0…S5. В упругом контроле E0 можно выбрать
-`:wannier_5`, `:wannier_8` или `:bdd_coordinates`. Вариант M1 добавляет
+`:wannier_5` (по умолчанию), `:wannier_8`, `:wannier_11`, `:wannier_14`,
+`:wannier_17` или `:bdd_coordinates`. Вариант M1 добавляет
 LO. Затем последовательно меняются базис, усреднение LO, тип LA, примеси,
 сплав, IFR, пространственная ковариация и разрешение пар колец.
 
@@ -59,12 +65,14 @@ LO. Затем последовательно меняются базис, ус�
 радиальная группа на канал. S0 содержит только LA, S1 добавляет LO,
 S2 добавляет к S0 примеси, S3 включает оба механизма вместе с LA.
 У S4 добавлен сплав, у S5 ещё и IFR. Донорный лист в Пуассоне неизменен.
-По умолчанию в S используется БДД. Для S0…S3 доступны также W5 и W8.
+По умолчанию в S используется БДД. У S0…S3 доступны те же представления,
+что у E0. Число функций Ванье на период ограничено числом ячеек периода.
 
-Отдельные варианты S3 на БДД меняют только примесь. `:S3IIAngle` задаёт
-Гаусса по φ=πu² на исходных радиусах (порядок 64), `:S3IIArea` интегрирует
-по площадям пар колец (порядок 24) перед свёрткой в одну группу.
-`:S3IIPairs` оставляет все такие пары. LO и LA сохраняют по одной группе.
+Варианты S3 и M6 на БДД меняют только примесь. `:S3IIAngle` и `:M6IIAngle`
+задают Гаусса по φ=πu² на исходных радиусах (порядок 64), `:S3IIArea`
+и `:M6IIArea` интегрируют по площадям пар колец (порядок 24) перед свёрткой
+в одну группу. `:S3IIPairs` и `:M6IIPairs` оставляют все такие пары.
+У LA одна группа. У LO одна группа в S3 и две в M6.
 """
 function linked_modular_model(id;representation=nothing,impurity_angular_order=nothing,
         impurity_pair_order=nothing)
@@ -73,12 +81,17 @@ function linked_modular_model(id;representation=nothing,impurity_angular_order=n
     name = Symbol(id)
     ii = _modular_ii_rule(name,impurity_angular_order,impurity_pair_order)
     name in _MODULAR_S_IDS && return merge(_modular_s_model(name,representation),ii)
+    if name in _MODULAR_M_II_IDS
+        base = linked_modular_model(:M6;representation)
+        groups = name===:M6IIPairs ? :two_lo_impurity_rings : base.groups
+        return merge(base,(;id=name,groups),ii)
+    end
     name in ids || throw(ArgumentError("неизвестный вариант переноса"))
     i = findfirst(==(name),ids)-1
     rep = i<2 ? :wannier_5 : i==2 ? :wannier_8 : :bdd_coordinates
     if !isnothing(representation)
-        i==0 && representation in (:wannier_5,:wannier_8,:bdd_coordinates) ||
-            throw(ArgumentError("для профилей M представление задано самим профилем"))
+        i==0 || throw(ArgumentError("для профилей M представление задано самим профилем"))
+        _modular_representation(representation) || throw(ArgumentError("недопустимое представление для E0"))
         rep = representation
     end
     return (;id=name,representation=rep,lo=iszero(i) ? :off : :bulk_single_mode,
@@ -94,59 +107,66 @@ _modular_canonical(model,representation) = linked_modular_model(model.id;represe
     impurity_pair_order=get(model,:impurity_pair_order,nothing))
 
 _modular_diagonal_profile(model) = hasproperty(model,:id) &&
-    (model.id in (:M3,:M4,:M5,:M6,:M7,:M8) || model.id in _MODULAR_S_IDS) &&
+    (model.id in (:M3,:M4,:M5,:M6,:M7,:M8,_MODULAR_M_II_IDS...) || model.id in _MODULAR_S_IDS) &&
     model==_modular_canonical(model,nothing)
 
 function _modular_choice(model,nk)
     variable = model.id===:E0 || model.id in _MODULAR_S_IDS
     canonical = _modular_canonical(model,variable ? model.representation : nothing)
     isequal(canonical,model) || throw(ArgumentError("изменён именованный профиль"))
-    modes = model.representation===:wannier_5 ? 5 : model.representation===:wannier_8 ? 8 : 0
-    lo_groups = model.groups===:all_rings ? nk : model.groups===:two_lo_one_elsewhere ? 2 : 1
+    modes = _MODULAR_REPRESENTATIONS[model.representation]
+    two_lo = model.groups in (:two_lo_one_elsewhere,:two_lo_impurity_rings)
+    lo_groups = model.groups===:all_rings ? nk : two_lo ? 2 : 1
     other_groups = model.groups===:all_rings ? nk : 1
     covariance = model.covariance===:D ? :diagonal : :full
     options = (;lo=model.lo!==:off,model.la,model.impurity,model.alloy,
         model.ifr,covariance,lo_groups,other_groups)
-    model.groups===:impurity_rings && (options=(;options...,impurity_groups=nk))
+    model.groups in (:impurity_rings,:two_lo_impurity_rings) && (options=(;options...,impurity_groups=nk))
     return (;modes,options)
 end
 
-# В одной группе различны входные G,L,P, но сумма по входному кольцу
-# выполняется в том же порядке с теми же весами для всех выходных k.
-# Проверяем обе свежие инжекции. На стартовую пару ограничений здесь нет.
+# Внутри каждой группы сумма по входному кольцу выполняется в одном
+# порядке с теми же весами. Для M6II проверяем LO отдельно в двух группах.
+# На стартовую пару ограничений здесь нет.
+function _modular_group_injections(part,blocks)
+    for X in (part.n,part.p), block in blocks
+        ref = selectdim(X,4,first(block))
+        all(k->isequal(ref,selectdim(X,4,k)),Iterators.drop(block,1)) ||
+            throw(ArgumentError("инжекция зависит от выходного кольца внутри одной группы"))
+    end
+end
+
 function _modular_s_sources(q,terms;replay=false)
-    hasproperty(q,:model) && hasproperty(q.model,:id) && q.model.id in _MODULAR_S_IDS ||
+    hasproperty(q,:model) && hasproperty(q.model,:id) &&
+        (q.model.id in _MODULAR_S_IDS || q.model.id in _MODULAR_M_II_IDS) ||
         return nothing
     modes = _modular_choice(q.model,q.op.nk).modes
     all(space->space.plan.modes==modes,q.line.spaces) ||
-        throw(ArgumentError("рама S не совпадает с заявленным представлением"))
+        throw(ArgumentError("рама не совпадает с заявленным представлением"))
     (;nz,ne,nk) = q.op
     size(terms.n)==size(terms.p)==(nz,nz,ne,nk) ||
-        throw(DimensionMismatch("ожидались полные свежие инжекции S на всех кольцах"))
+        throw(DimensionMismatch("ожидались полные свежие инжекции на всех кольцах"))
     s = hasproperty(q,:offgrid) && !hasproperty(q,:la_sampling) ? q.offgrid.factor : 1
     _modular_phase_transfers(q,s)
     # При контроле resolved LA сохранена только сумма. Сами вклады
     # в этом случае независимо пересчитываются по L,P в том же контроле.
-    if q.model.groups===:impurity_rings
+    if q.model.groups===:impurity_rings || q.model.id in _MODULAR_M_II_IDS
         replay && return nothing
         by = get(terms,:by_channel,nothing)
         by isa NamedTuple && keys(by)==(:LO,:acoustic,:impurity) ||
-            throw(ArgumentError("неполный разбор инжекций S3IIPairs по каналам"))
+            throw(ArgumentError("неполный разбор инжекций $(q.model.id) по каналам"))
         for key in (:n,:p)
             X,Y,Z = by.LO[key],by.acoustic[key],by.impurity[key]
             total = terms[key]
             size(X)==size(Y)==size(Z)==size(total) &&
                 all(i->(X[i]+Y[i])+Z[i]==total[i],eachindex(total)) ||
-                throw(ArgumentError("сумма инжекций S3IIPairs отличается от суммы каналов"))
+                throw(ArgumentError("сумма инжекций $(q.model.id) отличается от суммы каналов"))
         end
-        parts = (by.LO,by.acoustic)
+        for t in q.op.terms
+            _modular_group_injections(by[t.channel],t.rings.blocks)
+        end
     else
-        parts = (terms,)
-    end
-    for part in parts, X in (part.n,part.p)
-        first = selectdim(X,4,1)
-        all(k->isequal(first,selectdim(X,4,k)),2:nk) ||
-            throw(ArgumentError("одногрупповая инжекция S зависит от выходного кольца"))
+        _modular_group_injections(terms,(1:nk,))
     end
     return nothing
 end

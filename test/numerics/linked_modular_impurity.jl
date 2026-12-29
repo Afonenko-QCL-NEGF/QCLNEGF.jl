@@ -112,4 +112,55 @@ end
     s.n[1,1,1,2] = s.by_channel.LO.n[1,1,1,2]+s.by_channel.acoustic.n[1,1,1,2]+ii.n[1,1,1,2]
     @test_throws ArgumentError LT._modular_s_sources(resolved,s)
 end
+
+@testset "M6 на БДД, две группы LO при смене правила примеси" begin
+    c = grid()
+    base,_ = build(c,:M6)
+    angle,angular = build(c,:M6IIAngle)
+    area,a = build(c,:M6IIArea)
+    resolved,b = build(c,:M6IIPairs)
+    @test b.kernel_bytes-a.kernel_bytes==(9+10)*8*a.nz
+    @test angle.model.impurity_angular_order==64
+    @test area.model.impurity_pair_order==resolved.model.impurity_pair_order==24
+    @test area.model.groups==angle.model.groups==base.model.groups==:two_lo_one_elsewhere
+    @test resolved.model.groups===:two_lo_impurity_rings
+    @test_throws ArgumentError LT.linked_modular_model(:M6IIAngle;impurity_pair_order=24)
+    @test_throws ArgumentError LT.linked_modular_model(:M6IIArea;impurity_angular_order=64)
+    @test_throws ArgumentError LT.linked_modular_model(:M6IIPairs;impurity_pair_order=15)
+    @test_throws ArgumentError LT.linked_modular_model(:M6IIPairs;representation=:wannier_5)
+    @test_throws ArgumentError LT._modular_choice((;resolved.model...,groups=:impurity_rings),4)
+    @test_throws ArgumentError LT._modular_phase_transfers((;area...,model=resolved.model),1)
+    for (q,mp,id) in ((angle,angular,:S3IIAngle),(area,a,:S3IIArea),(resolved,b,:S3IIPairs))
+        peer,plan = build(c,id)
+        @test mp.kernel_bytes-plan.kernel_bytes==2*8*mp.nz
+        @test q.model==LT.linked_modular_model(String(q.model.id))
+        @test q.el.profiles.Nᴰ==base.el.profiles.Nᴰ
+        @test q.op.channels==(:LO,:acoustic,:impurity)
+        @test q.op.lo_groups==2 && q.op.other_groups==1
+        lo,la,ii = q.op.terms
+        @test lo.rings.group==[1,1,2,2] && la.rings.group==ones(Int,4)
+        @test lo.covariance==base.op.terms[1].covariance
+        @test la.covariance==base.op.terms[2].covariance
+        @test ii.rings.group==peer.op.terms[3].rings.group
+        @test ii.covariance==peer.op.terms[3].covariance
+        @test q.op.wk==peer.op.wk
+        @test LT._modular_phase_transfers(q,1)===nothing
+    end
+    x = LT.linked_modular_seed(resolved;width=.05,mu=.012)
+    r = LT.linked_modular_step(resolved,x;check_pairs=true)
+    avg = LT.linked_modular_step(area,x;check_pairs=true)
+    @test r.data==avg.data && r.fresh.U==avg.fresh.U
+    @test r.fresh.n!=avg.fresh.n && r.fresh.p!=avg.fresh.p
+    s = LT.linked_modular_scatter(resolved.op,r.data.L,r.data.P)
+    @test s.n==r.fresh.n && s.p==r.fresh.p
+    for A in (s.by_channel.LO.n,s.by_channel.LO.p)
+        @test A[:,:,:,1]==A[:,:,:,2] && A[:,:,:,3]==A[:,:,:,4]
+        @test A[:,:,:,1]!=A[:,:,:,3]
+    end
+    # Даже согласованную с суммой подмену внутри одной группы LO отвергаем.
+    by = s.by_channel
+    by.LO.p[1,1,1,4] += 1
+    s.p[1,1,1,4] = by.LO.p[1,1,1,4]+by.acoustic.p[1,1,1,4]+by.impurity.p[1,1,1,4]
+    @test_throws ArgumentError LT._modular_s_sources(resolved,s)
+end
 end

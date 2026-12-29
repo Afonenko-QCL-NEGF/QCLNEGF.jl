@@ -29,9 +29,9 @@ _ModularWFastProblem(q,separate) = _ModularWFastProblem(q.model,q.op,q.line,q.el
 function _modular_wfast_problem(q)
     (;model,op,line) = q
     modes = _modular_choice(model,op.nk).modes
-    modes in (5,8) && op.covariance===:diagonal &&
+    0<modes<=op.nz && op.covariance===:diagonal &&
         all(t->isnothing(t.probes) && size(t.covariance,2)==1,op.terms) ||
-        throw(ArgumentError("нужны W5 или W8 и диагональные физические ядра"))
+        throw(ArgumentError("нужна рама Ванье и диагональные физические ядра"))
     line.backend===:band && iszero(line.margin) && line.M==line.N==op.ne &&
         line.nz==op.nz && line.nk==op.nk && line.z==op.en && line.step==op.step &&
         line.voltage==line.shift*op.step && line.d==(iszero(line.shift) ? op.ne : abs(line.shift)) &&

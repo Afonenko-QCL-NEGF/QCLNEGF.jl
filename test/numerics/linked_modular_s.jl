@@ -106,7 +106,7 @@ function check_parent(c,id,q,r)
     @test_throws ArgumentError LT._modular_s_sources((;base...,model=q.model),r.fresh)
 end
 
-@testset "S0…S5 на общем входе в четырнадцати разрешённых конфигурациях" begin
+@testset "S0…S5 на девяти ячейках в четырнадцати конфигурациях" begin
     c = fixture([3,3,3])
     count = 0
     for (id,channels,parent) in profiles_s
@@ -166,6 +166,63 @@ end
     @test_throws ArgumentError LT.linked_modular_model(:S0;representation=:wannier_7)
     @test_throws ArgumentError LT.linked_modular_model(:S0;representation=missing)
     @test_throws ArgumentError LT.linked_modular_model(:M5;representation=:bdd_coordinates)
+end
+
+@testset "Ранги Ванье для E0 и S0…S3" begin
+    @test LT.linked_modular_model(:E0).representation===:wannier_5
+    for id in (:E0,:S0,:S1,:S2,:S3)
+        default = LT.linked_modular_model(id)
+        for (rep,modes) in ((:wannier_11,11),(:wannier_14,14),(:wannier_17,17))
+            model = LT.linked_modular_model(id;representation=rep)
+            @test model==(;default...,representation=rep)
+            @test LT._modular_choice(model,2).modes==modes
+            @test !LT._modular_diagonal_profile(model)
+        end
+        for bad in (:wannier_12,11,missing)
+            @test_throws ArgumentError LT.linked_modular_model(id;representation=bad)
+        end
+    end
+    for id in (:S4,:S5,:S3IIAngle,:S3IIArea,:S3IIPairs,:M1,:M2,:M3,:M6,:M10)
+        @test_throws ArgumentError LT.linked_modular_model(id;representation=:wannier_11)
+    end
+end
+
+@testset "W11, W14 и W17 на одном входе, прямое обращение и полоса" begin
+    c = fixture([4,7,6])
+    (;phys,n,s,g,profiles) = c
+    args = (;shift=7,periods=3,phases=9,max_bytes=limit,workers=1,la_options=la)
+    bdd,_ = build(c,:S3,args.shift)
+    x = sample(bdd)
+    for (rep,modes) in ((:wannier_11,11),(:wannier_14,14),(:wannier_17,17))
+        q,plan = build(c,:S3,args.shift;representation=rep)
+        @test plan.modes==modes && plan.nz==17
+        @test all(w->w.plan.modes==modes && w.plan.tails==1 &&
+            w.plan.rank==modes*w.periods,q.line.spaces)
+        @test_throws ArgumentError LT.linked_modular_plan(phys,n,s,g,q.model;
+            args...,max_bytes=plan.required_bytes-1)
+        @test_throws ArgumentError LT.linked_modular_plan(phys,n,s,g,q.model;args...,tails=2)
+        direct = LT.linked_modular_problem(phys,n,s,g,profiles,q.model;args...,backend=:direct)
+        ref = LT.linked_modular_step(direct,x;check_pairs=true)
+        out = LT.linked_modular_step(q,x;check_pairs=true)
+        for key in (:G,:L,:P,:face_current)
+            @test isapprox(out.data[key],ref.data[key];rtol=5.e-10,atol=1.e-10)
+        end
+        @test out.profile≈ref.profile rtol=5.e-10
+        @test out.fresh.n≈ref.fresh.n rtol=5.e-10
+        @test out.fresh.p≈ref.fresh.p rtol=5.e-10
+        w = LT._modular_wfast_problem(q)
+        D = LT._modular_prepare_green(w,LT._modular_prepare_sigma(q,x),x.n,x.p,x.U)
+        @test D.L≈out.data.L rtol=2.e-10
+        @test D.P≈out.data.P rtol=2.e-10
+        if modes==plan.nz
+            full = LT.linked_modular_step(bdd,x;check_pairs=true)
+            @test out.data.G≈full.data.G rtol=5.e-10
+            @test out.profile≈full.profile rtol=5.e-10
+        end
+    end
+    small = fixture([3,5,3])
+    bad = LT.linked_modular_model(:S3;representation=:wannier_14)
+    @test_throws ArgumentError LT.linked_modular_plan(small.phys,small.n,small.s,small.g,bad;args...)
 end
 
 @testset "Подцентры S, передача обеих инжекций и две меры LA" begin
