@@ -15,7 +15,7 @@ function _modular_la_block_bytes(nz,ne,radius,workers)
     return Int(bytes)
 end
 
-function _modular_la_block_admit(q,x,overlap,depth,real_history)
+function _modular_la_block_admit(q,x,overlap,depth,real_history;charge_method=:legacy)
     op = isnothing(overlap) ? q.op : overlap.op
     terms = filter(t->t.channel===:acoustic,op.terms)
     length(terms)==1 && length(only(terms).rings.blocks)==1 ||
@@ -24,7 +24,7 @@ function _modular_la_block_admit(q,x,overlap,depth,real_history)
     bytes = _modular_la_block_bytes(op.nz,op.ne,radius,q.workers)
     (;nz,ne,nk) = q.op
     plan = linked_modular_phase_budget(nz,ne,nk,q.pad,q.workers,length(x.nodes);
-        history=depth,degree=get(x,:degree,0),real_history)
+        history=depth,degree=get(x,:degree,0),real_history,charge_method)
     need = big(q.storage.required_bytes)+plan.extra_bytes+bytes
     isnothing(overlap) || (need += overlap.plan.extra_bytes)
     need<=q.max_bytes || throw(ArgumentError("для блочной свёртки LA нужно $need байт"))

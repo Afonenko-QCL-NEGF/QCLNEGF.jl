@@ -154,7 +154,7 @@ end
     linked_modular_phase_prepare(q,x;prepare=:thermal,steps=1,blend=0.5,
         regularize=false,depth=q.storage.history,reduce_la=false,blocked_la=false,flux_steps=0,
         real_history=false,overlap=nothing,number_transfer=:original,number_metric=false,
-        reuse_pairs=false,spaced_history=false,report_usage=false,observe=identity)
+        reuse_pairs=false,spaced_history=false,charge_method=:legacy,report_usage=false,observe=identity)
 
 Подготовка на фиксированных фазах. В нуле `:thermal` ищет общий μ по
 всем энергиям, передаёт пофазные fA и (1−f)A в рассеяние, после смешивания
@@ -196,6 +196,22 @@ L+P в каждом узле и нули обеих линий сохраняю�
 Правило переноса, входы после начального баланса и прямая проверка
 не получают отдельного множителя по этой компоненте.
 
+По умолчанию `charge_method=:legacy` сохраняет прежний контракт. Явные
+методы требуют `:transfer`, `real_history=true` и глубину от двух.
+`:anderson` воспроизводит исходный Андерсон, включая остановку по входу.
+`:metric` включает `number_metric=true`, `:constrained` требует от истории
+единичной суммы коэффициентов и нулевого прогноза по сырым числам. Для
+`:krylov` и `:filling` на исходной LA после Андерсона допускаются до двух
+проб с производной полной карты или только с переносом заполнения.
+
+Данные `records[j].charge` отделяют применение метода от его выбора.
+При `checked=true` величины `Q=I(x)-1`, `D=I(F(x))-I(x)`, нормы и
+готовность измерены на фактическом кандидате после смешивания, где
+I — число в единицах донорного листа, F — свободная подстановка.
+Финальная проверка обязательна. Порог 10⁻¹¹ относится к подготовке,
+`exhausted` означает исчерпание числа шагов без готовности. Свободные
+подстановки и их критерии остаются раздельными.
+
 При `regularize=true` и пике Андерсона больше 50 увеличиваем диагональную
 поправку в малой задаче до допустимых коэффициентов. Оставляем прямой
 шаг, если невязка в исходной метрике не уменьшилась.
@@ -218,7 +234,17 @@ function linked_modular_phase_prepare(q,x;prepare::Symbol=:thermal,steps::Int=1,
         blend::Real=0.5,regularize::Bool=false,depth::Int=q.storage.history,
         reduce_la::Bool=false,blocked_la::Bool=false,flux_steps::Int=0,real_history::Bool=false,
         overlap=nothing,number_transfer::Symbol=:original,number_metric::Bool=false,
-        reuse_pairs::Bool=false,spaced_history::Bool=false,report_usage::Bool=false,observe=identity)
+        reuse_pairs::Bool=false,spaced_history::Bool=false,charge_method::Symbol=:legacy,
+        report_usage::Bool=false,observe=identity)
+    if charge_method!==:legacy
+        real_history && prepare===:transfer && steps>flux_steps && depth>=2 ||
+            throw(ArgumentError("метод заряда требует :transfer с вещественной историей от двух"))
+        number_metric && charge_method!==:metric &&
+            throw(ArgumentError("метрика числа несовместима с выбранным методом заряда"))
+        number_metric = charge_method===:metric
+        !isnothing(overlap) && charge_method in (:krylov,:filling) &&
+            throw(ArgumentError("проба с производной требует исходную LA"))
+    end
     spaced_history && !(real_history && prepare===:transfer && steps>0 && depth>=3) &&
         throw(ArgumentError("разреженная история требует :transfer с вещественной историей от трёх"))
     reuse_pairs && !(steps>0 && get(x,:degree,0)>0) &&
@@ -237,7 +263,14 @@ function linked_modular_phase_prepare(q,x;prepare::Symbol=:thermal,steps::Int=1,
     isnothing(overlap) || _modular_overlap_admit(q,x,overlap,depth,real_history)
     if blocked_la
         reduce_la && steps>0 || throw(ArgumentError("блоки LA требуют подготовку с общей свёрткой"))
-        _modular_la_block_admit(q,x,overlap,depth,real_history)
+        _modular_la_block_admit(q,x,overlap,depth,real_history;charge_method)
+    elseif charge_method!==:legacy
+        (;nz,ne,nk) = q.op
+        cost = linked_modular_phase_budget(nz,ne,nk,q.pad,q.workers,length(x.nodes);
+            history=depth,degree=get(x,:degree,0),real_history,charge_method)
+        required = big(q.storage.required_bytes)+cost.extra_bytes
+        isnothing(overlap) || (required += overlap.plan.extra_bytes)
+        required<=q.max_bytes || throw(ArgumentError("для проверки заряда нужно $required байт"))
     end
     if !iszero(flux_steps)
         prepare===:transfer && 0<flux_steps<steps ||
@@ -262,11 +295,18 @@ function linked_modular_phase_prepare(q,x;prepare::Symbol=:thermal,steps::Int=1,
                 prepare===:thermal;regularize,depth,real_history,number=number_metric ? m.before-1. : nothing)
             spaced_history && (mixing = (;mixing...,history_steps=selected))
         end
+        stop = !flux && _modular_preready(m)
+        if charge_method!==:legacy
+            result = _modular_phase_charge_candidate(q,state,history,mixing,m,records,fft;
+                method=charge_method,step,steps,flux,overlap)
+            state,mixing,stop = result.state,result.mixing,result.stop
+        end
         row = (;step,mode=prepare,metrics=m,state.mu,mixing)
+        charge_method===:legacy || (row=(;row...,result.charge))
         report_usage && (row = (;row...,usage=map(x->x[],usage)))
         push!(records,row)
         observe(row)
-        !flux && _modular_preready(m) && break
+        stop && break
     end
     _modular_phase_input(q,state;history=depth,real_history)
     anderson_metric = depth<2 || iszero(steps) ? :none :

@@ -180,6 +180,21 @@ function _field_trial!(history,X,Y,workers;depth=10,blend=.75,clip! = _field_cli
     history.gram = b
     solution = regularize ? _field_regularized_solution(b) : _field_anderson_solution(b)
     (;peak,coeff,failure) = solution
+    trial = _field_combination(history,coeff,X,workers)
+    repair = clip!(trial,workers)
+    report = (;peak,coeff,repair...)
+    if regularize
+        report = (;report...,solution.ridge,solution.raw_peak,solution.regularized)
+    end
+    failure && (report=(;report...,failure))
+    return trial,report
+end
+
+# Применять ограниченную и обычную комбинации в одном порядке.
+function _field_combination(history,coeff,X,workers)
+    n = length(history.trial)
+    length(coeff)==n || throw(DimensionMismatch("коэффициенты истории"))
+    v = last(history.trial)
     out = similar(v)
     N._production_worker_ranges!(length(v),min(workers,length(v));nested=true) do _,lo,hi
         for i in lo:1024:hi
@@ -193,12 +208,5 @@ function _field_trial!(history,X,Y,workers;depth=10,blend=.75,clip! = _field_cli
             end
         end
     end
-    trial = _field_unpack(out,X)
-    repair = clip!(trial,workers)
-    report = (;peak,coeff,repair...)
-    if regularize
-        report = (;report...,solution.ridge,solution.raw_peak,solution.regularized)
-    end
-    failure && (report=(;report...,failure))
-    return trial,report
+    return _field_unpack(out,X)
 end

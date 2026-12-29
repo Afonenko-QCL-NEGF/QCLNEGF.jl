@@ -1,15 +1,19 @@
 export linked_modular_phase_budget, linked_modular_phase_state, linked_modular_phase_sigma
 
 """
-    linked_modular_phase_budget(nz,ne,nk,pad,workers,count;history=0,degree=0,real_history=false)
+    linked_modular_phase_budget(nz,ne,nk,pad,workers,count;history=0,degree=0,
+        real_history=false,charge_method=:legacy)
 
 Запас сверх обычного плана точки БДД для `count` фаз. Включает обе
 пары, общую дисперсию, таблицу ядер Коши, подготовку с историей,
-поочерёдные полные отклики и их среднее. Полные снимки прежних шагов,
+поочерёдные полные отклики и их среднее. Для явного `charge_method`
+добавляются пробные прямые ответы, а при работе с производной также
+базис Крылова, отдельная дисперсия и рабочая память касательной.
+Полные снимки прежних шагов,
 внутреннюю память библиотек и журнал приложения учитывают отдельно.
 """
 function linked_modular_phase_budget(nz::Int,ne::Int,nk::Int,pad::Int,workers::Int,count::Int;
-        history::Int=0,degree::Int=0,real_history::Bool=false)
+        history::Int=0,degree::Int=0,real_history::Bool=false,charge_method::Symbol=:legacy)
     min(nz,ne,nk,workers,count)>0 && pad>=0 && 0<=history<=24 &&
         degree in (0,1,3,7,11) && big(ne)*count>degree ||
         throw(ArgumentError("неверный план передачи по фазам"))
@@ -43,6 +47,16 @@ function linked_modular_phase_budget(nz::Int,ne::Int,nk::Int,pad::Int,workers::I
     # Поток через период, две сгруппированные диагонали, скалярные суммы.
     flux = 8big(ne)*(nk*count*(1+2big(nz))+8)
     extra = fft+sigma+compact+full+tables+flux
+    charge_method in (:legacy,:anderson,:metric,:constrained,:krylov,:filling) ||
+        throw(ArgumentError("неизвестный метод подготовки заряда"))
+    if charge_method in (:krylov,:filling)
+        # История ещё занята при проверке проб. Касательная строит свой
+        # план БПФ, две дисперсии и пары вариаций с внешними периодами.
+        extra += 32state+2sigma+fft
+    elseif charge_method!==:legacy
+        # Прямые проверки смешанной пробы, опоры и пробной комбинации.
+        extra += (charge_method===:constrained ? 6 : 3)*state
+    end
     extra<=typemax(Int) || throw(ArgumentError("переполнение плана передачи по фазам"))
     return (;extra_bytes=Int(extra),state_bytes=Int(state),sigma_bytes=Int(sigma))
 end
