@@ -201,8 +201,15 @@ L+P в каждом узле и нули обеих линий сохраняю�
 `:anderson` воспроизводит исходный Андерсон, включая остановку по входу.
 `:metric` включает `number_metric=true`, `:constrained` требует от истории
 единичной суммы коэффициентов и нулевого прогноза по сырым числам. Для
-`:krylov` и `:filling` на исходной LA после Андерсона допускаются до двух
+`:krylov`, `:drift_krylov` и `:filling` на исходной LA после Андерсона допускаются до двух
 проб с производной полной карты или только с переносом заполнения.
+`:drift_krylov` выбирает шаг на тех же столбцах n,p,U, что `:krylov`.
+При линейной нейтральности минимизирует полную невязку в полосе
+|D| ≤ 10⁻¹¹. Если при исходной норме полоса недостижима, проверяет
+95% радиуса доступного изменения D от прежнего минимума. В `charge.detail`
+сохранены малая задача, интервал D при точном числе и отдельно с люфтом
+10⁻¹¹, прогноз до и после ограничения шага, результат прямой проверки
+или причина отказа. Изменение ветви ограничителя Γ запрещает замену.
 
 Данные `records[j].charge` отделяют применение метода от его выбора.
 При `checked=true` величины `Q=I(x)-1`, `D=I(F(x))-I(x)`, нормы и
@@ -242,7 +249,7 @@ function linked_modular_phase_prepare(q,x;prepare::Symbol=:thermal,steps::Int=1,
         number_metric && charge_method!==:metric &&
             throw(ArgumentError("метрика числа несовместима с выбранным методом заряда"))
         number_metric = charge_method===:metric
-        !isnothing(overlap) && charge_method in (:krylov,:filling) &&
+        !isnothing(overlap) && charge_method in (:krylov,:drift_krylov,:filling) &&
             throw(ArgumentError("проба с производной требует исходную LA"))
     end
     spaced_history && !(real_history && prepare===:transfer && steps>0 && depth>=3) &&

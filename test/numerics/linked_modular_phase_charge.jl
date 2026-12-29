@@ -68,7 +68,7 @@ end
     control = prepare(q,x;opts...)
     previous = prepare(q,x;opts...,number_metric=true)
     @test !any(r->hasproperty(r,:charge),control.records)
-    for method in (:anderson,:metric,:constrained,:filling,:krylov)
+    for method in (:anderson,:metric,:constrained,:filling,:krylov,:drift_krylov)
         rows = NamedTuple[]
         t = prepare(q,x;opts...,charge_method=method,observe=r->push!(rows,r))
         @test rows==t.records
@@ -97,7 +97,8 @@ end
             @test final.accepted || t.state==control.state
         else
             @test final.detail.accepted==final.accepted
-            @test final.raw_calls in 1:2 && final.tangent_calls in 0:6
+            limit = method===:drift_krylov ? 10 : 6
+            @test final.raw_calls in 1:2 && final.tangent_calls in 0:limit
         end
     end
     @test isequal(x,saved)
@@ -109,7 +110,11 @@ end
         q.workers,length(x.nodes);degree=x.degree,history=3,real_history=true,charge_method=method)
     @test cost(:legacy).extra_bytes<cost(:anderson).extra_bytes<
         cost(:constrained).extra_bytes<cost(:krylov).extra_bytes
+    @test cost(:drift_krylov).extra_bytes==cost(:krylov).extra_bytes+2cost(:krylov).state_bytes
+    @test_throws ArgumentError prepare(q,x;opts...,charge_method=:drift_krylov,overlap=(;))
     short = (;q...,max_bytes=q.storage.required_bytes+cost(:krylov).extra_bytes-1)
     @test_throws ArgumentError prepare(short,x;opts...,charge_method=:krylov)
+    short = (;q...,max_bytes=q.storage.required_bytes+cost(:drift_krylov).extra_bytes-1)
+    @test_throws ArgumentError prepare(short,x;opts...,charge_method=:drift_krylov)
 end
 end

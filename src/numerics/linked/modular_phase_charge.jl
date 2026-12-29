@@ -106,7 +106,7 @@ function _modular_phase_charge_candidate(q,state,history,mixing,m,records,fft;
     previous = isempty(records) ? (;attempts=0,applied=0) : last(records).charge
     preready = !flux && _modular_preready(m)
     legacy_stop = method===:anderson && preready
-    derivative = method in (:krylov,:filling)
+    derivative = method in (:krylov,:drift_krylov,:filling)
     attempted = !flux && (!derivative || step>=steps-1)
     reason = flux ? :flux : attempted ? :accepted : :warmup
     accepted = attempted

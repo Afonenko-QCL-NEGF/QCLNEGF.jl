@@ -42,6 +42,89 @@ include("../support/bdd_joint.jl")
     @test verdict((;b...,m=(;row...,dU=1.)))===:lost_tolerance
 end
 
+@testset "Полная невязка и цена ограничения дрейфа на тех же столбцах" begin
+    # В координатах 2…4 нейтральная задача диагональна. После
+    # компенсации числа первый компонент невязки неизбежно равен 0,6.
+    A = Diagonal([1.,2.,-3.,4.])
+    r = [1.,2.,.5,-1.]
+    u = [2.,0.,0.,0.]
+    DI = [.5,0.,0.,0.]
+    Q = .2
+    b = r-Q*A*u
+    project(z) = (A*(z-u*dot(DI,z)),dot(DI,z))
+    old,previous = LT._modular_charge_arnoldi(project,b)
+    function choose(offset;R0=norm(r),scale=1.)
+        d = Float64[]
+        function act(z)
+            push!(d,scale*z[2])
+            return project(z)
+        end
+        drift = (;Au=A*u,Wu=u,gauge=Float64[],DIu=1.,DDu=.3,drift_columns=d,drift_offset=offset,
+            column_seconds=zeros(4),R0)
+        LT._modular_charge_arnoldi(act,b;drift)
+    end
+    fit,m = choose(.25)
+    @test m.rank==m.basis_rank==m.columns==3
+    @test m.basis_singular_values≈svdvals(reshape(m.basis_R,3,3))
+    @test m.linear_minimum≈previous.linear_minimum≈.6
+    @test m.minimum_D≈.25+old.step[2]≈-.75
+    @test m.drift_mode===:band && m.drift_target==-1.e-11
+    @test m.drift_gain≈.5 && iszero(m.drift_lost)
+    @test m.drift_radius≈.5sqrt(norm(r)^2-.6^2)
+    @test m.drift_low≈m.minimum_D-m.drift_radius
+    @test m.drift_high≈m.minimum_D+m.drift_radius
+    @test m.drift_slack_low<=m.drift_low<m.drift_high<=m.drift_slack_high
+    @test length(m.slack_column)==5 && norm(m.slack_column)≈norm(A*u)
+    @test svdvals(reshape(m.hessenberg,4,3))≈m.singular_values
+    delta = fit.step-(Q+fit.a)*u
+    @test dot(DI,delta)≈-Q
+    @test .25+delta[2]≈m.drift_target atol=2.e-15
+    @test norm(r+A*delta)≈m.drift_residual≈hypot(.6,2*(.75-1.e-11))
+    c,center = choose(1.)
+    @test center.drift_mode===:minimum && c.step≈old.step
+    c,edge = choose(1.75;R0=1.)
+    @test edge.drift_mode===:reserve && edge.drift_radius≈.4
+    @test edge.drift_target≈.75-.95*.4
+    @test norm(b+first(project(c.step)))≈edge.drift_residual≈hypot(.6,.95*.8)
+    @test edge.drift_residual<1.
+    c,bad = choose(.25;R0=.5)
+    @test isnothing(c) && bad.reason===:residual_infeasible && !bad.drift_slack_feasible
+    c,bad = choose(.25;scale=0.)
+    @test isnothing(c) && bad.reason===:drift_rank && bad.drift_gain<=bad.drift_floor
+    # При потере столбца нельзя объявлять доступным дрейф вдоль него.
+    data = (;Au=A*u,Wu=u,gauge=Float64[],DIu=1.,DDu=0.,drift_columns=[.125],drift_offset=.1,
+        column_seconds=zeros(2),R0=norm(r))
+    c,bad = LT._modular_charge_arnoldi(z->(zero(z),0.),b;drift=data)
+    @test isnothing(c) && bad.reason===:rank_deficient && bad.drift_lost≈.125
+    # Мода одного числа и постоянный U сменяют представление, а не
+    # физическое состояние. При полном исключении остаётся один столбец.
+    gauge = normalize([1.,2.])
+    V = [[1.,0.,0.,0.],[0.,0.,gauge...],[0.,1.,0.,0.]]
+    basis = LT._modular_drift_basis!(V,[.5,0.,0.],u,gauge)
+    @test basis.basis_rank==1 && first(basis.basis_singular_values)≈1.
+    c,bad = LT._modular_charge_arnoldi(z->(copy(z),.5),u;drift=(;data...,drift_offset=.25))
+    @test isnothing(c) && bad.rank==1 && bad.basis_rank==0 && bad.reason===:basis_rank
+    # Внутренний экстремум, касание границы и случай, когда с точным
+    # числом область пуста, но с разрешённым люфтом она существует.
+    slack = LT._modular_drift_slack
+    allq = slack(zeros(2),[0.,1.],0.,1.,1.,1.,2.)
+    @test allq.drift_slack_high≈sqrt(2.) && allq.drift_slack_low≈-sqrt(2.)
+    part = slack(zeros(2),[0.,1.],0.,1.,1.,1.,.25)
+    @test part.drift_slack_high≈.25+sqrt(1-.25^2)
+    part = slack([2.,0.],[2.,0.],0.,0.,1.,1.,.75)
+    @test part.drift_slack_feasible && part.drift_slack_high≈sqrt(.75)
+    flat = slack([.6],zeros(1),0.,1.,1.,1.,.1)
+    @test flat.drift_slack_high≈.9 && flat.drift_slack_low≈-.9
+    # Маски одинаковой мощности переключаются на разных интервалах.
+    fft = (;bernstein=LT._modular_bernstein_matrix(7))
+    x = (;n=ones(1,21,1,1),p=zeros(1,21,1,1))
+    z = deepcopy(x)
+    x.n[8] = z.n[14] = 100.
+    @test LT._modular_drift_mask_changes(x,x,fft)==0
+    @test LT._modular_drift_mask_changes(x,z,fft)>0
+    @test LT._modular_drift_mask_changes(x,z,(;))==0
+end
+
 include("../support/bdd_phase_charge.jl")
 
 @testset "Отклик с фиксированной Γ, полный шаг и производная дрейфа" begin
@@ -91,7 +174,27 @@ include("../support/bdd_phase_charge.jl")
     @test newton.info.reason!==:numerical_failure
     @test 1<=newton.info.rank<=newton.info.columns<=3
     @test newton.info.tangent_calls<=6
-    for response in (probe,newton)
+    cap = LT.linked_modular_phase_capabilities()
+    @test cap.drift_krylov && cap.drift_plan.max_columns==3
+    drift = LT._modular_phase_charge_trial(q,x,:drift_krylov,fft)
+    row = drift.info
+    @test row.reason!==:numerical_failure
+    @test row.columns==newton.info.columns && row.rank==newton.info.rank
+    @test 0<=row.basis_rank<=row.columns
+    @test row.raw_calls<=cap.drift_plan.raw_calls && row.tangent_calls<=cap.drift_plan.tangent_calls
+    @test length(row.column_seconds)==row.columns+1
+    @test row.DDu≈t.DD/t.alpha rtol=1.e-6 atol=1.e-7
+    @test row.drift_offset≈raw.D+row.alpha*row.DDu
+    if row.rank==row.columns
+        @test row.linear_minimum≈newton.info.linear_minimum
+    end
+    if hasproperty(row,:trial_Q)
+        @test row.mask_changed==row.mask_input+row.mask_output
+        @test row.initial_norms.rP==raw.m.rP
+        @test !row.accepted || row.trial_norms.wn==drift.raw.m.wn
+        @test !row.accepted || iszero(row.mask_changed)
+    end
+    for response in (probe,newton,drift)
         @test response.info.accepted==(response.info.reason===:accepted)
         if response.info.accepted
             @test minimum(response.state.n)>=0 && minimum(response.state.p)>=0
@@ -104,6 +207,7 @@ include("../support/bdd_phase_charge.jl")
     end
     shifted = (;x...,U=x.U.+.1)
     @test LT._modular_phase_charge_trial(q,shifted,:krylov,fft).info.reason===:gauge
+    @test LT._modular_phase_charge_trial(q,shifted,:drift_krylov,fft).info.reason===:gauge
     @test_throws ArgumentError LT._modular_phase_charge_trial(q,x,:unknown,fft)
     @test_throws ArgumentError LT._modular_phase_charge_trial((;q...,max_bytes=1),x,:krylov,fft)
     @test isequal(x,saved)

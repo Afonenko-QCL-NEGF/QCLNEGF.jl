@@ -39,7 +39,7 @@ end
 # b=W[r+αAu], A=F′−Id. action(v) возвращает WA(v−u DI[v]/DI[u])
 # и коэффициент удалённого направления. Арнольди в полном пространстве,
 # без хранения вторых копий A V. Ранг относится только к малой задаче.
-function _modular_charge_arnoldi(action,b;dim=3)
+function _modular_charge_arnoldi(action,b;dim=3,drift=nothing)
     beta = norm(b)
     if beta<=eps() || !isfinite(beta)
         return nothing,(;rank=0,columns=0,reason=:zero_rhs)
@@ -65,15 +65,29 @@ function _modular_charge_arnoldi(action,b;dim=3)
             limit = sqrt(eps())*max(1.,first(f.S))
             r = count(>(limit),f.S)
             info = (;rank=r,columns=j,smin=last(f.S),smax=first(f.S))
-            r==j || return nothing,(;info...,reason=:rank_deficient)
-            c = f \ [-beta; zeros(j)]
-            step = zero(b)
-            for i in 1:j
-                axpy!(c[i],V[i],step)
+            if isnothing(drift)
+                r==j || return nothing,(;info...,reason=:rank_deficient)
+                c = f \ [-beta; zeros(j)]
+                info = (;info...,linear_minimum=norm(M*c+[beta; zeros(j)]))
+            else
+                slack = _modular_drift_column(drift.Au,drift.DIu,V,z,h)
+                c,fit = _modular_drift_fit(M,f,beta,r,limit,drift,slack)
+                info = (;info...,fit...)
+            end
+            if !isnothing(c)
+                step = zero(b)
+                for i in 1:j
+                    axpy!(c[i],V[i],step)
+                end
+            end
+            if !isnothing(drift)
+                basis = _modular_drift_basis!(V,t,drift.Wu,drift.gauge)
+                info = (;info...,basis...)
+                isnothing(c) && return nothing,info
+                basis.basis_rank==j || return nothing,(;info...,reason=:basis_rank)
             end
             a = dot(c,view(t,1:j))
-            predicted = norm(M*c+[beta; zeros(j)])
-            return (;step,a),(;info...,linear_minimum=predicted)
+            return (;step,a),info
         end
         z ./= h
         push!(V,z)
@@ -99,18 +113,31 @@ function _modular_charge_fraction(x,u,alpha,v,base,free)
     return t
 end
 
-function _modular_charge_krylov(q,x,u,du,alpha,b,metric,action)
+function _modular_charge_krylov(q,x,u,du,alpha,b,metric,action;drift=nothing)
     Au = _modular_charge_difference(metric,du,u)
     axpy!(alpha,Au,b)
     projected = function(z)
+        start = time_ns()
         v = _modular_charge_unpack(q,metric,z)
         dv = action(v)
         Av = _modular_charge_difference(metric,dv,v)
         a = dv.I/du.I
         axpy!(-a,Au,Av)
+        if !isnothing(drift)
+            # DI(F(x)) F′v − DI(x)v с той же проекцией, что у Av.
+            dd = drift.second(dv).I-dv.I-a*drift.DDu
+            isfinite(dd) || error("нечисловая производная дрейфа")
+            push!(drift.drift_columns,dd)
+            push!(drift.column_seconds,(time_ns()-start)*1.e-9)
+        end
         return Av,a
     end
-    p,info = _modular_charge_arnoldi(projected,b)
+    if isnothing(drift)
+        p,info = _modular_charge_arnoldi(projected,b)
+    else
+        data = (;drift...,Au,DIu=du.I,gauge=normalize(metric.U))
+        p,info = _modular_charge_arnoldi(projected,b;dim=_MODULAR_DRIFT_PLAN.max_columns,drift=data)
+    end
     isnothing(p) && return nothing,info
     v = _modular_charge_unpack(q,metric,p.step)
     v.n .-= p.a.*u.n
@@ -151,9 +178,11 @@ end
 # исходный смешанный вход и его прямой ответ. При сравнении замораживаем
 # W в исходном x, а готовность измеряем заново на принятом состоянии.
 function _modular_phase_charge_trial(q,x,method,fft;overlap=nothing)
-    method in (:krylov,:filling) && !iszero(q.line.shift) ||
-        throw(ArgumentError("нужна проба :filling или :krylov в поле"))
-    need = _modular_phase_tangent_budget(q,x,overlap)+16big(2sizeof(x.n)+sizeof(x.U))
+    method in (:krylov,:drift_krylov,:filling) && !iszero(q.line.shift) ||
+        throw(ArgumentError("нужна проба :filling, :krylov или :drift_krylov в поле"))
+    constrained = method===:drift_krylov
+    states = constrained ? 18 : 16
+    need = _modular_phase_tangent_budget(q,x,overlap)+states*big(2sizeof(x.n)+sizeof(x.U))
     need<=q.max_bytes || throw(ArgumentError("для ограниченной задачи нужно $need байт"))
     calls = Ref(0)
     direct = Ref(0)
@@ -183,17 +212,28 @@ function _modular_phase_charge_trial(q,x,method,fft;overlap=nothing)
     u = _modular_phase_filling(x)
     metric = _modular_newton_metric(q,x,initial.y)
     try
+        start = time_ns()
         du = action(u)
         log = (;log...,DIu=du.I)
         du.I>256eps()*max(1.,initial.m.I) || return result(:charge_rank,log)
         alpha = -initial.Q/du.I
-        base = abs(alpha)*norm(_modular_newton_pack(metric,u))
+        Wu = _modular_newton_pack(metric,u)
+        base = abs(alpha)*norm(Wu)
         isfinite(base) && isfinite(alpha) || return result(:unreachable,log)
         log = (;log...,alpha,base)
         base<=.1 || return result(:step_limit,log)
-        if method===:krylov
+        if method===:krylov || constrained
+            data = nothing
+            if constrained
+                second = v->drift(initial.y,v)
+                DDu = second(du).I-du.I
+                drift_offset = initial.D+alpha*DDu
+                isfinite(drift_offset) || return result(:nonfinite_prediction,log)
+                data = (;second,DDu,Wu,drift_offset,R0=initial.residual,drift_columns=Float64[],
+                    column_seconds=[(time_ns()-start)*1.e-9])
+            end
             b = _modular_charge_difference(metric,initial.y,x)
-            v,linear = _modular_charge_krylov(q,x,u,du,alpha,b,metric,action)
+            v,linear = _modular_charge_krylov(q,x,u,du,alpha,b,metric,action;drift=data)
             log = (;log...,linear...)
             isnothing(v) && return result(linear.reason,log)
             free = norm(_modular_newton_pack(metric,v))
@@ -204,6 +244,10 @@ function _modular_phase_charge_trial(q,x,method,fft;overlap=nothing)
             delta = (;n=alpha.*u.n.+t.*v.n,p=alpha.*u.p.+t.*v.p,U=t.*v.U)
         else
             delta = (;n=alpha.*u.n,p=alpha.*u.p,u.U)
+        end
+        if constrained
+            step_max_gamma = maximum(i->abs(delta.n[i]+delta.p[i]),eachindex(delta.n,delta.p))
+            log = (;log...,step_max_gamma,step_max_U=maximum(abs,delta.U))
         end
         z = (;x...,n=x.n.+delta.n,p=x.p.+delta.p,U=x.U.+delta.U)
         all(i->z.n[i]>=0 && z.p[i]>=0 && isfinite(z.n[i]+z.p[i]),eachindex(z.n,z.p)) ||
@@ -222,6 +266,14 @@ function _modular_phase_charge_trial(q,x,method,fft;overlap=nothing)
         isfinite(trial_frozen) && isfinite(vector_error) || return result(:nonfinite_response,log)
         log = (;log...,trial_frozen,trial_Q=trial.Q,trial_D=trial.D,
             trial_residual=trial.residual,vector_error)
+        if constrained
+            mask_input = _modular_drift_mask_changes(x,z,fft)
+            mask_output = _modular_drift_mask_changes(initial.y,trial.y,fft)
+            norms(m) = (;m.wn,m.wp,m.width,m.rP,m.dU)
+            log = (;log...,mask_input,mask_output,mask_changed=mask_input+mask_output,
+                initial_norms=norms(initial.m),trial_norms=norms(trial.m))
+            iszero(log.mask_changed) || return result(:mask_change,log)
+        end
         reason = _modular_charge_verdict(initial,trial,log)
         return reason===:accepted ? result(reason,log,z,trial) : result(reason,log)
     catch err

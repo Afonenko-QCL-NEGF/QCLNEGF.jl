@@ -2,7 +2,8 @@ export linked_modular_phase_control, linked_modular_phase_step, linked_modular_p
 
 """Версия контракта фазового шага для проверки совместимости до расчёта."""
 linked_modular_phase_capabilities() =
-    (;version=1,coupling=(:aligned,:overlap),number_balance=true,weighted_metric=true)
+    (;version=1,coupling=(:aligned,:overlap),number_balance=true,weighted_metric=true,
+        drift_krylov=true,drift_plan=_MODULAR_DRIFT_PLAN)
 
 # Норма прямого приращения в метрике Ньютона. Без упаковки двух больших
 # состояний, линеаризации или ограничения числа на отдельных фазах.

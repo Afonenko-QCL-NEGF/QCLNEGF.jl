@@ -47,12 +47,15 @@ function linked_modular_phase_budget(nz::Int,ne::Int,nk::Int,pad::Int,workers::I
     # Поток через период, две сгруппированные диагонали, скалярные суммы.
     flux = 8big(ne)*(nk*count*(1+2big(nz))+8)
     extra = fft+sigma+compact+full+tables+flux
-    charge_method in (:legacy,:anderson,:metric,:constrained,:krylov,:filling) ||
+    charge_method in (:legacy,:anderson,:metric,:constrained,:krylov,:drift_krylov,:filling) ||
         throw(ArgumentError("неизвестный метод подготовки заряда"))
-    if charge_method in (:krylov,:filling)
+    if charge_method in (:krylov,:drift_krylov,:filling)
         # История ещё занята при проверке проб. Касательная строит свой
         # план БПФ, две дисперсии и пары вариаций с внешними периодами.
         extra += 32state+2sigma+fft
+        # Дополнительная касательная в F(x) удерживает предыдущий
+        # столбец. Для люфта Q нужна проекция столбца WA u / DI u.
+        charge_method===:drift_krylov && (extra += 2state)
     elseif charge_method!==:legacy
         # Прямые проверки смешанной пробы, опоры и пробной комбинации.
         extra += (charge_method===:constrained ? 6 : 3)*state

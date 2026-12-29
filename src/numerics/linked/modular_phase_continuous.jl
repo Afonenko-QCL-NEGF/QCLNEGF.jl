@@ -35,7 +35,7 @@ function _modular_bernstein_matrix(d)
     return W
 end
 
-function _modular_bernstein_coeff!(C,y,W)
+function _modular_bernstein_coeff!(C,y,W,mask=nothing)
     d = size(W,1)-1
     n,h = length(y),d÷2
     @inbounds for e in 1:n-1
@@ -51,6 +51,7 @@ function _modular_bernstein_coeff!(C,y,W)
                 linear |= v<0.
             end
         end
+        isnothing(mask) || (mask[e] = linear)
         if linear
             for b in 2:d
                 C[e,b] = ((d-b+1)/d)*y[e]+((b-1)/d)*y[e+1]
