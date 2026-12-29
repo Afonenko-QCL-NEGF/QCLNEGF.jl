@@ -30,6 +30,12 @@ function _continuum_lo_covariance(distance, q, screening, lo_scale)
     return (π * lo_scale / decay) .* exp.(-decay .* distance)
 end
 
+function _linked_lo_scale(p,s)
+    e,ε0 = RefOps._electron_charge(),RefOps._epsilon_zero()
+    phonon = ustrip(u"J",p.ħωᴸᴼ)
+    return e^2*phonon/(2ε0)*(1/p.ε_∞-1/p.ε_s)/(2π*s.E₀_J^2*s.L₀_m)
+end
+
 # Правило для изотропного рассеяния. Фаза от 0 до π, φ=πu^p,
 # dφ/π=p u^(p-1) du. При p=2 сгущение приходится на малую передачу.
 function _linked_gl_angle(n,power=2)
@@ -169,8 +175,7 @@ function _linked_reference_channels(consume,p,s,grids,profiles,frame,scattering;
     separation = continuum ? abs.(grids.x .- transpose(grids.x)) : nothing
     e,ε0 = RefOps._electron_charge(),RefOps._epsilon_zero()
     physics = N._scaled_physics(p,s)
-    phonon = ustrip(u"J",p.ħωᴸᴼ)
-    lo_scale = e^2*phonon/(2ε0)*(1/p.ε_∞-1/p.ε_s)/(2π*E0^2*L0)
+    lo_scale = _linked_lo_scale(p,s)
     (!scattering.LO || (physics.qᴸᴼ_s>0 && lo_scale>=0)) &&
         (!scattering.impurity || physics.q_s>0) ||
         throw(ArgumentError("linked Coulomb vertices need positive screening and a nonnegative polar strength"))

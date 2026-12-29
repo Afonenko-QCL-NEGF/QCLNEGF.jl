@@ -183,6 +183,7 @@ include("energy_adaptation.jl")
 include("radial_adaptation.jl")
 include("radial_selection.jl")
 include("spatial_adaptation.jl")
+include("source_grid.jl")
 include("spatial_selection.jl")
 
 include("bdd_panels.jl")
